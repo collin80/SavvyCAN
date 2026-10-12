@@ -41,6 +41,8 @@
 #include "ui_filecomparatorwindow.h"
 #include "ui_rangestatewindow.h"
 #include "ui_graphingwindow.h"
+#include "dbc/dbcsignaleditor.h"
+#include "ui_dbcsignaleditor.h"
 #undef private
 #undef protected
 
@@ -512,6 +514,125 @@ int main(int argc, char *argv[])
 
         dbc->removeAllFiles(); // the DBC handler is a process-wide singleton, leave it clean
         QFile::remove(dbcPath);
+    }
+
+    SECTION("Extended multiplexing: editor, save and reload");
+    {
+        QString dir = QCoreApplication::applicationDirPath();
+        QString srcPath = dir + "/fd_extmux_src.dbc";
+        QString savedPath = dir + "/fd_extmux_saved.dbc";
+        QString orphanPath = dir + "/fd_extmux_orphan.dbc";
+        QFile src(srcPath);
+        src.open(QIODevice::WriteOnly | QIODevice::Truncate);
+        src.write("VERSION \"\"\n\nNS_ :\n\nBS_:\n\nBU_: ECU\n\n"
+                  "BO_ 1024 ExtMsg: 8 ECU\n"
+                  " SG_ Sel M : 0|8@1+ (1,0) [0|255] \"\" Vector__XXX\n"
+                  " SG_ A m0 : 8|8@1+ (1,0) [0|255] \"\" Vector__XXX\n"
+                  " SG_ B m1 : 8|8@1+ (1,0) [0|255] \"\" Vector__XXX\n"
+                  " SG_ Plain : 16|8@1+ (1,0) [0|255] \"\" Vector__XXX\n");
+        src.close();
+        auto slurp = [](const QString &path) { QFile f(path); f.open(QIODevice::ReadOnly); return QString::fromUtf8(f.readAll()); };
+
+        DBCHandler *dbc = DBCHandler::getReference();
+        dbc->removeAllFiles();
+        DBCFile *file = dbc->loadDBCFile(srcPath);
+        DBC_MESSAGE *msg = dbc->findMessage(1024);
+        CHECK(file != nullptr && msg != nullptr, "source DBC with message 0x400 loaded");
+        DBC_SIGNAL *sel = msg->sigHandler->findSignalByName("Sel");
+        DBC_SIGNAL *plain = msg->sigHandler->findSignalByName("Plain");
+        DBC_SIGNAL *sigB = msg->sigHandler->findSignalByName("B");
+
+        // The user's steps: pick a plain signal, choose "Extended", pick its parent, type the values
+        DBCSignalEditor *ed = new DBCSignalEditor();
+        ed->setFileIdx(0);
+        ed->setMessageRef(msg);
+        ed->setSignalRef(plain);
+        ed->refreshView();
+        ed->ui->rbExtended->setChecked(true);
+        pump(50);
+        CHECK(plain->isMultiplexed && plain->isMultiplexor, "choosing Extended marks the signal multiplexed and a multiplexor");
+        CHECK(plain->multiplexParent == sel, "choosing Extended gives the signal the message's multiplexor as its parent");
+        ed->ui->cbMultiplexParent->setCurrentText("Sel");
+        emit ed->ui->cbMultiplexParent->textActivated("Sel");
+        ed->ui->txtMultiplexValues->setText("1;3-5");
+        emit ed->ui->txtMultiplexValues->editingFinished();
+        CHECK(plain->multiplexParent == sel && sel->multiplexedChildren.count(plain) == 1, "parent set once (children entries: %d)", (int)sel->multiplexedChildren.count(plain));
+        CHECK(plain->multiplexDbcString(DBC_SIGNAL::MuxStringFormat_UI) == "1;3-5", "values stored (got '%s')", plain->multiplexDbcString(DBC_SIGNAL::MuxStringFormat_UI).toUtf8().constData());
+
+        // existing file on disk must survive a failed attempt and be replaced by a complete one on success
+        QFile::remove(savedPath);
+        QFile keep(savedPath); keep.open(QIODevice::WriteOnly); keep.write("previous contents"); keep.close();
+        CHECK(file->saveFile(savedPath), "saving the DBC with extended multiplexing succeeds");
+        QString saved = slurp(savedPath);
+        CHECK(saved.contains("BO_ 1024 ExtMsg"), "saved file is complete, not truncated (%d bytes)", (int)saved.size());
+        CHECK(saved.contains("SG_MUL_VAL_ 1024 Plain Sel 1-1, 3-5;"), "ranges written in DBC syntax, comma separated");
+
+        // reload what we just wrote and check the relationships survived
+        dbc->removeAllFiles();
+        DBCFile *again = dbc->loadDBCFile(savedPath);
+        CHECK(again != nullptr, "saved DBC loads again");
+        DBC_MESSAGE *msg2 = dbc->findMessage(1024);
+        DBC_SIGNAL *sel2 = msg2 ? msg2->sigHandler->findSignalByName("Sel") : nullptr;
+        DBC_SIGNAL *plain2 = msg2 ? msg2->sigHandler->findSignalByName("Plain") : nullptr;
+        DBC_SIGNAL *a2 = msg2 ? msg2->sigHandler->findSignalByName("A") : nullptr;
+        DBC_SIGNAL *b2 = msg2 ? msg2->sigHandler->findSignalByName("B") : nullptr;
+        CHECK(plain2 && plain2->isMultiplexed && plain2->multiplexParent == sel2, "reloaded Plain is multiplexed under Sel");
+        CHECK(plain2 && plain2->isValueMatchingMultiplex(1) && plain2->isValueMatchingMultiplex(3) && plain2->isValueMatchingMultiplex(5) && !plain2->isValueMatchingMultiplex(2) && !plain2->isValueMatchingMultiplex(6), "reloaded Plain matches 1 and 3-5 only");
+        CHECK(a2 && a2->isMultiplexed && a2->isValueMatchingMultiplex(0) && b2 && b2->isMultiplexed && b2->isValueMatchingMultiplex(1), "A (mux 0) and B (mux 1) unchanged");
+        if (plain2 && sel2)
+        {
+            QByteArray pl(8, 0); pl[0] = 4; pl[2] = 9;
+            CANFrame f = mkFrame(0x400, pl, 1000);
+            CHECK(plain2->isSignalInMessage(f) && !a2->isSignalInMessage(f), "decoding picks Plain (mux 4) and not A for a mux 4 frame");
+        }
+
+        // a signal flagged multiplexed with no parent and no values (all the editor used to require) must not crash anything
+        if (a2 && msg2)
+        {
+            QString err;
+            a2->multiplexParent = nullptr;
+            a2->parseDbcMultiplexUiString("", err);
+            a2->isMultiplexed = true;
+            QByteArray pl(8, 0);
+            CANFrame f = mkFrame(0x400, pl, 2000);
+            CHECK(!a2->isSignalInMessage(f), "multiplexed signal without a parent is simply 'not in the message'");
+            QFile::remove(orphanPath);
+            CHECK(again->saveFile(orphanPath), "saving with a parentless multiplexed signal succeeds");
+            QString orphan = slurp(orphanPath);
+            CHECK(orphan.contains("BO_ 1024 ExtMsg") && !orphan.contains("SG_MUL_VAL_ 1024 A "), "orphan saved without a bogus SG_MUL_VAL_ line");
+            dbc->removeAllFiles();
+            CHECK(dbc->loadDBCFile(orphanPath) != nullptr && dbc->findMessage(1024) != nullptr, "file saved with a parentless multiplexed signal still loads");
+        }
+
+        // parent loops must be refused (a loop recurses forever when decoding)
+        dbc->removeAllFiles();
+        dbc->loadDBCFile(srcPath);
+        DBC_MESSAGE *msg3 = dbc->findMessage(1024);
+        DBC_SIGNAL *sel3 = msg3->sigHandler->findSignalByName("Sel");
+        DBC_SIGNAL *b3 = msg3->sigHandler->findSignalByName("B");
+        DBC_SIGNAL *plain3 = msg3->sigHandler->findSignalByName("Plain");
+        DBCSignalEditor *ed3 = new DBCSignalEditor();
+        ed3->setFileIdx(0);
+        ed3->setMessageRef(msg3);
+        ed3->setSignalRef(b3);
+        ed3->refreshView();
+        ed3->ui->rbExtended->setChecked(true);              // B is now a multiplexor under Sel
+        ed3->setSignalRef(plain3);
+        ed3->refreshView();
+        ed3->ui->rbExtended->setChecked(true);              // Plain extended too
+        ed3->ui->cbMultiplexParent->setCurrentText("B");
+        emit ed3->ui->cbMultiplexParent->textActivated("B"); // chain Sel -> B -> Plain
+        CHECK(plain3->multiplexParent == b3, "Plain can be placed under extended signal B");
+        ed3->setSignalRef(b3);
+        ed3->refreshView();
+        ed3->ui->cbMultiplexParent->clear();
+        ed3->ui->cbMultiplexParent->addItem("Plain");
+        emit ed3->ui->cbMultiplexParent->textActivated("Plain"); // would make B -> Plain -> B
+        CHECK(b3->multiplexParent == sel3, "making B a child of its own descendant is refused");
+        delete ed3;
+        delete ed;
+        dbc->removeAllFiles();
+        QFile::remove(srcPath); QFile::remove(savedPath); QFile::remove(orphanPath);
     }
 
     SECTION("DONE");

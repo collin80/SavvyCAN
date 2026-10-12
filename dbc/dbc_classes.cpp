@@ -37,6 +37,12 @@ bool DBC_SIGNAL::isSignalInMessage(const CANFrame &frame)
     if (isMultiplexor && !isMultiplexed) return true; //the root multiplexor is always in the message.
     if (isMultiplexed)
     {
+        //A multiplexed signal that has no parent multiplexor (the editor can leave one like that) can't be placed in any frame.
+        if (multiplexParent == nullptr) return false;
+        //Refuse a parent chain that never ends. A loop (possible in a hand edited DBC) would otherwise recurse until the stack runs out.
+        int depth = 0;
+        for (DBC_SIGNAL *ancestor = multiplexParent; ancestor; ancestor = ancestor->multiplexParent)
+            if (++depth > 64) return false;
         if (parentMessage->multiplexorSignal != nullptr)
         {
             if (multiplexParent->isSignalInMessage(frame)) //parent is in message so check if value is correct
@@ -67,7 +73,7 @@ QString DBC_SIGNAL::multiplexDbcString(DbcMuxStringFormat fmt) const
     for (auto limitPair : multiplexLowAndHighValues) {
         if (fmt == MuxStringFormat_DbcFile) {
             if (!ret.isEmpty())
-                ret.append(QStringLiteral(", "));
+                ret.append(QStringLiteral(", ")); //SG_MUL_VAL_ ranges are comma separated, which is also what the loader splits on
             ret.append(QString("%1-%2").arg(limitPair.first).arg(limitPair.second));
         } else {
             if (!ret.isEmpty())
@@ -94,6 +100,7 @@ void DBC_SIGNAL::copyMultiplexValuesFromSignal(const DBC_SIGNAL &signal)
  */
 int DBC_SIGNAL::getSimpleMultiplexValue()
 {
+    if (multiplexLowAndHighValues.isEmpty()) return 0; //a signal flagged multiplexed but given no values yet
     return multiplexLowAndHighValues.at(0).first;
 }
 
