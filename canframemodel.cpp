@@ -57,7 +57,12 @@ CommFrameModel::CommFrameModel(QObject *parent)
     if (QSysInfo::WordSize > 32)
     {
         qDebug() << "64 bit OS detected. Requesting a large preallocation";
-        maxFramesDefault = 10000000;
+        // Keep the startup footprint bounded. CommFrame data is stored in both
+        // the capture and filtered vectors, so 10 million entries can consume
+        // roughly a gigabyte before the first frame arrives. Now that the buffer
+        // actually rolls over at this limit (see trimToFrameLimit) a smaller,
+        // still user-configurable default is plenty for most sessions.
+        maxFramesDefault = 1000000;
     }
     else //if compiling for 32 bit you can't ask for gigabytes of preallocation so tone it down.
     {
@@ -66,7 +71,9 @@ CommFrameModel::CommFrameModel(QObject *parent)
     }
 
     QSettings settings;
-    preallocSize = settings.value("Main/MaximumFrames", maxFramesDefault).toInt();
+    // A corrupt or legacy setting must not turn startup into a multi-gigabyte
+    // allocation. The vectors remain bounded at this value and roll over.
+    preallocSize = qBound(100000, settings.value("Main/MaximumFrames", maxFramesDefault).toInt(), 5000000);
 
     //Each CommFrame object takes up 56 bytes and we're allocating two arrays here so take the
     //# of pre-alloc frames and multiply by 112 to get the RAM usage. This is around 1GiB for the default.
@@ -1116,33 +1123,92 @@ void CommFrameModel::addFrame(const CommFrame& frame, bool autoRefresh = false)
 
 void CommFrameModel::addFrames(const CANConnection*, const QVector<CommFrame>& pFrames)
 {
-    if(frames.length() > frames.capacity() * 0.99)
-    {
-        mutex.lock();
-        qDebug() << "Frames count: " << frames.length() << " of " << frames.capacity() << " capacity, removing first " << (int)(frames.capacity() * 0.05) << " frames";
-        frames.remove(0, (int)(frames.capacity() * 0.05));
-        qDebug() << "Frames removed, new count: " << frames.length();
-        mutex.unlock();
-    }
+    if (pFrames.isEmpty()) return;
 
-    if(filteredFrames.length() > filteredFrames.capacity() * 0.99)
-    {
-        mutex.lock();
-        qDebug() << "filteredFrames count: " << filteredFrames.length() << " of " << filteredFrames.capacity() << " capacity, removing first " << (int)(filteredFrames.capacity() * 0.05) << " frames";
-        filteredFrames.remove(0, (int)(filteredFrames.capacity() * 0.05));
-        qDebug() << "filteredFrames removed, new count: " << filteredFrames.length();
-        mutex.unlock();
-    }
+    // Trim against the configured logical limit (preallocSize), never
+    // QVector::capacity(). capacity() doubles after an append, so the old
+    // "length > capacity * 0.99" test kept chasing a moving target and let the
+    // process grow without bound under sustained traffic.
+    mutex.lock();
+    trimToFrameLimit(pFrames.size());
+    mutex.unlock();
 
-    foreach(const CommFrame& frame, pFrames)
+    // A producer can hand us a single batch larger than the model is allowed to
+    // retain. Keep only the newest portion so we never build a transient
+    // oversized model that we'd immediately trim again.
+    const int first = qMax(0, static_cast<int>(pFrames.size()) - static_cast<int>(preallocSize));
+    for (int i = first; i < pFrames.size(); ++i)
     {
-        addFrame(frame);
+        addFrame(pFrames.at(i));
     }
     if (overwriteDups) //if in overwrite mode we'll update every time frames come in
     {
         beginResetModel();
         endResetModel();
     }
+}
+
+//Roll the capture buffer over once it reaches the configured limit (preallocSize).
+//Called with 'mutex' already held. The whole model is reset-driven: the live
+//bulk path (addFrames -> addFrame with autoRefresh == false) appends silently and
+//the attached QSortFilterProxyModel is only reconciled by the periodic full reset
+//in sendBulkRefresh(). There is no incremental beginRemoveRows() anywhere in this
+//model, and emitting one here would reference proxy rows that haven't been synced
+//since the last reset (the proxy's row count lags filteredFrames.count() between
+//ticks), desyncing it and risking an out-of-bounds access during paint. So the
+//shrink is wrapped in beginResetModel()/endResetModel(), matching how the rest of
+//the model (and sendBulkRefresh) already signal the view.
+void CommFrameModel::trimToFrameLimit(int incomingCount)
+{
+    const int limit = static_cast<int>(preallocSize);
+    const int frameCount = static_cast<int>(frames.size()); //bounded by preallocSize (<=5M), fits in int
+    const int excess = frameCount + qMax(0, incomingCount) - limit;
+    if (excess <= 0) return;
+
+    //Remove a chunk rather than one frame at a time so we don't pay a QVector
+    //memmove on every incoming frame. Clear at least one batch worth of room.
+    const int removeCount = qMin(frameCount, qMax(excess, limit / 20));
+    if (removeCount <= 0) return;
+
+    beginResetModel();
+
+    //Per-ID counts are derived from the capture buffer; decrement for the frames
+    //leaving it (cheaper and safer than an O(n) rebuild, and a no-op when the
+    //counts weren't being tracked in this mode).
+    for (int i = 0; i < removeCount; ++i)
+    {
+        auto it = m_idCounts.find((int)frames.at(i).frameId());
+        if (it != m_idCounts.end() && --it.value() <= 0)
+            m_idCounts.erase(it);
+    }
+
+    frames.remove(0, removeCount);
+
+    if (frames.isEmpty())
+    {
+        //Trimmed everything (tiny limit vs. a huge batch): nothing to show.
+        filteredFrames.clear();
+    }
+    else if (!overwriteDups)
+    {
+        //filteredFrames is an ordered subsequence of frames and each entry carries
+        //the same monotonic captureOrder stamp as its source frame. Drop exactly
+        //the leading filtered rows whose source frame was just trimmed. This stays
+        //correct when filters or "changing only" make filteredFrames a strict
+        //subset - we never blindly remove 'removeCount' rows from it.
+        const quint64 oldestRetained = frames.first().getCaptureOrder();
+        int k = 0;
+        while (k < filteredFrames.size() &&
+               filteredFrames.at(k).getCaptureOrder() < oldestRetained)
+            ++k;
+        if (k > 0) filteredFrames.remove(0, k);
+    }
+    //In overwrite mode filteredFrames is an aggregated one-row-per-ID view, not a
+    //prefix of frames, so trimming the capture log leaves those rows in place; the
+    //filtered view stays bounded by the number of distinct IDs. The user can force
+    //a full recomputation via recalcOverwrite() if desired.
+
+    endResetModel();
 }
 
 void CommFrameModel::sendRefresh()
