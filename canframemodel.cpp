@@ -58,11 +58,12 @@ CommFrameModel::CommFrameModel(QObject *parent)
     {
         qDebug() << "64 bit OS detected. Requesting a large preallocation";
         // Keep the startup footprint bounded. CommFrame data is stored in both
-        // the capture and filtered vectors, so 10 million entries can consume
-        // roughly a gigabyte before the first frame arrives. Now that the buffer
-        // actually rolls over at this limit (see trimToFrameLimit) a smaller,
-        // still user-configurable default is plenty for most sessions.
-        maxFramesDefault = 1000000;
+        // the capture and filtered vectors (~112 bytes/frame), so the old 10
+        // million default consumed over a gigabyte before the first frame
+        // arrived. Now that the buffer actually rolls over at this limit (see
+        // trimToFrameLimit) the default is the 5 million safety ceiling
+        // (~560 MB), still user-configurable down for constrained machines.
+        maxFramesDefault = 5000000;
     }
     else //if compiling for 32 bit you can't ask for gigabytes of preallocation so tone it down.
     {
