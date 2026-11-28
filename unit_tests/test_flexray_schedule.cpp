@@ -173,8 +173,12 @@ void TestFlexRaySchedule::testClassifyCell()
     QVERIFY(FrScheduleAnalysis::classifyCell(crc) == FrCellState::Error);
 
     FrSlotCycleCell allNull;
-    allNull.count = 2; allNull.nullCount = 2; allNull.anyNull = true; // every frame null -> no data
-    QVERIFY(FrScheduleAnalysis::classifyCell(allNull) == FrCellState::Error);
+    allNull.count = 2; allNull.nullCount = 2; allNull.anyNull = true; // every frame null -> Null, NOT Error
+    QVERIFY(FrScheduleAnalysis::classifyCell(allNull) == FrCellState::Null);
+
+    FrSlotCycleCell nullAndCrc; // a CRC failure outranks null -> Error (red)
+    nullAndCrc.count = 2; nullAndCrc.nullCount = 1; nullAndCrc.anyNull = true; nullAndCrc.anyCrcFail = true;
+    QVERIFY(FrScheduleAnalysis::classifyCell(nullAndCrc) == FrCellState::Error);
 
     FrSlotCycleCell mixedNull;
     mixedNull.count = 3; mixedNull.nullCount = 1; mixedNull.anyNull = true;

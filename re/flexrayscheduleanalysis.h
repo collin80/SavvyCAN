@@ -46,13 +46,16 @@ struct FrSlotCycleCell {
 };
 
 /*
- * Per-cell activity state (P2 colouring):
+ * Per-cell activity state (P2 colouring). Null is kept separate from Error because FlexRay null
+ * frames are normal and extremely common (every idle slot sends one), so a null-heavy bus must not
+ * read as a wall of CRC errors:
  *   Empty    - no frame seen
  *   Static   - present, same payload every time, on this (slot, cycle)
  *   Changing - the payload varied over time on this (slot, cycle)
- *   Error    - a CRC-failed frame, or only null frames, landed here
+ *   Null     - only FlexRay null frames landed here (no data, but not an error)
+ *   Error    - a CRC-failed frame landed here
  */
-enum class FrCellState { Empty, Static, Changing, Error };
+enum class FrCellState { Empty, Static, Changing, Null, Error };
 
 /*
  * A single slot's row across all 64 cycles.

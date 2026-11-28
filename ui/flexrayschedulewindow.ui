@@ -140,7 +140,7 @@
    <item>
     <widget class="QTableView" name="tableView">
      <property name="toolTip">
-      <string>Rows = FlexRay slot IDs, columns = communication cycle 0..63. Cell colour shows static / changing / error; hover for the last payload, count and timestamp. The summary columns on the right give total count, inferred repetition and the cycle-multiplex flag.</string>
+      <string>Rows = FlexRay slot IDs, columns = communication cycle 0..63. Cell colour shows static / changing / null / CRC error; hover for the last payload, count and timestamp. The summary columns on the right give total count, inferred repetition and the cycle-multiplex flag.</string>
      </property>
      <property name="alternatingRowColors">
       <bool>true</bool>

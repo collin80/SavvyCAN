@@ -22,6 +22,8 @@ QColor FlexRaySlotCycleModel::colorForState(FrCellState state, bool darkTheme)
         return darkTheme ? QColor(0x2E, 0x5E, 0x34) : QColor(0xC8, 0xE6, 0xC9);
     case FrCellState::Changing:
         return darkTheme ? QColor(0x8A, 0x5A, 0x00) : QColor(0xFF, 0xE0, 0xB2);
+    case FrCellState::Null:
+        return darkTheme ? QColor(0x45, 0x45, 0x45) : QColor(0xE0, 0xE0, 0xE0); //neutral grey - null is normal
     case FrCellState::Error:
         return darkTheme ? QColor(0x7A, 0x24, 0x24) : QColor(0xFF, 0xCD, 0xD2);
     case FrCellState::Empty:
@@ -143,7 +145,7 @@ QVariant FlexRaySlotCycleModel::data(const QModelIndex &index, int role) const
     {
         if (!cell->present()) return QVariant();
         const QString slotStr = QStringLiteral("0x%1").arg(slotId, 3, 16, QChar('0')).toUpper();
-        static const char *stateName[] = { "empty", "static", "changing", "error" };
+        static const char *stateName[] = { "empty", "static", "changing", "null", "error" };
         QString tip = QStringLiteral("Slot %1  cycle %2  [%3]\n")
                           .arg(slotStr).arg(cycle).arg(stateName[static_cast<int>(state)]);
         tip += QStringLiteral("last payload: %1\n")

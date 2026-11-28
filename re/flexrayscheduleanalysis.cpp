@@ -43,9 +43,10 @@ QMap<quint8, FrChannelSchedule> FrScheduleAnalysis::aggregate(const QVector<Comm
 
 FrCellState FrScheduleAnalysis::classifyCell(const FrSlotCycleCell &cell)
 {
-    if (!cell.present())                      return FrCellState::Empty;
-    if (cell.anyCrcFail || !cell.hasData())   return FrCellState::Error;   //CRC-failed, or only null frames
-    if (cell.payloadVaries)                   return FrCellState::Changing;
+    if (!cell.present())    return FrCellState::Empty;
+    if (cell.anyCrcFail)    return FrCellState::Error;   //a genuine CRC failure (red)
+    if (!cell.hasData())    return FrCellState::Null;    //only null frames - normal, not an error (grey)
+    if (cell.payloadVaries) return FrCellState::Changing;
     return FrCellState::Static;
 }
 

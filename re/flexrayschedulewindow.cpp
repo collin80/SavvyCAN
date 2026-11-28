@@ -164,7 +164,8 @@ void FlexRayScheduleWindow::buildLegend()
     const LegEntry entries[] = {
         { FrCellState::Static,   "static" },
         { FrCellState::Changing, "changing" },
-        { FrCellState::Error,    "error / null" },
+        { FrCellState::Null,     "null" },
+        { FrCellState::Error,    "CRC error" },
     };
 
     for (const LegEntry &e : entries)
