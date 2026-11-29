@@ -50,7 +50,9 @@ ConnectionWindow::ConnectionWindow(QWidget *parent) :
     ui->btnSendText->setEnabled(false);
     ui->lineSend->setEnabled(false);
 
-    if (settings.value("Main/SaveRestoreConnections", false).toBool())
+    /* Default ON: a fresh/unset config saves and restores connections out of the box.
+       An explicit "false" already in a user's ini is still honored (opt-out preserved). */
+    if (settings.value("Main/SaveRestoreConnections", true).toBool())
     {
         /* load connection configuration */
         loadConnections();
@@ -750,8 +752,9 @@ void ConnectionWindow::saveConnections()
        but saving used to run unconditionally. With restore disabled the connection list
        was empty at the next shutdown, so QSettings wrote @Invalid() for every key and
        wiped any previously-saved connections. Gate the save the same way so the checkbox
-       truly controls both save and restore, and an opt-out user's saved set is left intact. */
-    if (!settings.value("Main/SaveRestoreConnections", false).toBool())
+       truly controls both save and restore, and an opt-out user's saved set is left intact.
+       Default ON (matches loadConnections): fresh/unset configs persist; explicit false opts out. */
+    if (!settings.value("Main/SaveRestoreConnections", true).toBool())
         return;
 
     QList<CANConnection*>& conns = CANConManager::getInstance()->getConnections();

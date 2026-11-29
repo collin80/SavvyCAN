@@ -90,7 +90,7 @@ MainSettingsDialog::MainSettingsDialog(QWidget *parent) :
     QString decPass = crypto.decryptToString(encPass);
     ui->lineRemotePassword->setText(decPass);
 
-    ui->cbLoadConnections->setChecked(settings.value("Main/SaveRestoreConnections", false).toBool());
+    ui->cbLoadConnections->setChecked(settings.value("Main/SaveRestoreConnections", true).toBool());
 
     ui->spinFontSize->setValue(settings.value("Main/FontSize", ui->cbDisplayHex->font().pointSize()).toUInt());
     ui->cbFontFixedWidth->setChecked(settings.value("Main/FontFixedWidth", false).toBool());
