@@ -82,18 +82,7 @@ ConnectionWindow::ConnectionWindow(QWidget *parent) :
     connect(ui->tableConnections, &QAbstractItemView::doubleClicked, this, &ConnectionWindow::handleConnDoubleClicked);
 
 
-    ui->cbBusSpeed->addItem("33333");
-    ui->cbBusSpeed->addItem("50000");
-    ui->cbBusSpeed->addItem("83333");
-    ui->cbBusSpeed->addItem("100000");
-    ui->cbBusSpeed->addItem("125000");
-    ui->cbBusSpeed->addItem("250000");
-    ui->cbBusSpeed->addItem("500000");
-    ui->cbBusSpeed->addItem("1000000");
-    //ui->cbBusSpeed->addItem("75000");
-    //ui->cbBusSpeed->addItem("166666");
-    //ui->cbBusSpeed->addItem("233333");
-    //ui->cbBusSpeed->addItem("400000");
+    populateStandardBusSpeeds();
 
     //CAN FD data phase rates (the list used to be empty apart from the bus's current rate)
     ui->cbDataRate->addItem("1000000");
@@ -476,6 +465,26 @@ void ConnectionWindow::saveBusSettings()
     }
 }
 
+void ConnectionWindow::populateStandardBusSpeeds()
+{
+    // The standard static CAN bitrate list shared by all non-gs_usb backends. gs_usb clears this
+    // combo and refills it from the device's own supported timings, so it must be rebuilt here
+    // whenever a non-gs_usb bus is shown (otherwise leftover gs_usb "(SP: …)" rows remain).
+    ui->cbBusSpeed->clear();
+    ui->cbBusSpeed->addItem("33333");
+    ui->cbBusSpeed->addItem("50000");
+    ui->cbBusSpeed->addItem("83333");
+    ui->cbBusSpeed->addItem("100000");
+    ui->cbBusSpeed->addItem("125000");
+    ui->cbBusSpeed->addItem("250000");
+    ui->cbBusSpeed->addItem("500000");
+    ui->cbBusSpeed->addItem("1000000");
+    //ui->cbBusSpeed->addItem("75000");
+    //ui->cbBusSpeed->addItem("166666");
+    //ui->cbBusSpeed->addItem("233333");
+    //ui->cbBusSpeed->addItem("400000");
+}
+
 void ConnectionWindow::populateBusDetails(int offset)
 {
     int selIdx = ui->tableConnections->currentIndex().row();
@@ -544,6 +553,9 @@ void ConnectionWindow::populateBusDetails(int offset)
 #endif
         } else {
             ui->ckEnable->setEnabled(true);
+            // Rebuild the standard bitrate list: a previously-shown gs_usb bus may have cleared this
+            // combo and refilled it with device-specific "(SP: …)" rows, which must not leak here.
+            populateStandardBusSpeeds();
             for (int i = 0; i < ui->cbBusSpeed->count(); i++)
             {
                 if (bus.getSpeed() == ui->cbBusSpeed->itemText(i).toInt())

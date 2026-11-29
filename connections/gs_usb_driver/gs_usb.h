@@ -78,7 +78,7 @@ private:
 
 protected:
     bool deviceConnected = false;
-    candle_handle deviceHandle;
+    candle_handle deviceHandle = nullptr;
     GSUSBReader* reader = NULL;
     QList<GSUSB_timing_t> supportedTimings;
 

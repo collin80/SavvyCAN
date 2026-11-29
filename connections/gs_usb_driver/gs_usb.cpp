@@ -79,7 +79,9 @@ GSUSBDevice::GSUSBDevice(QString portName, int busSpeed, int samplePoint) :
         sendDebug("GSUSBDevice not found");
     }
 
-    getSupportedTimings(this->deviceHandle, this->supportedTimings);
+    if (this->deviceConnected) {
+        getSupportedTimings(this->deviceHandle, this->supportedTimings);
+    }
 }
 
 GSUSBDevice::~GSUSBDevice()
@@ -361,6 +363,7 @@ void GSUSBDevice::getConnectedDevices(QVector<candle_handle> &remoteDeviceGSUSB)
 
 void GSUSBDevice::getSupportedTimings(candle_handle handle, QList<GSUSB_timing_t> &timings)
 {
+    if (handle == nullptr) return; // no device (e.g. reconstructed from saved settings with hw absent)
     // NOTE: In both candlelight and can bus debugger fw, programmed tseg1 is prop_seg + seg1 and thus
     // to simplify things below, prop_seg is always set to 0 as it's incorporated into tseg1
     QList<GSUSB_timing_t> allTimings = {
