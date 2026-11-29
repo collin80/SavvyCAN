@@ -743,9 +743,19 @@ void ConnectionWindow::loadConnections()
 
 void ConnectionWindow::saveConnections()
 {
+    QSettings settings;
+
+    /* Honor the Settings -> "Save/Restore CAN bus connections" checkbox for SAVING, not
+       just restoring. loadConnections() is already gated on this setting (default off),
+       but saving used to run unconditionally. With restore disabled the connection list
+       was empty at the next shutdown, so QSettings wrote @Invalid() for every key and
+       wiped any previously-saved connections. Gate the save the same way so the checkbox
+       truly controls both save and restore, and an opt-out user's saved set is left intact. */
+    if (!settings.value("Main/SaveRestoreConnections", false).toBool())
+        return;
+
     QList<CANConnection*>& conns = CANConManager::getInstance()->getConnections();
 
-    QSettings settings;
     QVector<QString> portNames;
     QVector<QString> driverNames;
     QVector<int> devTypes;
