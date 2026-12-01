@@ -1,9 +1,11 @@
 #include <QtTest/QtTest>
 #include <QApplication>
+#include <QTextBlock>
+#include <QTextLayout>
 #include "jsedit.h"
 #include "utility.h"
 
-class TestJSEditTheme : public QObject
+class TestJSEdit : public QObject
 {
     Q_OBJECT
 
@@ -17,13 +19,19 @@ private slots:
     void testUserOverrideSurvivesThemeChange();
     void testDarkBackgroundOverridePicksDarkScheme();
 
+    void testDivisionIsNotRegex();
+    void testRegexLiteral();
+    void testEscapedBackslashEndsString();
+    void testUnterminatedStringColorsToEndOfLine();
+
 private:
     static QPalette makePalette(bool dark);
     static void switchPalette(bool dark);
+    static QColor colorAt(JSEdit &edit, int line, int column);
     QPalette originalPalette;
 };
 
-QPalette TestJSEditTheme::makePalette(bool dark)
+QPalette TestJSEdit::makePalette(bool dark)
 {
     QPalette pal;
     pal.setColor(QPalette::Window, dark ? QColor("#2d2d2d") : QColor("#efefef"));
@@ -34,23 +42,23 @@ QPalette TestJSEditTheme::makePalette(bool dark)
 }
 
 //Existing widgets receive the palette change through posted events
-void TestJSEditTheme::switchPalette(bool dark)
+void TestJSEdit::switchPalette(bool dark)
 {
     QApplication::setPalette(makePalette(dark));
     QCoreApplication::processEvents();
 }
 
-void TestJSEditTheme::initTestCase()
+void TestJSEdit::initTestCase()
 {
     originalPalette = QApplication::palette();
 }
 
-void TestJSEditTheme::cleanup()
+void TestJSEdit::cleanup()
 {
     QApplication::setPalette(originalPalette);
 }
 
-void TestJSEditTheme::testLightSchemeKeepsOriginalColors()
+void TestJSEdit::testLightSchemeKeepsOriginalColors()
 {
     QApplication::setPalette(makePalette(false));
     JSEdit edit;
@@ -60,7 +68,7 @@ void TestJSEditTheme::testLightSchemeKeepsOriginalColors()
     QCOMPARE(edit.color(JSEdit::Normal), QColor("#101010"));
 }
 
-void TestJSEditTheme::testDarkSchemeIsReadable()
+void TestJSEdit::testDarkSchemeIsReadable()
 {
     QApplication::setPalette(makePalette(true));
     JSEdit edit;
@@ -89,7 +97,7 @@ void TestJSEditTheme::testDarkSchemeIsReadable()
     QVERIFY(Utility::contrastRatio(edit.color(JSEdit::LineNumber), edit.color(JSEdit::Sidebar)) >= 4.5);
 }
 
-void TestJSEditTheme::testFollowsPaletteChange()
+void TestJSEdit::testFollowsPaletteChange()
 {
     QApplication::setPalette(makePalette(false));
     JSEdit edit;
@@ -103,7 +111,7 @@ void TestJSEditTheme::testFollowsPaletteChange()
     QCOMPARE(edit.color(JSEdit::Keyword), QColor("#000080"));
 }
 
-void TestJSEditTheme::testUserOverrideSurvivesThemeChange()
+void TestJSEdit::testUserOverrideSurvivesThemeChange()
 {
     QApplication::setPalette(makePalette(false));
     JSEdit edit;
@@ -116,7 +124,7 @@ void TestJSEditTheme::testUserOverrideSurvivesThemeChange()
     QCOMPARE(edit.color(JSEdit::String), QColor("#ce9178")); //non-overridden colors still switch
 }
 
-void TestJSEditTheme::testDarkBackgroundOverridePicksDarkScheme()
+void TestJSEdit::testDarkBackgroundOverridePicksDarkScheme()
 {
     QApplication::setPalette(makePalette(false));
     JSEdit edit;
@@ -126,5 +134,74 @@ void TestJSEditTheme::testDarkBackgroundOverridePicksDarkScheme()
     QCOMPARE(edit.color(JSEdit::Keyword), QColor("#569cd6"));
 }
 
-QTEST_MAIN(TestJSEditTheme)
-#include "test_jsedit_theme.moc"
+//Foreground color the highlighter applied at a position, or an invalid color if unformatted
+QColor TestJSEdit::colorAt(JSEdit &edit, int line, int column)
+{
+    const QTextBlock block = edit.document()->findBlockByNumber(line);
+    const QList<QTextLayout::FormatRange> ranges = block.layout()->formats();
+    for (const QTextLayout::FormatRange &r : ranges)
+    {
+        if (column >= r.start && column < r.start + r.length) return r.format.foreground().color();
+    }
+    return QColor();
+}
+
+void TestJSEdit::testDivisionIsNotRegex()
+{
+    QApplication::setPalette(makePalette(false));
+    JSEdit edit;
+    const QString line = "var avg = total / 2; if (avg > 1) return avg;";
+    edit.setPlainText(line + "\nvar u = (a + b) / c / d;");
+
+    const QColor keyword = edit.color(JSEdit::Keyword);
+    QCOMPARE(colorAt(edit, 0, line.indexOf("/")), edit.color(JSEdit::Operator));
+    QCOMPARE(colorAt(edit, 0, line.indexOf("2;")), edit.color(JSEdit::Number));
+    QCOMPARE(colorAt(edit, 0, line.indexOf("if")), keyword);
+    QCOMPARE(colorAt(edit, 0, line.indexOf("return")), keyword);
+
+    //"/ c /" after a ')' is two divisions, not a regex
+    QVERIFY(colorAt(edit, 1, 18) != edit.color(JSEdit::String));
+    QCOMPARE(colorAt(edit, 1, 16), edit.color(JSEdit::Operator));
+}
+
+void TestJSEdit::testRegexLiteral()
+{
+    QApplication::setPalette(makePalette(false));
+    JSEdit edit;
+    const QString line = "var r = /a[/]b\\/c/gi; return /x/.test(s);";
+    edit.setPlainText(line);
+
+    const QColor str = edit.color(JSEdit::String);
+    const int start = line.indexOf("/a");
+    const int end = line.indexOf("gi") + 2;
+    for (int c = start; c < end; c++) QCOMPARE(colorAt(edit, 0, c), str);
+    QCOMPARE(colorAt(edit, 0, line.indexOf("return")), edit.color(JSEdit::Keyword));
+    QCOMPARE(colorAt(edit, 0, line.indexOf("/x/")), str); //regex allowed after "return"
+}
+
+void TestJSEdit::testEscapedBackslashEndsString()
+{
+    QApplication::setPalette(makePalette(false));
+    JSEdit edit;
+    const QString line = "var s = \"a\\\\\"; var t = 'it\\'s'; var u = 1;";
+    edit.setPlainText(line);
+
+    QCOMPARE(colorAt(edit, 0, line.indexOf("var t")), edit.color(JSEdit::Keyword));
+    QCOMPARE(colorAt(edit, 0, line.indexOf("var u")), edit.color(JSEdit::Keyword));
+    QCOMPARE(colorAt(edit, 0, line.indexOf("1;")), edit.color(JSEdit::Number));
+    QCOMPARE(colorAt(edit, 0, line.indexOf("s'")), edit.color(JSEdit::String)); //escaped quote stays inside
+}
+
+void TestJSEdit::testUnterminatedStringColorsToEndOfLine()
+{
+    QApplication::setPalette(makePalette(false));
+    JSEdit edit;
+    edit.setPlainText("var s = \"oops\nvar t = 2;");
+
+    QCOMPARE(colorAt(edit, 0, 12), edit.color(JSEdit::String));
+    //and the next line starts fresh
+    QCOMPARE(colorAt(edit, 1, 0), edit.color(JSEdit::Keyword));
+}
+
+QTEST_MAIN(TestJSEdit)
+#include "test_jsedit.moc"

@@ -291,6 +291,41 @@ void JSHighlighter::setColors(const QHash<JSEdit::ColorComponent, QColor> &color
     if (changed) rehighlight();
 }
 
+// If a regex literal starts at text[pos] ('/'), return the index just past its end (including any
+// flags), otherwise -1. Handles escapes and '/' inside character classes. Regex literals can't span lines.
+static int findRegexEnd(const QString &text, int pos)
+{
+    bool inClass = false;
+    int j = pos + 1;
+    while (j < text.length()) {
+        const QChar c = text.at(j);
+        if (c == '\\') {
+            j += 2;
+            continue;
+        }
+        if (c == '[') {
+            inClass = true;
+        } else if (c == ']') {
+            inClass = false;
+        } else if (c == '/' && !inClass) {
+            if (j == pos + 1) return -1; // "//" is a comment, not an empty regex
+            ++j;
+            while (j < text.length() && text.at(j).isLetter()) ++j; // flags
+            return j;
+        }
+        ++j;
+    }
+    return -1;
+}
+
+// Keywords after which an expression (and therefore a regex literal) can start
+static bool keywordAllowsRegex(const QString &token)
+{
+    static const QSet<QString> words = {"return", "typeof", "case", "do", "else", "in", "instanceof", "new",
+                                        "delete", "void", "throw", "yield", "await", "of"};
+    return words.contains(token);
+}
+
 void JSHighlighter::highlightBlock(const QString &text)
 {
     // parsing state
@@ -317,6 +352,10 @@ void JSHighlighter::highlightBlock(const QString &text)
 
     int start = 0;
     int i = 0;
+    //A '/' is the start of a regex literal only where an operand is expected; after an identifier,
+    //number, string, ')' or ']' it is division. (Treating every '/' as a regex used to swallow the
+    //rest of the line, e.g. the keywords in "x = a / 2; if (x) return x;".)
+    bool regexAllowed = true;
     while (i <= text.length()) {
         QChar ch = (i < text.length()) ? text.at(i) : QChar();
         QChar next = (i < text.length() - 1) ? text.at(i + 1) : QChar();
@@ -325,7 +364,9 @@ void JSHighlighter::highlightBlock(const QString &text)
 
         case Start:
             start = i;
-            if (ch.isSpace()) {
+            if (i >= text.length()) {
+                ++i; // end of line
+            } else if (ch.isSpace()) {
                 ++i;
             } else if (ch == '0' && (next == 'x' || next == 'X')) {
                 ++i;
@@ -334,10 +375,10 @@ void JSHighlighter::highlightBlock(const QString &text)
             } else if (ch.isDigit()) {
                 ++i;
                 state = Number;
-            } else if (ch.isLetter() || ch == '_') {
+            } else if (ch.isLetter() || ch == '_' || ch == '$') {
                 ++i;
                 state = Identifier;
-            } else if (ch == '\'' || ch == '\"') {
+            } else if (ch == '\'' || ch == '\"' || ch == '`') {
                 ++i;
                 state = String;
             } else if (ch == '/' && next == '*') {
@@ -347,12 +388,15 @@ void JSHighlighter::highlightBlock(const QString &text)
             } else if (ch == '/' && next == '/') {
                 i = text.length();
                 setFormat(start, text.length(), m_colors[JSEdit::Comment]);
-            } else if (ch == '/' && next != '*') {
-                ++i;
-                state = Regex;
+            } else if (ch == '/' && regexAllowed && findRegexEnd(text, i) > 0) {
+                i = findRegexEnd(text, i);
+                setFormat(start, i - start, m_colors[JSEdit::String]);
+                regexAllowed = false;
             } else {
                 if (!QString("(){}[]").contains(ch))
                     setFormat(start, 1, m_colors[JSEdit::Operator]);
+                // after a closing bracket comes an operator; after anything else an operand
+                regexAllowed = (ch != ')' && ch != ']');
                 if (ch =='{' || ch == '}') {
                     bracketPositions += i;
                     if (ch == '{')
@@ -368,6 +412,7 @@ void JSHighlighter::highlightBlock(const QString &text)
         case Number:
             if (ch.isSpace() || !ch.isDigit()) {
                 setFormat(start, i - start, m_colors[JSEdit::Number]);
+                regexAllowed = false;
                 state = Start;
             } else {
                 ++i;
@@ -377,6 +422,7 @@ void JSHighlighter::highlightBlock(const QString &text)
         case HexNumber:
             if (ch.isSpace() || !(ch.isDigit() || QString("ABCDEF").contains(ch.toUpper()))) {
                 setFormat(start, i - start, m_colors[JSEdit::Number]);
+                regexAllowed = false;
                 state = Start;
             } else {
                 ++i;
@@ -384,8 +430,9 @@ void JSHighlighter::highlightBlock(const QString &text)
             break;
 
         case Identifier:
-            if (ch.isSpace() || !(ch.isDigit() || ch.isLetter() || ch == '_')) {
+            if (ch.isSpace() || !(ch.isDigit() || ch.isLetter() || ch == '_' || ch == '$')) {
                 QString token = text.mid(start, i - start).trimmed();
+                regexAllowed = keywordAllowsRegex(token);
                 if (m_customIds.contains(token) && m_customIds.contains(previousToken)) {
                     setFormat(start, i - start, m_colors[JSEdit::Custom]);
                 } else if (m_keywords.contains(token)) {
@@ -404,15 +451,19 @@ void JSHighlighter::highlightBlock(const QString &text)
             break;
 
         case String:
-            if (ch == text.at(start)) {
-                QChar prev = (i > 0) ? text.at(i - 1) : QChar();
-                if (prev != '\\') {
-                    ++i;
-                    setFormat(start, i - start, m_colors[JSEdit::String]);
-                    state = Start;
-                } else {
-                    ++i;
-                }
+            if (i >= text.length()) {
+                // unterminated at end of line: still color what's there
+                setFormat(start, text.length() - start, m_colors[JSEdit::String]);
+                regexAllowed = false;
+                state = Start;
+                ++i;
+            } else if (ch == '\\') {
+                i += 2; // skip the escaped character, so "a\\" ends at the second quote
+            } else if (ch == text.at(start)) {
+                ++i;
+                setFormat(start, i - start, m_colors[JSEdit::String]);
+                regexAllowed = false;
+                state = Start;
             } else {
                 ++i;
             }
@@ -429,21 +480,6 @@ void JSHighlighter::highlightBlock(const QString &text)
             }
             break;
 
-        case Regex:
-            if (ch == '/') {
-                QChar prev = (i > 0) ? text.at(i - 1) : QChar();
-                if (prev != '\\') {
-                    ++i;
-                    setFormat(start, i - start, m_colors[JSEdit::String]);
-                    state = Start;
-                } else {
-                    ++i;
-                }
-            } else {
-                ++i;
-            }
-            break;
-
         default:
             state = Start;
             break;
@@ -452,7 +488,10 @@ void JSHighlighter::highlightBlock(const QString &text)
 
     if (state == Comment)
         setFormat(start, text.length(), m_colors[JSEdit::Comment]);
-    else
+    else if (state == String) // ended on an escape at the very end of the line
+        setFormat(start, text.length() - start, m_colors[JSEdit::String]);
+
+    if (state != Comment)
         state = Start;
 
     if (!m_markString.isEmpty()) {
