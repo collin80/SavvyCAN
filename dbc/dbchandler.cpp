@@ -581,6 +581,53 @@ DBC_ATTRIBUTE *DBCFile::findAttributeByName(QString name, DBC_ATTRIBUTE_TYPE typ
     return nullptr;
 }
 
+//Parse a color stored in a GenMsg*Color attribute. Empty or unparseable means "use the theme".
+QColor DBCFile::colorFromAttrString(const QString &str)
+{
+    const QString trimmed = str.trimmed();
+    if (trimmed.isEmpty()) return QColor();
+    QColor c = QColor::fromString(trimmed);
+    return c.isValid() ? c : QColor();
+}
+
+/*
+ * Make sure the SavvyCAN specific message color attributes exist. Their default is an empty string,
+ * which means "follow the current theme" rather than a concrete color.
+ *
+ * Older versions created these attributes with the *current palette's* Base / WindowText colors as
+ * the default and then saved that into the file. That baked whatever theme was active at the time into
+ * the DBC (dark rows in light mode or vice versa). Those defaults are always neutral grays/black/white,
+ * so a neutral default is treated as one of those leftovers and reset to "theme". A deliberately
+ * colorful default is left alone.
+ */
+void DBCFile::ensureColorAttributes()
+{
+    static const char *names[] = {"GenMsgBackgroundColor", "GenMsgForegroundColor"};
+    for (const char *name : names)
+    {
+        DBC_ATTRIBUTE *existing = findAttributeByName(name);
+        if (existing)
+        {
+            if (existing->valType == ATTR_STRING)
+            {
+                QColor def = colorFromAttrString(existing->defaultValue.toString());
+                if (!def.isValid() || Utility::isNeutralColor(def)) existing->defaultValue = QString("");
+            }
+            continue;
+        }
+
+        DBC_ATTRIBUTE attr;
+        attr.attrType = ATTR_TYPE_MESSAGE;
+        attr.defaultValue = QString("");
+        attr.enumVals.clear();
+        attr.lower = 0;
+        attr.upper = 0;
+        attr.name = name;
+        attr.valType = ATTR_STRING;
+        dbc_attributes.append(attr);
+    }
+}
+
 DBC_ATTRIBUTE *DBCFile::findAttributeByIdx(int idx)
 {
     if (idx < 0) return nullptr;
@@ -1332,29 +1379,7 @@ bool DBCFile::loadFile(QString fileName)
     }
 
     //upon loading the file add our custom foreground and background color attributes if they don't exist already
-    if (!findAttributeByName("GenMsgBackgroundColor"))
-    {
-        attr.attrType = ATTR_TYPE_MESSAGE;
-        attr.defaultValue = QApplication::palette().color(QPalette::Base).name();
-        attr.enumVals.clear();
-        attr.lower = 0;
-        attr.upper = 0;
-        attr.name = "GenMsgBackgroundColor";
-        attr.valType = ATTR_STRING;
-        dbc_attributes.append(attr);
-    }
-
-    if (!findAttributeByName("GenMsgForegroundColor"))
-    {
-        attr.attrType = ATTR_TYPE_MESSAGE;
-        attr.defaultValue = QApplication::palette().color(QPalette::WindowText).name();
-        attr.enumVals.clear();
-        attr.lower = 0;
-        attr.upper = 0;
-        attr.name = "GenMsgForegroundColor";
-        attr.valType = ATTR_STRING;
-        dbc_attributes.append(attr);
-    }
+    ensureColorAttributes();
 
     DBC_ATTRIBUTE *mc_attr = findAttributeByName("matchingcriteria");
     if (mc_attr)
@@ -1376,8 +1401,8 @@ bool DBCFile::loadFile(QString fileName)
         messageHandler->setFilterLabeling(false);
     }
 
-    QColor DefaultBG = QColor(findAttributeByName("GenMsgBackgroundColor")->defaultValue.toString());
-    QColor DefaultFG = QColor(findAttributeByName("GenMsgForegroundColor")->defaultValue.toString());
+    QColor DefaultBG = colorFromAttrString(findAttributeByName("GenMsgBackgroundColor")->defaultValue.toString());
+    QColor DefaultFG = colorFromAttrString(findAttributeByName("GenMsgForegroundColor")->defaultValue.toString());
     DBC_ATTRIBUTE *frameFormatAttr = findAttributeByName("VFrameFormat", ATTR_TYPE_MESSAGE);
     DBC_ATTRIBUTE *brsAttr = findAttributeByName("CANFD_BRS", ATTR_TYPE_MESSAGE);
     QList<DBC_MESSAGE *> msgs = messageHandler->getMsgsAsList();
@@ -1392,8 +1417,8 @@ bool DBCFile::loadFile(QString fileName)
         msg->bitRateSwitch = brsAttr ? (msgAttrValueText(brsAttr, msg) == "1") : true;
         DBC_ATTRIBUTE_VALUE *thisBG = msg->findAttrValByName("GenMsgBackgroundColor");
         DBC_ATTRIBUTE_VALUE *thisFG = msg->findAttrValByName("GenMsgForegroundColor");
-        if (thisBG) msg->bgColor = QColor(thisBG->value.toString());
-        if (thisFG) msg->fgColor = QColor(thisFG->value.toString());
+        if (thisBG) msg->bgColor = colorFromAttrString(thisBG->value.toString());
+        if (thisFG) msg->fgColor = colorFromAttrString(thisFG->value.toString());
 
         QList<DBC_SIGNAL *>sigs = msg->sigHandler->getSignalsAsList();
 
@@ -1994,25 +2019,7 @@ int DBCHandler::createBlankFile()
     DBC_ATTRIBUTE attr;
 
     //add our custom attributes to the new file so that we know they're already there.
-    attr.attrType = ATTR_TYPE_MESSAGE;
-    attr.defaultValue = QApplication::palette().color(QPalette::Base).name();
-    qDebug() << attr.defaultValue;
-    attr.enumVals.clear();
-    attr.lower = 0;
-    attr.upper = 0;
-    attr.name = "GenMsgBackgroundColor";
-    attr.valType = ATTR_STRING;
-    newFile->dbc_attributes.append(attr);
-
-    attr.attrType = ATTR_TYPE_MESSAGE;
-    attr.defaultValue = QApplication::palette().color(QPalette::WindowText).name();
-    qDebug() << attr.defaultValue;
-    attr.enumVals.clear();
-    attr.lower = 0;
-    attr.upper = 0;
-    attr.name = "GenMsgForegroundColor";
-    attr.valType = ATTR_STRING;
-    newFile->dbc_attributes.append(attr);
+    newFile->ensureColorAttributes();
 
     attr.attrType = ATTR_TYPE_MESSAGE;
     attr.defaultValue = 0;
@@ -2159,8 +2166,6 @@ DBCFile* DBCHandler::loadSecretCSVFile(QString filename)
                 msg->comment = "";
                 msg->len = 8;
                 msg->sender = thisFile->findNodeByIdx(0);
-                msg->bgColor = QColor(thisFile->findAttributeByName("GenMsgBackgroundColor")->defaultValue.toString());
-                msg->fgColor = QColor(thisFile->findAttributeByName("GenMsgForegroundColor")->defaultValue.toString());
                 thisFile->messageHandler->addMessage(msg);
                 pMsg = msg;
 
@@ -2324,8 +2329,6 @@ DBCFile* DBCHandler::loadJSONFile(QString filename)
              msg->sender = thisFile->findNodeByIdx(0);
              QString nodeName = iter->toObject().find("originNode").value().toString();
              msg->sender = thisFile->findNodeByName(nodeName);
-             msg->bgColor = QColor(thisFile->findAttributeByName("GenMsgBackgroundColor")->defaultValue.toString());
-             msg->fgColor = QColor(thisFile->findAttributeByName("GenMsgForegroundColor")->defaultValue.toString());
              if (!msg->sender && nodeName.length() > 1)
              {
                  DBC_NODE *node = new DBC_NODE;

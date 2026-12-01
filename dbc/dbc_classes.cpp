@@ -15,6 +15,25 @@ DBC_MESSAGE::DBC_MESSAGE()
     sender = nullptr;
 }
 
+void DBC_MESSAGE::resolveDisplayColors(const QPalette &pal, QColor &bgOut, QColor &fgOut) const
+{
+    bgOut = bgColor.isValid() ? bgColor : QColor();
+
+    if (bgColor.isValid())
+    {
+        //Explicit background. Respect an explicit foreground too (the user picked both), otherwise
+        //pick black or white so the text stays readable no matter what theme is active.
+        fgOut = fgColor.isValid() ? fgColor : Utility::readableTextColor(bgColor);
+    }
+    else
+    {
+        //Theme background. An explicit foreground is kept but nudged if it would vanish against
+        //the theme (e.g. dark blue text chosen in light mode, now shown in dark mode).
+        const QColor themeBg = pal.color(QPalette::Base);
+        fgOut = fgColor.isValid() ? Utility::ensureContrast(fgColor, themeBg) : pal.color(QPalette::Text);
+    }
+}
+
 void DBC_SIGNAL::addMultiplexRange(int min, int max)
 {
     if (min != max)

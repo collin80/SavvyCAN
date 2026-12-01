@@ -733,7 +733,7 @@ void DBCMainEditor::newMessage()
             msgPtr->name = nodeName + "Msg" + QString::number(randGen.bounded(500));
             msgPtr->ID = 0x003;
             msgPtr->len = 8;
-            msgPtr->bgColor = QApplication::palette().color(QPalette::Base);
+            //bgColor/fgColor stay invalid so the new message follows the theme
         }
     }
     else

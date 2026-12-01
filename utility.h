@@ -13,6 +13,8 @@
 #include <QColor>
 #include <QString>
 #include <array>
+#include <cmath>
+#include <utility>
 //#include <QDesktopWidget>
 
 enum TimeStyle
@@ -440,6 +442,58 @@ public:
     {
         const quint32 idx = hashString(s) % static_cast<quint32>(kRowPalette.size());
         return QColor(kRowPalette[idx]);
+    }
+
+    // WCAG 2.x relative luminance of a color (0.0 = black, 1.0 = white). Alpha is ignored.
+    static double relativeLuminance(const QColor &c)
+    {
+        auto channel = [](double v) {
+            return (v <= 0.04045) ? (v / 12.92) : std::pow((v + 0.055) / 1.055, 2.4);
+        };
+        const QColor rgb = c.toRgb();
+        return 0.2126 * channel(rgb.redF()) + 0.7152 * channel(rgb.greenF()) + 0.0722 * channel(rgb.blueF());
+    }
+
+    // WCAG contrast ratio between two colors, from 1.0 (identical) to 21.0 (black on white).
+    static double contrastRatio(const QColor &a, const QColor &b)
+    {
+        double la = relativeLuminance(a);
+        double lb = relativeLuminance(b);
+        if (la < lb) std::swap(la, lb);
+        return (la + 0.05) / (lb + 0.05);
+    }
+
+    // Black or white, whichever reads better on the given background.
+    static QColor readableTextColor(const QColor &bg)
+    {
+        return (contrastRatio(bg, Qt::black) >= contrastRatio(bg, Qt::white)) ? QColor(Qt::black) : QColor(Qt::white);
+    }
+
+    // Returns fg unchanged if it already has at least minRatio contrast against bg. Otherwise
+    // keeps its hue/saturation and pushes its lightness away from the background until it does,
+    // falling back to plain black/white if that still isn't enough.
+    static QColor ensureContrast(const QColor &fg, const QColor &bg, double minRatio = 3.0)
+    {
+        if (!fg.isValid() || !bg.isValid()) return fg;
+        if (contrastRatio(fg, bg) >= minRatio) return fg;
+
+        const bool lighten = relativeLuminance(bg) < 0.18;
+        QColor hsl = fg.toHsl();
+        float h, s, l, a;
+        hsl.getHslF(&h, &s, &l, &a);
+        for (int i = 0; i < 20; i++)
+        {
+            l = lighten ? qMin(1.0f, l + 0.05f) : qMax(0.0f, l - 0.05f);
+            QColor candidate = QColor::fromHslF(h, s, l, a);
+            if (contrastRatio(candidate, bg) >= minRatio) return candidate.toRgb();
+        }
+        return readableTextColor(bg);
+    }
+
+    // True if the color is close to a neutral gray (including black and white).
+    static bool isNeutralColor(const QColor &c)
+    {
+        return c.isValid() && c.toHsl().hslSaturationF() < 0.2f;
     }
 };
 

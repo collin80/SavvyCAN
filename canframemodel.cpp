@@ -561,9 +561,10 @@ QVariant CommFrameModel::data(const QModelIndex &index, int role) const
         if (dbcHandler != nullptr && interpretFrames && !ignoreDBCColors)
         {
             DBC_MESSAGE *msg = dbcHandler->findMessage(thisFrame);
-            if (msg != nullptr)
+            //An invalid color means the message follows the theme, so fall through to the normal row colors
+            if (msg != nullptr && msg->bgColor.isValid())
             {
-                return msg->bgColor;
+                return QBrush(msg->bgColor);
             }
         }
 
@@ -581,16 +582,25 @@ QVariant CommFrameModel::data(const QModelIndex &index, int role) const
 
     if (role == Qt::ForegroundRole)
     {
+        const QPalette pal = QApplication::palette();
+
+        if (m_highlightEnabled && m_highlightedIds.contains((int)thisFrame.frameId()))
+        {
+            return QBrush(pal.color(QPalette::HighlightedText));
+        }
+
         if (dbcHandler != nullptr && interpretFrames && !ignoreDBCColors)
         {
             DBC_MESSAGE *msg = dbcHandler->findMessage(thisFrame);
             if (msg != nullptr)
             {
-                return msg->fgColor;
+                QColor bg, fg;
+                msg->resolveDisplayColors(pal, bg, fg);
+                return QBrush(fg);
             }
         }
 
-        return QApplication::palette().color(QPalette::WindowText);
+        return QBrush(pal.color(QPalette::Text));
     }
 
     if (role == Qt::TextAlignmentRole)

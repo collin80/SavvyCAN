@@ -88,6 +88,8 @@ public:
     bool getDirtyFlag();
     void clearDirtyFlag();
     void sort();
+    void ensureColorAttributes();
+    static QColor colorFromAttrString(const QString &str);
 
     DBCMessageHandler *messageHandler;
     QList<DBC_NODE *> dbc_nodes;

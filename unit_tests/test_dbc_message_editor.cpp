@@ -3,6 +3,7 @@
 #include <QCoreApplication>
 #include <QFile>
 #include <QLineEdit>
+#include <QPushButton>
 #include <QSettings>
 #include <QSignalSpy>
 #include <QTemporaryDir>
@@ -25,6 +26,11 @@ private slots:
     void testFrameIdInteractionAboveAndBelow0x7FF();
     void testFrameIdMasksBit31AndSaveAvoidsOverflow();
     void testLoadMalformedExtendedIdWithoutBit31();
+    void testBlankFileColorDefaultsFollowTheme();
+    void testLegacyNeutralColorDefaultsBecomeTheme();
+    void testColorfulColorDefaultIsKept();
+    void testResolveDisplayColorsKeepsTextReadable();
+    void testEditorUseThemeButtonsClearColors();
 
 private:
     QString writeTempDbc(const QString &name, const QString &contents);
@@ -431,6 +437,179 @@ void TestDbcMessageEditor::testLoadMalformedExtendedIdWithoutBit31()
     QVERIFY(checkExtended);
     QVERIFY(checkExtended->isChecked());
     QVERIFY(!checkExtended->isEnabled());
+}
+
+static const char *kColorDbcHeader =
+    "VERSION \"\"\n"
+    "\n"
+    "NS_ :\n"
+    "\n"
+    "BS_:\n"
+    "\n"
+    "BU_: ECU1\n"
+    "\n"
+    "BO_ 256 Plain: 8 ECU1\n"
+    "BO_ 257 Yellow: 8 ECU1\n"
+    "\n"
+    "BA_DEF_ BO_ \"GenMsgBackgroundColor\" STRING ;\n"
+    "BA_DEF_ BO_ \"GenMsgForegroundColor\" STRING ;\n";
+
+void TestDbcMessageEditor::testBlankFileColorDefaultsFollowTheme()
+{
+    DBCHandler *handler = DBCHandler::getReference();
+    handler->createBlankFile();
+    DBCFile *file = handler->getFileByIdx(0);
+    QVERIFY(file);
+
+    DBC_ATTRIBUTE *bg = file->findAttributeByName("GenMsgBackgroundColor");
+    DBC_ATTRIBUTE *fg = file->findAttributeByName("GenMsgForegroundColor");
+    QVERIFY(bg);
+    QVERIFY(fg);
+    QCOMPARE(bg->defaultValue.toString(), QString(""));
+    QCOMPARE(fg->defaultValue.toString(), QString(""));
+
+    QString outPath = dir.filePath("blank_colors.dbc");
+    QVERIFY(handler->saveDBCFileAs(0, outPath));
+    const QString text = readText(outPath);
+    QVERIFY(text.contains("BA_DEF_DEF_ \"GenMsgBackgroundColor\" \"\";"));
+    QVERIFY(text.contains("BA_DEF_DEF_ \"GenMsgForegroundColor\" \"\";"));
+}
+
+void TestDbcMessageEditor::testLegacyNeutralColorDefaultsBecomeTheme()
+{
+    // What an older SavvyCAN wrote when the file was touched in dark mode
+    const QString dbcText = QString(kColorDbcHeader) +
+        "BA_DEF_DEF_ \"GenMsgBackgroundColor\" \"#2d2d2d\";\n"
+        "BA_DEF_DEF_ \"GenMsgForegroundColor\" \"#ffffff\";\n"
+        "BA_ \"GenMsgBackgroundColor\" BO_ 257 \"#ffff00\";\n";
+
+    const QString inPath = writeTempDbc("legacy_dark.dbc", dbcText);
+    DBCHandler *handler = DBCHandler::getReference();
+    DBCFile *file = handler->loadFileAs(inPath, 0);
+    QVERIFY(file);
+
+    DBC_MESSAGE *plain = file->messageHandler->findMsgByID(256);
+    DBC_MESSAGE *yellow = file->messageHandler->findMsgByID(257);
+    QVERIFY(plain && yellow);
+    QVERIFY(!plain->bgColor.isValid());
+    QVERIFY(!plain->fgColor.isValid());
+    QCOMPARE(yellow->bgColor, QColor("#ffff00"));
+    QVERIFY(!yellow->fgColor.isValid());
+
+    QString outPath = dir.filePath("legacy_dark_resaved.dbc");
+    QVERIFY(handler->saveDBCFileAs(0, outPath));
+    const QString text = readText(outPath);
+    QVERIFY(text.contains("BA_DEF_DEF_ \"GenMsgBackgroundColor\" \"\";"));
+    QVERIFY(text.contains("BA_DEF_DEF_ \"GenMsgForegroundColor\" \"\";"));
+    QVERIFY(!text.contains("#2d2d2d"));
+    QVERIFY(text.contains("BA_ \"GenMsgBackgroundColor\" BO_ 257 \"#ffff00\";"));
+
+    DBCFile reloaded;
+    QVERIFY(reloaded.loadFile(outPath));
+    QVERIFY(!reloaded.messageHandler->findMsgByID(256)->bgColor.isValid());
+    QCOMPARE(reloaded.messageHandler->findMsgByID(257)->bgColor, QColor("#ffff00"));
+}
+
+void TestDbcMessageEditor::testColorfulColorDefaultIsKept()
+{
+    const QString dbcText = QString(kColorDbcHeader) +
+        "BA_DEF_DEF_ \"GenMsgBackgroundColor\" \"#ff8800\";\n"
+        "BA_DEF_DEF_ \"GenMsgForegroundColor\" \"\";\n";
+
+    const QString inPath = writeTempDbc("colorful_default.dbc", dbcText);
+    DBCFile *file = DBCHandler::getReference()->loadFileAs(inPath, 0);
+    QVERIFY(file);
+    QCOMPARE(file->messageHandler->findMsgByID(256)->bgColor, QColor("#ff8800"));
+    QVERIFY(!file->messageHandler->findMsgByID(256)->fgColor.isValid());
+}
+
+void TestDbcMessageEditor::testResolveDisplayColorsKeepsTextReadable()
+{
+    QPalette dark;
+    dark.setColor(QPalette::Base, QColor("#1e1e1e"));
+    dark.setColor(QPalette::Text, QColor("#f0f0f0"));
+    QPalette light;
+    light.setColor(QPalette::Base, QColor("#ffffff"));
+    light.setColor(QPalette::Text, QColor("#101010"));
+
+    DBC_MESSAGE msg;
+    QColor bg, fg;
+
+    // nothing set: theme everything
+    msg.resolveDisplayColors(dark, bg, fg);
+    QVERIFY(!bg.isValid());
+    QCOMPARE(fg, QColor("#f0f0f0"));
+
+    // background only: text picked for contrast regardless of theme
+    msg.bgColor = QColor("#ffff80");
+    msg.resolveDisplayColors(dark, bg, fg);
+    QCOMPARE(bg, QColor("#ffff80"));
+    QCOMPARE(fg, QColor(Qt::black));
+    msg.bgColor = QColor("#202060");
+    msg.resolveDisplayColors(light, bg, fg);
+    QCOMPARE(fg, QColor(Qt::white));
+
+    // both set: respected exactly
+    msg.bgColor = QColor("#ffff80");
+    msg.fgColor = QColor("#ffff00");
+    msg.resolveDisplayColors(dark, bg, fg);
+    QCOMPARE(fg, QColor("#ffff00"));
+
+    // foreground only, too dark for a dark theme: adjusted until readable
+    msg.bgColor = QColor();
+    msg.fgColor = QColor("#000080");
+    msg.resolveDisplayColors(dark, bg, fg);
+    QVERIFY(!bg.isValid());
+    QVERIFY(Utility::contrastRatio(fg, QColor("#1e1e1e")) >= 3.0);
+    // ...but left alone where it already reads fine
+    msg.resolveDisplayColors(light, bg, fg);
+    QCOMPARE(fg, QColor("#000080"));
+}
+
+void TestDbcMessageEditor::testEditorUseThemeButtonsClearColors()
+{
+    const QString dbcText = QString(kColorDbcHeader) +
+        "BA_DEF_DEF_ \"GenMsgBackgroundColor\" \"\";\n"
+        "BA_DEF_DEF_ \"GenMsgForegroundColor\" \"\";\n"
+        "BA_ \"GenMsgBackgroundColor\" BO_ 257 \"#ffff00\";\n"
+        "BA_ \"GenMsgForegroundColor\" BO_ 257 \"#0000ff\";\n";
+
+    const QString inPath = writeTempDbc("editor_reset.dbc", dbcText);
+    DBCHandler *handler = DBCHandler::getReference();
+    DBCFile *file = handler->loadFileAs(inPath, 0);
+    QVERIFY(file);
+    file->clearDirtyFlag();
+    DBC_MESSAGE *msg = file->messageHandler->findMsgByID(257);
+    QVERIFY(msg && msg->bgColor.isValid() && msg->fgColor.isValid());
+
+    DBCMessageEditor editor;
+    editor.setMessageRef(msg);
+    editor.setFileIdx(0);
+    editor.refreshView();
+    editor.show();
+    QCoreApplication::processEvents();
+
+    QPushButton *resetBg = editor.findChild<QPushButton *>("btnBackgroundColorReset");
+    QPushButton *resetFg = editor.findChild<QPushButton *>("btnTextColorReset");
+    QVERIFY(resetBg && resetFg);
+    QVERIFY(resetBg->isEnabled());
+    QVERIFY(resetFg->isEnabled());
+
+    resetBg->click();
+    QVERIFY(!msg->bgColor.isValid());
+    QVERIFY(!msg->findAttrValByName("GenMsgBackgroundColor"));
+    QVERIFY(msg->findAttrValByName("GenMsgForegroundColor"));
+    QVERIFY(file->getDirtyFlag());
+    QVERIFY(!resetBg->isEnabled());
+
+    resetFg->click();
+    QVERIFY(!msg->fgColor.isValid());
+    QVERIFY(!msg->findAttrValByName("GenMsgForegroundColor"));
+    QVERIFY(!resetFg->isEnabled());
+
+    QString outPath = dir.filePath("editor_reset_saved.dbc");
+    QVERIFY(handler->saveDBCFileAs(0, outPath));
+    QVERIFY(!readText(outPath).contains("BA_ \"GenMsg"));
 }
 
 QTEST_MAIN(TestDbcMessageEditor)

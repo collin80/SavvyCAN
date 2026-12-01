@@ -78,11 +78,25 @@
       </widget>
      </item>
      <item row="8" column="1">
-      <widget class="QPushButton" name="btnTextColor">
-       <property name="text">
-        <string>Set</string>
-       </property>
-      </widget>
+      <layout class="QHBoxLayout" name="layoutTextColor">
+       <item>
+        <widget class="QPushButton" name="btnTextColor">
+         <property name="text">
+          <string>Set</string>
+         </property>
+        </widget>
+       </item>
+       <item>
+        <widget class="QPushButton" name="btnTextColorReset">
+         <property name="toolTip">
+          <string>Remove the custom color so this message follows the current light/dark theme</string>
+         </property>
+         <property name="text">
+          <string>Use Theme</string>
+         </property>
+        </widget>
+       </item>
+      </layout>
      </item>
      <item row="9" column="0">
       <widget class="QLabel" name="label_7">
@@ -92,11 +106,25 @@
       </widget>
      </item>
      <item row="9" column="1">
-      <widget class="QPushButton" name="btnBackgroundColor">
-       <property name="text">
-        <string>Set</string>
-       </property>
-      </widget>
+      <layout class="QHBoxLayout" name="layoutBackgroundColor">
+       <item>
+        <widget class="QPushButton" name="btnBackgroundColor">
+         <property name="text">
+          <string>Set</string>
+         </property>
+        </widget>
+       </item>
+       <item>
+        <widget class="QPushButton" name="btnBackgroundColorReset">
+         <property name="toolTip">
+          <string>Remove the custom color so this message follows the current light/dark theme</string>
+         </property>
+         <property name="text">
+          <string>Use Theme</string>
+         </property>
+        </widget>
+       </item>
+      </layout>
      </item>
      <item row="10" column="0">
       <widget class="QLabel" name="label_9">

@@ -38,6 +38,9 @@ private:
     void readSettings();
     void writeSettings();
     void generateSampleText();
+    void pickColor(bool background);
+    void setMessageColor(bool background, const QColor &color);
+    void changeEvent(QEvent *event) override;
 };
 
 #endif // DBCMESSAGEEDITOR_H

@@ -2,6 +2,7 @@
 #define DBC_CLASSES_H
 
 #include <QColor>
+#include <QPalette>
 #include <QString>
 #include <QStringList>
 #include <QVariant>
@@ -180,6 +181,8 @@ public:
     bool canFD;         //CAN FD message (VFrameFormat attribute StandardCAN_FD/ExtendedCAN_FD, or longer than 8 bytes)
     bool bitRateSwitch; //CAN FD with bit rate switching (CANFD_BRS attribute; on unless the file says otherwise)
     DBC_NODE *sender;
+    //Explicit colors from the GenMsgBackgroundColor / GenMsgForegroundColor attributes.
+    //An invalid (default constructed) color means "follow the current theme".
     QColor bgColor;
     QColor fgColor;
     QList<DBC_ATTRIBUTE_VALUE> attributes;
@@ -188,6 +191,11 @@ public:
 
     DBC_ATTRIBUTE_VALUE *findAttrValByName(QString name);
     DBC_ATTRIBUTE_VALUE *findAttrValByIdx(int idx);
+
+    //Work out what colors rows for this message should actually be drawn with under the given palette.
+    //bgOut is left invalid when the message has no explicit background (caller should use its normal
+    //theme background). fgOut is always valid and is guaranteed to be readable on the effective background.
+    void resolveDisplayColors(const QPalette &pal, QColor &bgOut, QColor &fgOut) const;
 
     friend bool operator<(const DBC_MESSAGE& l, const DBC_MESSAGE& r)
     {

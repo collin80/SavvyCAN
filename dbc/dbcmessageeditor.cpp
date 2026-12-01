@@ -151,50 +151,13 @@ DBCMessageEditor::DBCMessageEditor(QWidget *parent) :
 
     ui->btnTextColor->setAutoDefault(false);
     ui->btnBackgroundColor->setAutoDefault(false);
+    ui->btnTextColorReset->setAutoDefault(false);
+    ui->btnBackgroundColorReset->setAutoDefault(false);
 
-    connect(ui->btnTextColor, &QAbstractButton::clicked,
-        [=]()
-        {
-            if (dbcMessage == nullptr || suppressEditCallbacks) return;
-            QColor newColor = QColorDialog::getColor(dbcMessage->fgColor);
-            if (dbcMessage->fgColor != newColor && dbcFile) dbcFile->setDirtyFlag();
-            dbcMessage->fgColor = newColor;
-            DBC_ATTRIBUTE_VALUE *val = dbcMessage->findAttrValByName("GenMsgForegroundColor");
-            if (val)
-            {
-                val->value = newColor.name();
-            }
-            else
-            {
-                DBC_ATTRIBUTE_VALUE newVal;
-                newVal.attrName = "GenMsgForegroundColor";
-                newVal.value = newColor.name();
-                dbcMessage->attributes.append(newVal);
-            }
-            generateSampleText();
-        });
-
-    connect(ui->btnBackgroundColor, &QAbstractButton::clicked,
-        [=]()
-        {
-            if (dbcMessage == nullptr || suppressEditCallbacks) return;
-            QColor newColor = QColorDialog::getColor(dbcMessage->bgColor);
-            if (dbcMessage->bgColor != newColor && dbcFile) dbcFile->setDirtyFlag();
-            dbcMessage->bgColor = newColor;
-            DBC_ATTRIBUTE_VALUE *val = dbcMessage->findAttrValByName("GenMsgBackgroundColor");
-            if (val)
-            {
-                val->value = newColor.name();
-            }
-            else
-            {
-                DBC_ATTRIBUTE_VALUE newVal;
-                newVal.attrName = "GenMsgBackgroundColor";
-                newVal.value = newColor.name();
-                dbcMessage->attributes.append(newVal);
-            }
-            generateSampleText();
-        });
+    connect(ui->btnTextColor, &QAbstractButton::clicked, this, [this]() { pickColor(false); });
+    connect(ui->btnBackgroundColor, &QAbstractButton::clicked, this, [this]() { pickColor(true); });
+    connect(ui->btnTextColorReset, &QAbstractButton::clicked, this, [this]() { setMessageColor(false, QColor()); });
+    connect(ui->btnBackgroundColorReset, &QAbstractButton::clicked, this, [this]() { setMessageColor(true, QColor()); });
 
     installEventFilter(this);
 }
@@ -324,38 +287,79 @@ void DBCMessageEditor::refreshView()
     generateSampleText();
 }
 
+void DBCMessageEditor::pickColor(bool background)
+{
+    if (dbcMessage == nullptr || suppressEditCallbacks) return;
+
+    //start the dialog on whatever the message currently looks like, even if that comes from the theme
+    QColor bg, fg;
+    dbcMessage->resolveDisplayColors(palette(), bg, fg);
+    QColor initial = background ? (bg.isValid() ? bg : palette().color(QPalette::Base)) : fg;
+
+    QColor newColor = QColorDialog::getColor(initial, this, background ? tr("Message Background Color") : tr("Message Text Color"));
+    if (!newColor.isValid()) return; //dialog was cancelled - leave everything alone
+    setMessageColor(background, newColor);
+}
+
+//Set (valid color) or clear (invalid color, meaning "follow the theme") one of the message's colors
+void DBCMessageEditor::setMessageColor(bool background, const QColor &color)
+{
+    if (dbcMessage == nullptr || suppressEditCallbacks) return;
+
+    const QString attrName = background ? QStringLiteral("GenMsgBackgroundColor") : QStringLiteral("GenMsgForegroundColor");
+    QColor &target = background ? dbcMessage->bgColor : dbcMessage->fgColor;
+
+    if (target != color && dbcFile) dbcFile->setDirtyFlag();
+    target = color;
+
+    if (color.isValid())
+    {
+        DBC_ATTRIBUTE_VALUE *val = dbcMessage->findAttrValByName(attrName);
+        if (val) val->value = color.name();
+        else
+        {
+            DBC_ATTRIBUTE_VALUE newVal;
+            newVal.attrName = attrName;
+            newVal.value = color.name();
+            dbcMessage->attributes.append(newVal);
+        }
+    }
+    else
+    {
+        //no per-message value at all so the (empty) file default - the theme - applies
+        dbcMessage->attributes.removeIf([&attrName](const DBC_ATTRIBUTE_VALUE &v)
+            { return v.attrName.compare(attrName, Qt::CaseInsensitive) == 0; });
+    }
+
+    generateSampleText();
+}
+
+void DBCMessageEditor::changeEvent(QEvent *event)
+{
+    QDialog::changeEvent(event);
+    if (event->type() == QEvent::PaletteChange || event->type() == QEvent::ApplicationPaletteChange)
+    {
+        generateSampleText();
+    }
+}
+
 void DBCMessageEditor::generateSampleText()
 {
     if (!dbcMessage) return;
 
-    QBrush fg, bg;
+    QColor bg, fg;
+    dbcMessage->resolveDisplayColors(palette(), bg, fg);
 
-    DBC_ATTRIBUTE *fgAttr = dbcFile ? dbcFile->findAttributeByName("GenMsgForegroundColor") : nullptr;
-    DBC_ATTRIBUTE *bgAttr = dbcFile ? dbcFile->findAttributeByName("GenMsgBackgroundColor") : nullptr;
-
-    if (dbcMessage->fgColor.isValid()) fg = QBrush(dbcMessage->fgColor);
-    else if (fgAttr) fg = QBrush(QColor(fgAttr->defaultValue.toString()));
-    else fg = QBrush(QApplication::palette().color(QPalette::WindowText));
-
-    if (dbcMessage->bgColor.isValid()) bg = QBrush(dbcMessage->bgColor);
-    else if (bgAttr) bg = QBrush(QColor(bgAttr->defaultValue.toString()));
-    else bg = QBrush(QApplication::palette().color(QPalette::Base));
+    ui->btnTextColorReset->setEnabled(dbcMessage->fgColor.isValid());
+    ui->btnBackgroundColorReset->setEnabled(dbcMessage->bgColor.isValid());
 
     ui->listSample->clear();
-    QListWidgetItem *item = new QListWidgetItem("Test String");
-    item->setForeground(fg);
-    item->setBackground(bg);
-    ui->listSample->addItem(item);
-    item = new QListWidgetItem("0x20F TestMsg");
-    item->setForeground(fg);
-    item->setBackground(bg);
-    ui->listSample->addItem(item);
-    item = new QListWidgetItem("20 FF 10 A1 BB CC 4D");
-    item->setForeground(fg);
-    item->setBackground(bg);
-    ui->listSample->addItem(item);
-    item = new QListWidgetItem("1024.3434");
-    item->setForeground(fg);
-    item->setBackground(bg);
-    ui->listSample->addItem(item);
+    const QStringList samples = {"Test String", "0x20F TestMsg", "20 FF 10 A1 BB CC 4D", "1024.3434"};
+    for (const QString &text : samples)
+    {
+        QListWidgetItem *item = new QListWidgetItem(text);
+        item->setForeground(fg);
+        if (bg.isValid()) item->setBackground(bg); //otherwise leave the list's own (theme) background
+        ui->listSample->addItem(item);
+    }
 }
