@@ -89,12 +89,7 @@ QVariant SnifferModel::data(const QModelIndex &index, int role) const
             //fade the text toward the background the longer the byte has been inactive. Works the
             //same whether the theme has dark text on light or light text on dark.
             const QPalette pal = QApplication::palette();
-            const QColor fg = pal.color(QPalette::Text);
-            const QColor bg = pal.color(QPalette::Base);
-            const qreal t = v / 255.0;
-            return QBrush(QColor::fromRgbF(fg.redF()   + (bg.redF()   - fg.redF())   * t,
-                                           fg.greenF() + (bg.greenF() - fg.greenF()) * t,
-                                           fg.blueF()  + (bg.blueF()  - fg.blueF())  * t));
+            return QBrush(Utility::blendColors(pal.color(QPalette::Text), pal.color(QPalette::Base), v / 255.0));
         }
 
         case Qt::BackgroundRole:

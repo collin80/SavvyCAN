@@ -70,7 +70,10 @@ public:
     JSEdit(QWidget *parent = 0);
     ~JSEdit();
 
+    // Explicitly set a color. It overrides the automatic light/dark scheme and survives theme changes.
     void setColor(ColorComponent component, const QColor &color);
+    // Color currently in effect for a component (from the theme scheme or a setColor() override).
+    QColor color(ColorComponent component) const;
 
     QStringList keywords() const;
     void setKeywords(const QStringList &keywords);
@@ -84,6 +87,9 @@ public:
     bool isFolded(int line) const;
 
 public slots:
+    // Re-pick the built-in light or dark color scheme for the current palette. Called automatically
+    // on construction and whenever the widget's palette changes.
+    void applyThemeColors();
     void updateSidebar();
     void mark(const QString &str, Qt::CaseSensitivity sens = Qt::CaseInsensitive);
     void setBracketsMatchingEnabled(bool enable);
@@ -96,6 +102,7 @@ public slots:
     void toggleFold(int line);
 
 protected:
+    void changeEvent(QEvent *e) override;
     void resizeEvent(QResizeEvent *e);
     void wheelEvent(QWheelEvent *e);
 

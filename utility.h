@@ -603,6 +603,16 @@ public:
         w->setPalette(pal);
     }
 
+    // Linear mix of two colors: t = 0 gives a, t = 1 gives b.
+    static QColor blendColors(const QColor &a, const QColor &b, qreal t)
+    {
+        const QColor ra = a.toRgb(), rb = b.toRgb();
+        return QColor::fromRgbF(ra.redF()   + (rb.redF()   - ra.redF())   * t,
+                                ra.greenF() + (rb.greenF() - ra.greenF()) * t,
+                                ra.blueF()  + (rb.blueF()  - ra.blueF())  * t,
+                                ra.alphaF() + (rb.alphaF() - ra.alphaF()) * t);
+    }
+
     // True if the color is close to a neutral gray (including black and white).
     static bool isNeutralColor(const QColor &c)
     {

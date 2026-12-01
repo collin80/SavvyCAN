@@ -272,6 +272,22 @@ target_link_libraries(TestTheme
     Qt6::Widgets
 )
 
+###### JSEdit theme test ######
+add_executable(TestJSEditTheme
+    test_jsedit_theme.cpp
+    ../jsedit.cpp
+    ../utility.cpp
+)
+
+target_include_directories(TestJSEditTheme PRIVATE ${SAVVYCAN_INCLUDE_DIRS})
+
+target_link_libraries(TestJSEditTheme
+    Qt6::Core
+    Qt6::Test
+    Qt6::SerialBus
+    Qt6::Widgets
+)
+
 # Enable ctest integration
 enable_testing()
 add_test(NAME TestIsoTpHandler COMMAND TestIsoTpHandler)
@@ -286,3 +302,4 @@ add_test(NAME TestLogNotes COMMAND TestLogNotes)
 add_test(NAME TestLogNotesUi COMMAND TestLogNotesUi)
 add_test(NAME TestDbcMessageEditor COMMAND TestDbcMessageEditor)
 add_test(NAME TestTheme COMMAND TestTheme)
+add_test(NAME TestJSEditTheme COMMAND TestJSEditTheme)
