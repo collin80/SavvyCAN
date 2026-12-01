@@ -20,6 +20,7 @@ private slots:
     void testSemanticTextFollowsThemeChange();
     void testSemanticNoneReturnsToTheme();
     void testSemanticBaseColor();
+    void testBitCellColors();
 
 private:
     static QPalette makePalette(bool dark);
@@ -142,6 +143,26 @@ void TestTheme::testSemanticBaseColor()
 
     Utility::setSemanticBaseColor(&edit, SemanticColor::None);
     QCOMPARE(edit.palette().color(QPalette::Base), makePalette(true).color(QPalette::Base));
+}
+
+void TestTheme::testBitCellColors()
+{
+    for (bool dark : {false, true})
+    {
+        const QPalette pal = makePalette(dark);
+        const Utility::BitCellColors c = Utility::bitCellColors(pal);
+        QCOMPARE(c.unset, pal.color(QPalette::Base));
+        QCOMPARE(c.set, pal.color(QPalette::Text));
+        QVERIFY(Utility::contrastRatio(c.set, c.unset) >= 7.0);       //set vs unset bits clearly distinct
+        QVERIFY(Utility::contrastRatio(c.setText, c.set) >= 4.5);     //dimmed label on a set bit still readable
+        QVERIFY(Utility::contrastRatio(c.border, c.unset) >= 3.0);    //cell outlines visible
+        QVERIFY(Utility::contrastRatio(Utility::readableTextColor(c.rising), c.rising) >= 4.5);
+        QVERIFY(Utility::contrastRatio(Utility::readableTextColor(c.falling), c.falling) >= 4.5);
+        QVERIFY(Utility::contrastRatio(c.muted, c.unset) > 1.1);      //notched bits distinguishable
+    }
+    //light theme keeps the classic look: black set bits with Qt::gray labels on white
+    const Utility::BitCellColors light = Utility::bitCellColors(makePalette(false));
+    QVERIFY(Utility::contrastRatio(light.setText, QColor(160, 160, 160)) < 1.1);
 }
 
 QTEST_MAIN(TestTheme)

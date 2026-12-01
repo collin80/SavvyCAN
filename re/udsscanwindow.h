@@ -56,6 +56,9 @@ class UDSScanWindow : public QDialog
     Q_OBJECT
 
 public:
+    //what a result tree item's text color means (the actual color depends on the theme)
+    enum class ResultColor { Positive, Negative, NoReply };
+
     explicit UDSScanWindow(const QVector<CommFrame> *frames, QWidget *parent = 0);
     ~UDSScanWindow();
 
@@ -110,5 +113,7 @@ private:
     bool eventFilter(QObject *obj, QEvent *event);
 
     static void setControlState(QWidget & widget, bool valid);
+    void setResultColor(QTreeWidgetItem *item, ResultColor kind);
+    void refreshResultColors();
 };
 #endif // UDSSCANWINDOW_H

@@ -7,10 +7,7 @@
 
 SnifferDelegate::SnifferDelegate(QWidget *parent) : QItemDelegate(parent)
 {
-    //red/green for changed bits come from the theme at paint time (see paint())
-    blackBrush = QBrush(Qt::black);
-    whiteBrush = QBrush(Qt::white);
-    grayBrush = QBrush(QColor(230,230,230));
+    //cell colors come from the theme at paint time (see paint())
     mainFont.setPointSize(10);
     mainFontInfo = new QFontInfo(mainFont);
     mFadeInactive = false;
@@ -59,10 +56,14 @@ void SnifferDelegate::paint(QPainter *painter, const QStyleOptionViewItem &optio
 
     int xSector = xSpan / 8;
 
-    //bits that just changed: picked per paint so they follow light/dark theme switches
-    const bool dark = Utility::isDarkTheme(option.palette);
-    const QBrush greenBrush(Utility::semanticBackgroundColor(SemanticColor::Success, dark));
-    const QBrush redBrush(Utility::semanticBackgroundColor(SemanticColor::Error, dark));
+    //picked per paint so they follow light/dark theme switches; same scheme as CANDataGrid
+    const Utility::BitCellColors cells = Utility::bitCellColors(option.palette);
+    const QBrush blackBrush(cells.set);
+    const QBrush whiteBrush(cells.unset);
+    const QBrush grayBrush(cells.muted);
+    const QBrush greenBrush(cells.rising);
+    const QBrush redBrush(cells.falling);
+    painter->setPen(QPen(cells.border));
     int v = item->getSeqInterval(index.column() - 3) * 10;
     if (v > 225) v = 225;
     if (v < 0) v = 0;

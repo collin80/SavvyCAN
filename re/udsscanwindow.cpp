@@ -6,6 +6,7 @@
 #include "bus_protocols/uds_handler.h"
 #include "utility.h"
 #include "helpwindow.h"
+#include "themewatcher.h"
 
 
 static QVector<QString> SCANTYPE_NAMES = {
@@ -29,6 +30,7 @@ UDSScanWindow::UDSScanWindow(const QVector<CommFrame> *frames, QWidget *parent) 
     ui(new Ui::UDSScanWindow)
 {
     ui->setupUi(this);
+    connect(ThemeWatcher::instance(), &ThemeWatcher::themeChanged, this, &UDSScanWindow::refreshResultColors);
     setWindowFlags(Qt::Window);
 
     modelFrames = frames;
@@ -115,6 +117,39 @@ bool UDSScanWindow::eventFilter(QObject *obj, QEvent *event)
         return QObject::eventFilter(obj, event);
     }
     return false;
+}
+
+//Result tree items remember what their color means so it can be re-picked when the theme changes
+static const int kResultColorRole = Qt::UserRole + 100;
+
+static QColor resultColor(UDSScanWindow::ResultColor kind, const QPalette &pal)
+{
+    switch (kind)
+    {
+    case UDSScanWindow::ResultColor::Positive: return Utility::semanticTextColor(SemanticColor::Success, Utility::isDarkTheme(pal));
+    case UDSScanWindow::ResultColor::Negative: return Utility::semanticTextColor(SemanticColor::Error, Utility::isDarkTheme(pal));
+    case UDSScanWindow::ResultColor::NoReply:  return pal.color(QPalette::PlaceholderText);
+    }
+    return pal.color(QPalette::Text);
+}
+
+void UDSScanWindow::setResultColor(QTreeWidgetItem *item, ResultColor kind)
+{
+    if (!item) return;
+    item->setData(0, kResultColorRole, static_cast<int>(kind));
+    item->setForeground(0, QBrush(resultColor(kind, ui->treeResults->palette())));
+}
+
+void UDSScanWindow::refreshResultColors()
+{
+    const QPalette pal = ui->treeResults->palette();
+    QTreeWidgetItemIterator it(ui->treeResults);
+    while (*it)
+    {
+        const QVariant kind = (*it)->data(0, kResultColorRole);
+        if (kind.isValid()) (*it)->setForeground(0, QBrush(resultColor(static_cast<ResultColor>(kind.toInt()), pal)));
+        ++it;
+    }
 }
 
 void UDSScanWindow::setControlState(QWidget & widget, bool valid)
@@ -817,9 +852,9 @@ void UDSScanWindow::gotUDSReply(UDS_MESSAGE msg)
                 reply.append(Utility::formatHexNum(data[i]));
             }
             nodePositive->setText(0, reply);
-            nodePositive->setForeground(0, QBrush(Qt::darkGreen));
+            setResultColor(nodePositive, ResultColor::Positive);
             nodeSubFunc->addChild(nodePositive);
-            nodeSubFunc->setForeground(0, QBrush(Qt::darkGreen));
+            setResultColor(nodeSubFunc, ResultColor::Positive);
             gotReply = true;
         }
         else if ( msg.isErrorReply && (msg.service == sendingFrames[currIdx].service) )
@@ -830,9 +865,9 @@ void UDSScanWindow::gotUDSReply(UDS_MESSAGE msg)
                 QTreeWidgetItem *nodeNegative = new QTreeWidgetItem();
                 qDebug() << ui->spinNumBytes->value();
                 nodeNegative->setText(0, "NEGATIVE - " + udsHandler->getNegativeResponseShort(msg.subFunc)); //the NRC
-                nodeNegative->setForeground(0, QBrush(Qt::darkRed));
+                setResultColor(nodeNegative, ResultColor::Negative);
                 nodeSubFunc->addChild(nodeNegative);
-                nodeSubFunc->setForeground(0, QBrush(Qt::darkRed));
+                setResultColor(nodeSubFunc, ResultColor::Negative);
                 gotReply = true;
             }
         }
@@ -906,7 +941,7 @@ void UDSScanWindow::timeOut()
     if (ui->ckShowNoReply->isChecked())
     {
         setupNodes(0xDEAD5EA1);
-        nodeSubFunc->setForeground(0, QBrush(Qt::gray));
+        setResultColor(nodeSubFunc, ResultColor::NoReply);
     }
 
     sendNextMsg();

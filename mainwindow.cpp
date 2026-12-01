@@ -44,6 +44,7 @@ MainWindow::MainWindow(QWidget *parent) :
     ui(new Ui::MainWindow)
 {
     ui->setupUi(this);
+    Utility::setSemanticTextColor(ui->lblContMsg, SemanticColor::Error); //"LOGGING" indicator
     //too tall for a laptop screen otherwise: let it scroll, buttons stay visible
     WindowFit::addScrollArea(this);
 #if QT_VERSION < QT_VERSION_CHECK( 6, 0, 0 )

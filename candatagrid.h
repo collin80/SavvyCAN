@@ -2,6 +2,7 @@
 #define CANDATAGRID_H
 
 #include <QWidget>
+#include "utility.h"
 
 namespace Ui {
 class CANDataGrid;
@@ -102,8 +103,14 @@ private:
     QFontMetrics *smallMetric;
     QFontMetrics *largeMetric;
     QColor fire[256];
+    Utility::BitCellColors cellColors;
 
     void paintGridCells();
+    void updateThemeBrushes();
+    QColor cellTextColor(const QColor &cell) const;
+    QColor signalColorFor(const QString &sigName) const;
+    void drawOutlinedText(const QColor &color, int x, int y, const QString &text);
+    void drawOutlinedText(const QColor &color, const QRect &rect, int flags, const QString &text);
     void paintCommonBeginning();
     void paintCommonEnding();    
     int gridToBitPosition(int x, int y);

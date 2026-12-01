@@ -82,19 +82,8 @@ CANDataGrid::CANDataGrid(QWidget *parent) :
     gradient.setColorAt(1.0, QColor(0, 40, 0));
     gradient.setCoordinateMode(QGradient::ObjectMode);
 
-    QLinearGradient gradient2(0,0, 1,1);
-    gradient2.setColorAt(0.0, QColor(140, 140, 140));
-    gradient2.setColorAt(1.0, QColor(25, 25, 25));
-    gradient2.setCoordinateMode(QGradient::ObjectMode);
-
-
-    blackBrush = QBrush(Qt::black);
-    whiteBrush = QBrush(Qt::white);
-    redBrush = QBrush(Qt::red);
-    greenBrush = QBrush(Qt::green);
     greenHashBrush = QBrush(gradient); //now the active bits are fancy pants gradient green
-    blackHashBrush = QBrush(gradient2); //and gray
-    grayBrush = QBrush(QColor(230,230,230));
+    //the theme dependent brushes (set/unset/changed bits, ...) are built per paint in updateThemeBrushes()
     xOffset = 0;
     yOffset = 0;
 
@@ -116,8 +105,72 @@ CANDataGrid::CANDataGrid(QWidget *parent) :
         fire[x] = QColor::fromHsl(hue, 255, 127);
     }
 
-    //the 0th entry should always be black and really stand out from the rest
+    //the 0th entry (never changed) is the background color, set per paint so it follows the theme
     fire[0] = Qt::black;
+}
+
+//Cell colors come from the palette (see Utility::bitCellColors) so the grid follows light/dark themes.
+//Rebuilt every paint: cheap, and nothing to keep in sync when the theme changes.
+void CANDataGrid::updateThemeBrushes()
+{
+    cellColors = Utility::bitCellColors(palette());
+
+    blackBrush = QBrush(cellColors.set);
+    whiteBrush = QBrush(cellColors.unset);
+    redBrush = QBrush(cellColors.falling);
+    greenBrush = QBrush(cellColors.rising);
+
+    //set bits in signal view: a gradient from a lighter tint into the set color
+    QLinearGradient gradient2(0,0, 1,1);
+    gradient2.setColorAt(0.0, Utility::blendColors(cellColors.set, cellColors.unset, 0.45));
+    gradient2.setColorAt(1.0, cellColors.set);
+    gradient2.setCoordinateMode(QGradient::ObjectMode);
+    blackHashBrush = QBrush(gradient2);
+
+    grayBrush = QBrush(cellColors.hatch, Qt::BDiagPattern);
+
+    fire[0] = cellColors.unset;
+}
+
+//Text color for a label drawn on a cell filled with the given color
+QColor CANDataGrid::cellTextColor(const QColor &cell) const
+{
+    if (cell == cellColors.set) return cellColors.setText; //dimmed on unchanged set bits, as before
+    return Utility::readableTextColor(cell);
+}
+
+//Text with a 1px outline in the opposite color so it stays readable over any mix of cell colors
+void CANDataGrid::drawOutlinedText(const QColor &color, int x, int y, const QString &text)
+{
+    const QColor outline = (color.lightness() > 127) ? QColor(0, 0, 0, 190) : QColor(255, 255, 255, 190);
+    painter->setPen(outline);
+    for (int dx = -1; dx <= 1; dx++)
+        for (int dy = -1; dy <= 1; dy++)
+            if (dx || dy) painter->drawText(x + dx, y + dy, text);
+    painter->setPen(color);
+    painter->drawText(x, y, text);
+}
+
+void CANDataGrid::drawOutlinedText(const QColor &color, const QRect &rect, int flags, const QString &text)
+{
+    const QColor outline = (color.lightness() > 127) ? QColor(0, 0, 0, 190) : QColor(255, 255, 255, 190);
+    painter->setPen(outline);
+    for (int dx = -1; dx <= 1; dx++)
+        for (int dy = -1; dy <= 1; dy++)
+            if (dx || dy) painter->drawText(rect.translated(dx, dy), flags, text);
+    painter->setPen(color);
+    painter->drawText(rect, flags, text);
+}
+
+QColor CANDataGrid::signalColorFor(const QString &sigName) const
+{
+    int idx = 0;
+    foreach (char c, sigName.toUtf8())
+    {
+        idx += c;
+    }
+    idx = idx % signalColors.length(); //can only use as many colors as have been defined
+    return signalColors[idx];
 }
 
 CANDataGrid::~CANDataGrid()
@@ -240,6 +293,7 @@ void CANDataGrid::paintCommonBeginning()
 
     painter = new QPainter(this);
     viewport = painter->viewport();
+    updateThemeBrushes();
 
     neededXDivisions = 8;
     neededYDivisions = 8;
@@ -330,7 +384,7 @@ void CANDataGrid::paintCommonBeginning()
         painter->drawText(QRect(viewport.left() + 2, nearY + (ySector * y), xOffset, ySector), Qt::AlignCenter, QString::number(y * skip));
     }
 
-    painter->setPen(QPen(Qt::black));
+    painter->setPen(QPen(cellColors.border));
     painter->setFont(mainFont);
 }
 
@@ -361,9 +415,12 @@ void CANDataGrid::paintGridCells()
             if ((thisByte & (1 << bitIdx)) == (1 << bitIdx)) thisBit = true;
             if ((prevByte & (1 << bitIdx)) == (1 << bitIdx)) prevBit = true;
 
+            QColor cellColor; //what the cell is filled with, so its label can be made readable
+            bool hatched = false;
             if (gridMode == GridMode::HEAT_VIEW)
             {
-                painter->setBrush(QBrush(fire[heatData[bit]]));
+                cellColor = fire[heatData[bit]];
+                painter->setBrush(QBrush(cellColor));
             }
             else
             {
@@ -371,13 +428,29 @@ void CANDataGrid::paintGridCells()
                 {
                     if (prevBit)
                     {
-                        if ((signalColors.count() > 0) && (gridMode == GridMode::SIGNAL_VIEW)) painter->setBrush(blackHashBrush);
-                        else painter->setBrush(blackBrush);
+                        if ((signalColors.count() > 0) && (gridMode == GridMode::SIGNAL_VIEW))
+                        {
+                            painter->setBrush(blackHashBrush);
+                            cellColor = Utility::blendColors(cellColors.set, cellColors.unset, 0.22); //middle of the gradient
+                        }
+                        else
+                        {
+                            painter->setBrush(blackBrush);
+                            cellColor = cellColors.set;
+                        }
                     }
                     else
                     {
-                        if ((signalColors.count() > 0) && (gridMode == GridMode::SIGNAL_VIEW)) painter->setBrush(greenHashBrush);
-                        else painter->setBrush(greenBrush);
+                        if ((signalColors.count() > 0) && (gridMode == GridMode::SIGNAL_VIEW))
+                        {
+                            painter->setBrush(greenHashBrush);
+                            cellColor = QColor(0, 120, 0); //middle of the gradient
+                        }
+                        else
+                        {
+                            painter->setBrush(greenBrush);
+                            cellColor = cellColors.rising;
+                        }
                     }
                 }
                 else
@@ -385,6 +458,7 @@ void CANDataGrid::paintGridCells()
                     if (prevBit)
                     {
                         painter->setBrush(redBrush);
+                        cellColor = cellColors.falling;
                     }
                     else
                     {
@@ -394,41 +468,47 @@ void CANDataGrid::paintGridCells()
                             if (gridMode == GridMode::SIGNAL_VIEW) usedSigName = getUsedSignalName(bit);
                             if (usedSigName == QString())
                             {
-                                grayBrush = QBrush(QColor(0xB6, 0xB6, 0xB6), Qt::BDiagPattern);
                                 painter->setBrush(grayBrush);
+                                cellColor = cellColors.unset;
+                                hatched = true;
                             }
                             else
                             {
-                                int idx = 0;
-                                foreach (char c, usedSigName.toUtf8())
-                                {
-                                    idx += c;
-                                }
-                                idx = idx % signalColors.length(); //can only use as many colors as have been defined
-                                painter->setBrush(QBrush(signalColors[idx]));
+                                cellColor = signalColorFor(usedSigName);
+                                painter->setBrush(QBrush(cellColor));
                             }
                         }
-                        else painter->setBrush(whiteBrush);
+                        else
+                        {
+                            painter->setBrush(whiteBrush);
+                            cellColor = cellColors.unset;
+                        }
                     }
                 }
             }
 
-            painter->drawRect(nearX + (x * xSector), nearY + (y * ySector), xSector, ySector);
+            const QRect cellRect(nearX + (x * xSector), nearY + (y * ySector), xSector, ySector);
+            if (hatched) painter->fillRect(cellRect, cellColors.unset); //hatching only draws lines
+            painter->setPen(QPen(cellColors.border));
+            painter->drawRect(cellRect);
             switch (textStates[byteIdx][bitIdx])
             {
             case GridTextState::NORMAL:
-                if (thisBit && prevBit) painter->setPen(QPen(Qt::gray));
-                else painter->setPen(QPen(Qt::black));
+                painter->setPen(QPen(cellTextColor(cellColor)));
                 painter->setFont(mainFont);
                 break;
             case GridTextState::BOLD_BLUE:
-                painter->setPen(QPen(Qt::blue));
+            {
+                //"blue" in whichever variant stands out on this cell
+                const QColor light = Utility::semanticTextColor(SemanticColor::Info, false);
+                const QColor dark = Utility::semanticTextColor(SemanticColor::Info, true);
+                painter->setPen(QPen(Utility::contrastRatio(light, cellColor) >= Utility::contrastRatio(dark, cellColor) ? light : dark));
                 painter->setFont(boldFont);
                 break;
+            }
             case GridTextState::INVERT:
                 painter->setFont(mainFont);
-                QColor brushColor = painter->brush().color();
-                painter->setPen(QColor(255-brushColor.red(), 255-brushColor.green(), 255-brushColor.blue()));
+                painter->setPen(QColor(255-cellColor.red(), 255-cellColor.green(), 255-cellColor.blue()));
                 break;
             }
             //change style of bit number output for current signal
@@ -441,7 +521,7 @@ void CANDataGrid::paintGridCells()
                 painter->drawText(QRect(nearX + (x * xSector), nearY + (y * ySector), xSector, ySector), Qt::AlignLeft, QString::number(bit)); //upper left of grid
 
             painter->setFont(mainFont);
-            painter->setPen(QPen(Qt::black));
+            painter->setPen(QPen(cellColors.border));
         }
     }
 
@@ -469,6 +549,9 @@ void CANDataGrid::paintGridCells()
                     if ((usedSigName.length() > 0) && (prevSigName != usedSigName) )
                     {
                         prevSigName = usedSigName;
+                        //a name runs across cells of different colors (signal color, set/changed bits), so no single
+                        //text color works everywhere: draw it with a thin outline in the opposite color
+                        const QColor nameColor = Utility::readableTextColor(signalColorFor(usedSigName));
 
                         int textWidth = smallMetric->horizontalAdvance(prevSigName);
 
@@ -479,14 +562,14 @@ void CANDataGrid::paintGridCells()
                         if (textWidth > usableWidth) //signal name is too long for space we've got on this row. Try to wrap it
                         {
                             int numAvgChars = xSector / smallMetric->averageCharWidth();
-                            painter->drawText(nearX + x * xSector + 5, nearY + (y * ySector) + smallMetric->height() * 1.6, prevSigName.left(numAvgChars - 1));
+                            drawOutlinedText(nameColor, nearX + x * xSector + 5, nearY + (y * ySector) + smallMetric->height() * 1.6, prevSigName.left(numAvgChars - 1));
                             QString remainder = prevSigName.mid(numAvgChars - 1, -1);
                             textWidth = smallMetric->horizontalAdvance(prevSigName);
                             if (textWidth > xSector)
                             {
-                                painter->drawText(nearX + x * xSector + 12, nearY + (y * ySector) + smallMetric->height() * 2.6, remainder.left(numAvgChars - 1));
+                                drawOutlinedText(nameColor, nearX + x * xSector + 12, nearY + (y * ySector) + smallMetric->height() * 2.6, remainder.left(numAvgChars - 1));
                             }
-                            else painter->drawText(nearX + x * xSector + 12, nearY + (y * ySector) + smallMetric->height() * 2.6, remainder);
+                            else drawOutlinedText(nameColor, nearX + x * xSector + 12, nearY + (y * ySector) + smallMetric->height() * 2.6, remainder);
 
                         }
                         else
@@ -497,13 +580,13 @@ void CANDataGrid::paintGridCells()
                             {
                                 painter->setFont(mainFont);
                                 QSize size = QSize(usableWidth, ySector - smallMetric->height() * 1.0);
-                                painter->drawText(QRect(nearX + x * xSector, nearY + (y * ySector) + smallMetric->height() * 1.0, size.width(), size.height()), Qt::AlignCenter, prevSigName);
+                                drawOutlinedText(nameColor, QRect(nearX + x * xSector, nearY + (y * ySector) + smallMetric->height() * 1.0, size.width(), size.height()), Qt::AlignCenter, prevSigName);
                                 painter->setFont(sigNameFont);
                             }
                             else
                             {
                                 QSize size = QSize(usableWidth, ySector - smallMetric->height() * 1.0);
-                                painter->drawText(QRect(nearX + x * xSector, nearY + (y * ySector) + smallMetric->height() * 1.0, size.width(), size.height()), Qt::AlignCenter, prevSigName);
+                                drawOutlinedText(nameColor, QRect(nearX + x * xSector, nearY + (y * ySector) + smallMetric->height() * 1.0, size.width(), size.height()), Qt::AlignCenter, prevSigName);
                             }
                         }
                     }

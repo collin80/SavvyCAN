@@ -613,6 +613,38 @@ public:
                                 ra.alphaF() + (rb.alphaF() - ra.alphaF()) * t);
     }
 
+    // Colors for bit/byte cell grids (CANDataGrid, sniffer). Derived from the palette so they follow the
+    // theme: an unset bit is the background, a set bit is "ink" (the text color: black on light, light on
+    // dark), and bits that just changed use the semantic success/error fills.
+    struct BitCellColors
+    {
+        QColor unset;     // bit is 0
+        QColor set;       // bit is 1
+        QColor setText;   // label drawn on a set bit that did not change (dimmed)
+        QColor rising;    // just went 0 -> 1
+        QColor falling;   // just went 1 -> 0
+        QColor muted;     // notched / masked off
+        QColor hatch;     // diagonal hatching for bits used by an unnamed signal
+        QColor border;    // cell outlines
+    };
+
+    static BitCellColors bitCellColors(const QPalette &pal)
+    {
+        const bool dark = isDarkTheme(pal);
+        const QColor base = pal.color(QPalette::Base);
+        const QColor text = pal.color(QPalette::Text);
+        BitCellColors c;
+        c.unset = base;
+        c.set = text;
+        c.setText = blendColors(text, base, dark ? 0.7 : 0.6); //light theme: (160,160,160), the classic Qt::gray
+        c.rising = semanticBackgroundColor(SemanticColor::Success, dark);
+        c.falling = semanticBackgroundColor(SemanticColor::Error, dark);
+        c.muted = blendColors(base, text, 0.15);
+        c.hatch = blendColors(base, text, 0.35);
+        c.border = dark ? blendColors(base, text, 0.55) : text; //a full-strength light grid is glaring on dark
+        return c;
+    }
+
     // True if the color is close to a neutral gray (including black and white).
     static bool isNeutralColor(const QColor &c)
     {
