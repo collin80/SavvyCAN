@@ -119,10 +119,9 @@ bool UDSScanWindow::eventFilter(QObject *obj, QEvent *event)
 
 void UDSScanWindow::setControlState(QWidget & widget, bool valid)
 {
-    QPalette pal = QApplication::palette(&widget);    // default palette for widget's class
-    if (!valid)
-        pal.setColor(QPalette::ColorRole::Base, Qt::red);
-    widget.setPalette(pal);
+    //Only the Base role is overridden, and only while invalid, so the field keeps following theme changes.
+    //(Copying the full application palette onto the widget used to freeze it at the theme of that moment.)
+    Utility::setSemanticBaseColor(&widget, valid ? SemanticColor::None : SemanticColor::Error);
 }
 
 void UDSScanWindow::displayScanEntry(int idx)

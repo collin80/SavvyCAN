@@ -76,7 +76,7 @@ void HighlightItemDelegate::paint(QPainter *painter, const QStyleOptionViewItem 
     // Match the exact same color that CommFrameModel uses for highlighted rows
     const QPalette &pal = QApplication::palette();
     QColor hlColor = pal.color(QPalette::Highlight);
-    bool isDark = pal.color(QPalette::Window).lightness() < 128;
+    bool isDark = Utility::isDarkTheme(pal);
     if (isDark && hlColor.lightness() < 120)
         hlColor = hlColor.lighter(210);
     QColor fgColor = pal.color(QPalette::WindowText);

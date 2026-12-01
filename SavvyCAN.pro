@@ -24,6 +24,7 @@ QMAKE_INFO_PLIST = Info.plist.template
 ICON = icons/SavvyIcon.icns
 
 SOURCES += main.cpp\
+    themewatcher.cpp \
     canbridgewindow.cpp \
     connections/canlogserver.cpp \
     connections/canserver.cpp \
@@ -170,6 +171,7 @@ HEADERS  += mainwindow.h \
     simplecrypt.h \
     triggerdialog.h \
     utility.h \
+    themewatcher.h \
     qcustomplot.h \
     frameplaybackwindow.h \
     candatagrid.h \

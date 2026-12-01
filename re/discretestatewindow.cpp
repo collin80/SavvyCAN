@@ -1,4 +1,5 @@
 #include "discretestatewindow.h"
+#include "utility.h"
 #include "ui_discretestatewindow.h"
 #include "mainwindow.h"
 #include "helpwindow.h"
@@ -216,38 +217,27 @@ void DiscreteStateWindow::writeSettings()
 
 void DiscreteStateWindow::updateStateLabel()
 {
-    QPalette pal;
     switch(operatingState)
     {
     case DWStates::IDLE:
         ui->lblStatus->setText("IDLE");
-        pal = ui->lblStatus->palette();
-        pal.setColor(QPalette::WindowText, Qt::red);
-        ui->lblStatus->setPalette(pal);
+        Utility::setSemanticTextColor(ui->lblStatus, SemanticColor::Error);
         break;
     case DWStates::COUNTDOWN_SIGNAL:
         ui->lblStatus->setText(QString::number(ticksUntilStateChange * 0.1, 'f', 1) + "...");
-        pal = ui->lblStatus->palette();
-        pal.setColor(QPalette::WindowText, Qt::blue);
-        ui->lblStatus->setPalette(pal);
+        Utility::setSemanticTextColor(ui->lblStatus, SemanticColor::Info);
         break;
     case DWStates::COUNTDOWN_WAITING:
         ui->lblStatus->setText("Wait....");
-        pal = ui->lblStatus->palette();
-        pal.setColor(QPalette::WindowText, Qt::red);
-        ui->lblStatus->setPalette(pal);
+        Utility::setSemanticTextColor(ui->lblStatus, SemanticColor::Error);
         break;
     case DWStates::GETTING_SIGNAL:
         ui->lblStatus->setText("Go to state " + QString::number(currToggleState + 1));
-        pal = ui->lblStatus->palette();
-        pal.setColor(QPalette::WindowText, Qt::green);
-        ui->lblStatus->setPalette(pal);
+        Utility::setSemanticTextColor(ui->lblStatus, SemanticColor::Success);
         break;
     case DWStates::DONE:
         ui->lblStatus->setText("DONE");
-        pal = ui->lblStatus->palette();
-        pal.setColor(QPalette::WindowText, Qt::green);
-        ui->lblStatus->setPalette(pal);
+        Utility::setSemanticTextColor(ui->lblStatus, SemanticColor::Success);
         break;
     }
 }

@@ -1,4 +1,5 @@
 #include "markerpresetsdialog.h"
+#include "utility.h"
 
 #include <QDialogButtonBox>
 #include <QFormLayout>
@@ -173,7 +174,7 @@ void MarkerPresetsDialog::keyChanged(int row, QKeySequenceEdit *edit)
     const QString name = key.toString(QKeySequence::NativeText);
     if (verdict == ShortcutCheck::Refused)
     {
-        lblMessage->setStyleSheet("color: #b00020");
+        Utility::setSemanticTextColor(lblMessage, SemanticColor::Error);
         lblMessage->setText(tr("%1 is already used for %2. Pick another key.").arg(name, reason));
         edit->blockSignals(true);
         edit->setKeySequence(stored);
@@ -186,12 +187,12 @@ void MarkerPresetsDialog::keyChanged(int row, QKeySequenceEdit *edit)
     edit->blockSignals(false);
     if (verdict == ShortcutCheck::Warn)
     {
-        lblMessage->setStyleSheet("color: #8a5a00");
+        Utility::setSemanticTextColor(lblMessage, SemanticColor::Warning);
         lblMessage->setText(tr("%1 is set, but it's often used for %2; pick another if that matters.").arg(name, reason));
     }
     else
     {
-        lblMessage->setStyleSheet(QString());
+        Utility::setSemanticTextColor(lblMessage, SemanticColor::None);
         lblMessage->clear();
     }
 }

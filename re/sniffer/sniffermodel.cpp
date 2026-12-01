@@ -4,6 +4,7 @@
 #include "sniffermodel.h"
 #include "snifferwindow.h"
 #include "SnifferDelegate.h"
+#include "utility.h"
 
 SnifferModel::SnifferModel(QObject *parent)
     : QAbstractItemModel(parent),
@@ -14,12 +15,6 @@ SnifferModel::SnifferModel(QObject *parent)
       mTimeSequence(0),
       mExpireInterval(5000)
 {
-    QColor TextColor = QApplication::palette().color(QPalette::Text);
-    if (TextColor.red() + TextColor.green() + TextColor.blue() < 200)
-    {
-        mDarkMode = false;
-    }
-    else mDarkMode = true;
 }
 
 SnifferModel::~SnifferModel()
@@ -91,14 +86,15 @@ QVariant SnifferModel::data(const QModelIndex &index, int role) const
             if (v > 225) v = 225;
             if (v < 0) v = 0;
 
-            if (!mDarkMode) //text defaults to being dark
-            {
-                return QBrush(QColor(v,v,v,255));
-            }
-            else //text defaults to being light
-            {
-                return QBrush(QColor(255-v,255-v,255-v,255));
-            }
+            //fade the text toward the background the longer the byte has been inactive. Works the
+            //same whether the theme has dark text on light or light text on dark.
+            const QPalette pal = QApplication::palette();
+            const QColor fg = pal.color(QPalette::Text);
+            const QColor bg = pal.color(QPalette::Base);
+            const qreal t = v / 255.0;
+            return QBrush(QColor::fromRgbF(fg.redF()   + (bg.redF()   - fg.redF())   * t,
+                                           fg.greenF() + (bg.greenF() - fg.greenF()) * t,
+                                           fg.blueF()  + (bg.blueF()  - fg.blueF())  * t));
         }
 
         case Qt::BackgroundRole:
@@ -107,8 +103,7 @@ QVariant SnifferModel::data(const QModelIndex &index, int role) const
             {
                 if(item->elapsed() > 4000)
                 {
-                    if (!mDarkMode) return QBrush(Qt::red);
-                    return QBrush(QColor(128,0,0));
+                    return QBrush(Utility::semanticBackgroundColor(SemanticColor::Error));
                 }
             }
             else if(tc::DATA_0 <= col && col < tc::LAST)
@@ -117,11 +112,9 @@ QVariant SnifferModel::data(const QModelIndex &index, int role) const
                 switch(change)
                 {
                     case dc::INC:
-                        if (!mDarkMode) return QBrush(Qt::green);
-                        return QBrush(QColor(0,128,0));
+                        return QBrush(Utility::semanticBackgroundColor(SemanticColor::Success));
                     case dc::DEINC:
-                        if (!mDarkMode) return QBrush(Qt::red);
-                        return QBrush(QColor(128,0,0));
+                        return QBrush(Utility::semanticBackgroundColor(SemanticColor::Error));
                     default:
                         return QApplication::palette().brush(QPalette::Base);
                 }

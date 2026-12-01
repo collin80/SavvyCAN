@@ -11,6 +11,8 @@
 #include <QComboBox>
 #include <QStandardItemModel>
 #include <QColor>
+#include <QPalette>
+#include <QWidget>
 #include <QString>
 #include <array>
 #include <cmath>
@@ -62,6 +64,17 @@ static constexpr std::array<QRgb, 32> kRowPalette = {{
     0xFF263238,  // 30  Blue Grey 900
     0xFF5D4037,  // 31  Brown 700
 }};
+
+// Theme independent meaning for a color. The actual color is picked by Utility::semanticTextColor /
+// semanticBackgroundColor so it stays readable in both light and dark themes.
+enum class SemanticColor
+{
+    None = 0,   //no semantic color: use the normal theme color
+    Error,
+    Warning,
+    Success,
+    Info
+};
 
 class Utility
 {
@@ -488,6 +501,106 @@ public:
             if (contrastRatio(candidate, bg) >= minRatio) return candidate.toRgb();
         }
         return readableTextColor(bg);
+    }
+
+    // True when the palette is a dark theme (light text on a dark window). Decided from the palette that
+    // is actually painted with rather than QStyleHints::colorScheme(), since a style or a user supplied
+    // palette can disagree with the platform's color scheme setting.
+    static bool isDarkTheme(const QPalette &pal)
+    {
+        return relativeLuminance(pal.color(QPalette::Window)) < relativeLuminance(pal.color(QPalette::WindowText));
+    }
+
+    static bool isDarkTheme()
+    {
+        return isDarkTheme(QApplication::palette());
+    }
+
+    // Foreground color for a semantic role. Each has at least 4.5:1 contrast on typical light (white)
+    // or dark (#1e1e1e - #3c3c3c) window/base colors.
+    static QColor semanticTextColor(SemanticColor role, bool dark)
+    {
+        switch (role)
+        {
+        case SemanticColor::Error:   return dark ? QColor(0xff, 0x80, 0x80) : QColor(0xb0, 0x00, 0x20);
+        case SemanticColor::Warning: return dark ? QColor(0xf0, 0xb4, 0x29) : QColor(0x8a, 0x5a, 0x00);
+        case SemanticColor::Success: return dark ? QColor(0x5f, 0xd4, 0x7c) : QColor(0x1b, 0x7a, 0x35);
+        case SemanticColor::Info:    return dark ? QColor(0x8a, 0xb8, 0xff) : QColor(0x0b, 0x57, 0xd0);
+        case SemanticColor::None:    break;
+        }
+        return QColor();
+    }
+
+    static QColor semanticTextColor(SemanticColor role) { return semanticTextColor(role, isDarkTheme()); }
+
+    // Background fill for a semantic role (e.g. a field in error, a value that went up/down).
+    // The theme's normal text color (Text / WindowText) stays readable on top of it.
+    static QColor semanticBackgroundColor(SemanticColor role, bool dark)
+    {
+        switch (role)
+        {
+        case SemanticColor::Error:   return dark ? QColor(0x7a, 0x1f, 0x1f) : QColor(0xff, 0x9a, 0x9a);
+        case SemanticColor::Warning: return dark ? QColor(0x6b, 0x50, 0x00) : QColor(0xff, 0xd9, 0x8a);
+        case SemanticColor::Success: return dark ? QColor(0x1f, 0x5f, 0x2c) : QColor(0x8f, 0xe3, 0x9f);
+        case SemanticColor::Info:    return dark ? QColor(0x1f, 0x3f, 0x75) : QColor(0xa8, 0xc8, 0xff);
+        case SemanticColor::None:    break;
+        }
+        return QColor();
+    }
+
+    static QColor semanticBackgroundColor(SemanticColor role) { return semanticBackgroundColor(role, isDarkTheme()); }
+
+    // Widget properties remembering which semantic colors a widget uses, so ThemeWatcher can re-apply
+    // them when the theme changes.
+    static constexpr const char *kSemanticTextProperty = "savvySemanticText";
+    static constexpr const char *kSemanticBaseProperty = "savvySemanticBase";
+
+    // Color a widget's text (WindowText and Text roles) with a semantic color; SemanticColor::None
+    // goes back to the theme. Follows later theme changes automatically (see ThemeWatcher).
+    // Note: the widget's palette is owned by this helper; other palette tweaks on it are discarded.
+    static void setSemanticTextColor(QWidget *w, SemanticColor role)
+    {
+        if (!w) return;
+        w->setProperty(kSemanticTextProperty, static_cast<int>(role));
+        applySemanticColors(w);
+    }
+
+    // Same as setSemanticTextColor but for the Base role (background of edits, lists, etc).
+    static void setSemanticBaseColor(QWidget *w, SemanticColor role)
+    {
+        if (!w) return;
+        w->setProperty(kSemanticBaseProperty, static_cast<int>(role));
+        applySemanticColors(w);
+    }
+
+    // True once a widget's colors have been set through setSemanticTextColor / setSemanticBaseColor, even
+    // if they were later set back to None. Such widgets keep being refreshed on theme changes because
+    // Qt doesn't let a widget whose palette was ever set go back to fully inheriting the app palette.
+    static bool isSemanticColorManaged(const QWidget *w)
+    {
+        return w && (w->property(kSemanticTextProperty).isValid() || w->property(kSemanticBaseProperty).isValid());
+    }
+
+    // (Re)build the widget's palette from its semantic color properties against the current theme.
+    static void applySemanticColors(QWidget *w)
+    {
+        if (!w) return;
+        const bool dark = isDarkTheme();
+        const SemanticColor text = static_cast<SemanticColor>(w->property(kSemanticTextProperty).toInt());
+        const SemanticColor base = static_cast<SemanticColor>(w->property(kSemanticBaseProperty).toInt());
+
+        QPalette pal; //starts as the current application palette; only the roles below are overridden
+        if (text != SemanticColor::None)
+        {
+            const QColor c = semanticTextColor(text, dark);
+            pal.setColor(QPalette::WindowText, c);
+            pal.setColor(QPalette::Text, c);
+        }
+        if (base != SemanticColor::None)
+        {
+            pal.setColor(QPalette::Base, semanticBackgroundColor(base, dark));
+        }
+        w->setPalette(pal);
     }
 
     // True if the color is close to a neutral gray (including black and white).

@@ -160,6 +160,7 @@ qt_add_executable(SavvyCAN WIN32 MACOSX_BUNDLE
     signalviewerwindow.cpp signalviewerwindow.h
     simplecrypt.cpp simplecrypt.h
     triggerdialog.cpp triggerdialog.h triggerdialog.ui
+    themewatcher.cpp themewatcher.h
     utility.cpp utility.h
     utils/HexSpinBox.h
     utils/lfqueue.h

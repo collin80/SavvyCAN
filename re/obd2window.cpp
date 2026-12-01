@@ -1,4 +1,5 @@
 #include "obd2window.h"
+#include "utility.h"
 #include "bus_protocols/obd2_dbc.h"
 
 #include <QCheckBox>
@@ -167,7 +168,10 @@ void Obd2Window::buildLayout(int numBuses)
 
     lblWarning = new QLabel;
     lblWarning->setWordWrap(true);
-    lblWarning->setStyleSheet("color: #c0392b; font-weight: bold;");
+    Utility::setSemanticTextColor(lblWarning, SemanticColor::Error);
+    QFont warnFont = lblWarning->font();
+    warnFont.setBold(true);
+    lblWarning->setFont(warnFont);
     lblWarning->hide();
 
     pidTable = new QTableWidget(0, COL_COUNT);

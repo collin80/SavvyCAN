@@ -1,5 +1,6 @@
 #include "mainwindow.h"
 #include "windowfit.h"
+#include "themewatcher.h"
 #include <QApplication>
 #include <QKeyEvent>
 #include <QTranslator>
@@ -60,6 +61,9 @@ int main(int argc, char *argv[])
     QLoggingCategory::setFilterRules("qt.canbus=true");
 
     SavvyCANApplication a(argc, argv);
+
+    //start tracking light/dark and other palette changes before any window exists
+    ThemeWatcher::instance();
 
     //Add a local path for Qt extensions, to allow for per-application extensions.
     a.addLibraryPath("plugins");
