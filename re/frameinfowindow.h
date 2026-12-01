@@ -35,7 +35,8 @@ private slots:
 
 private:
     Ui::FrameInfoWindow *ui;
-    QCustomPlot *graphByte[64];
+    QCustomPlot *graphByte[64] = {};   //created on demand; only the first shownByteGraphs are visible
+    int shownByteGraphs = 0;
     QCustomPlot *graphHistogram;
     CANDataGrid *heatmap;
 
@@ -48,12 +49,13 @@ private:
     static QPen bytePens[64];
     DBCHandler *dbcHandler;
 
-    QCPGraph *graphRef[64];
+    QCPGraph *graphRef[64] = {};
 
     void refreshIDList();
     void closeEvent(QCloseEvent *event);
     bool eventFilter(QObject *obj, QEvent *event);
     void setupByteGraph(QCustomPlot *plot, int num);
+    void showByteGraphs(int count);
     void readSettings();
     void writeSettings();
     void dumpNode(QTreeWidgetItem* item, QFile *file, int indent);

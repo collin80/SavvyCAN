@@ -58,13 +58,8 @@ FrameInfoWindow::FrameInfoWindow(const QVector<CommFrame> *frames, QWidget *pare
     ui->splitter->setStretchFactor(0, 1); //idx, stretch factor
     ui->splitter->setStretchFactor(1, 4); //goal is to make right hand side larger by default
 
-    for (int i = 0; i < 64; i++)
-    {
-        graphByte[i] = new QCustomPlot();
-        PlotTheme::attach(graphByte[i]);
-        setupByteGraph(graphByte[i], i);
-        ui->gridLower->addWidget(graphByte[i], i / 4, i & 3);
-    }
+    //classic CAN only ever has 8 bytes; graphs for longer frames (CAN FD, FlexRay) are created when needed
+    showByteGraphs(8);
 
     ui->gridUpper->addWidget(new QLabel("Heatmap"), 0, 0);
     heatmap = new CANDataGrid();
@@ -222,32 +217,53 @@ void FrameInfoWindow::mouseWheel()
 }
 
 
-//two modes here. If none of the 8 sub graphs are hidden then hide all except the one the user
-//just double clicked on. Otherwise unhide the 7 hidden ones
+/*
+ * Show exactly `count` per-byte graphs (1 - 64), laid out four per row. Graphs are only created the first
+ * time they are needed, so plain CAN traffic never pays for the 56 extra plots CAN FD could use. Graphs
+ * past `count` are kept but hidden. Also ends any "single graph" zoom from mouseDoubleClick().
+ */
+void FrameInfoWindow::showByteGraphs(int count)
+{
+    count = qBound(1, count, 64);
+    for (int i = 0; i < count; i++)
+    {
+        if (!graphByte[i])
+        {
+            graphByte[i] = new QCustomPlot();
+            PlotTheme::attach(graphByte[i]);
+            setupByteGraph(graphByte[i], i);
+            ui->gridLower->addWidget(graphByte[i], i / 4, i & 3);
+        }
+        graphByte[i]->setVisible(true);
+    }
+    for (int i = count; i < 64; i++)
+    {
+        if (graphByte[i])
+        {
+            graphByte[i]->setVisible(false);
+            graphByte[i]->clearGraphs(); //don't keep a previous ID's data around
+            graphRef[i] = nullptr;
+        }
+    }
+    shownByteGraphs = count;
+}
+
+//two modes here. If none of the shown byte graphs are hidden then hide all except the one the user
+//just double clicked on. Otherwise unhide the hidden ones
 void FrameInfoWindow::mouseDoubleClick()
 {
     QCustomPlot *plot = qobject_cast<QCustomPlot *>(sender());
+    if (!plot) return;
     bool hideMode = true;
 
-    for (int i = 0; i < 8; i++)
+    for (int i = 0; i < shownByteGraphs; i++)
     {
-        if (ui->gridLower->itemAt(i)->widget()->isHidden()) hideMode = false;
+        if (graphByte[i]->isHidden()) hideMode = false;
     }
 
-    if (hideMode)
+    for (int i = 0; i < shownByteGraphs; i++)
     {
-    for (int i = 0; i < 8; i++)
-        {
-            if (ui->gridLower->itemAt(i)->widget() == (plot)) qDebug() << "Idx " << i << " matched!";
-            else ui->gridLower->itemAt(i)->widget()->setHidden(true);
-        }
-    }
-    else
-    {
-        for (int i = 0; i < 8; i++)
-        {
-            ui->gridLower->itemAt(i)->widget()->setHidden(false);
-        }
+        graphByte[i]->setHidden(hideMode && graphByte[i] != plot);
     }
 }
 
@@ -406,7 +422,9 @@ void FrameInfoWindow::updateDetailsWindow(QString newID)
     int dataHistogram[256][8];
     int bitfieldHistogram[64];
     QVector<double> histGraphX, histGraphY;
-    QVector<double> byteGraphX, byteGraphY[8];
+    //per-byte graphs cover every byte present (up to 64). Each byte has its own X values because frames
+    //of one ID can differ in length, so a byte isn't present in every frame.
+    QVector<double> byteGraphX[64], byteGraphY[64];
     QVector<double> timeGraphX, timeGraphY;
     QHash<QString, QHash<QString, int>> signalInstances;
     double maxY = -1000.0;
@@ -575,9 +593,9 @@ void FrameInfoWindow::updateDetailsWindow(QString newID)
             data = reinterpret_cast<const unsigned char *>(frameCache.at(j).payload().constData());
             dataLen = frameCache.at(j).payload().length();
 
-            byteGraphX.append(j);
-            for (int bytcnt = 0; bytcnt < qMin(dataLen, statBytes); bytcnt++)
+            for (int bytcnt = 0; bytcnt < qMin(dataLen, 64); bytcnt++)
             {
+                byteGraphX[bytcnt].append(j);
                 byteGraphY[bytcnt].append(data[bytcnt]);
             }
 
@@ -829,13 +847,15 @@ void FrameInfoWindow::updateDetailsWindow(QString newID)
         graphHistogram->axisRect()->setupFullAxesBox();
         graphHistogram->replot();
 
-        for (int graphs = 0; graphs < 8; graphs++)
+        //8 graphs for classic CAN (even if this ID sends fewer bytes), more only when frames are longer
+        showByteGraphs(qMax(8, qMin(maxLen, 64)));
+        for (int graphs = 0; graphs < shownByteGraphs; graphs++)
         {
             graphByte[graphs]->clearGraphs();
             graphRef[graphs] = graphByte[graphs]->addGraph();
-            graphByte[graphs]->graph()->setData(byteGraphX, byteGraphY[graphs]);
+            graphByte[graphs]->graph()->setData(byteGraphX[graphs], byteGraphY[graphs]);
             graphByte[graphs]->graph()->setPen(bytePens[graphs]);
-            graphByte[graphs]->xAxis->setRange(0, byteGraphX.count());
+            graphByte[graphs]->xAxis->setRange(0, frameCache.count());
             graphByte[graphs]->replot();
         }
 
