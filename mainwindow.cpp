@@ -1,4 +1,5 @@
 #include "mainwindow.h"
+#include "plottheme.h"
 #include "ui_mainwindow.h"
 #include "windowfit.h"
 #include "can_structs.h"
@@ -1165,7 +1166,7 @@ void MainWindow::setupSendToLatestGraphWindow()
             param.startBit = sig->startBit;
             param.stride = 1;
             param.graphName = sig->name;
-            param.lineColor = QColor(QRandomGenerator::global()->bounded(160), QRandomGenerator::global()->bounded(160), QRandomGenerator::global()->bounded(160));
+            param.lineColor = PlotTheme::randomSeriesColor();
             param.lineWidth = 1;
             param.fillColor = QColor(128, 128, 128, 0);
             param.mask = 0xFFFFFFFFFFFFFFFFull;

@@ -92,6 +92,7 @@ private:
     void writeSettings();
     bool eventFilter(QObject *obj, QEvent *event);
     void setupByteTable(int bytes);
+    void updateByteColorSwatches();
 };
 
 #endif // FLOWVIEWWINDOW_H

@@ -1,5 +1,6 @@
 #include "newgraphdialog.h"
 #include "ui_newgraphdialog.h"
+#include "plottheme.h"
 #include "windowfit.h"
 #include <QColorDialog>
 #include <QRandomGenerator>
@@ -21,8 +22,8 @@ NewGraphDialog::NewGraphDialog(DBCHandler *handler, QWidget *parent) :
     connect(ui->btnAddGraph, SIGNAL(clicked(bool)), this, SLOT(addButtonClicked()));
 
     QPalette p = ui->colorSwatch->palette();
-    //using 160 instead of 255 so that colors are always at least a little dark
-    p.setColor(QPalette::Button, QColor(QRandomGenerator::global()->bounded(160),QRandomGenerator::global()->bounded(160), QRandomGenerator::global()->bounded(160)));
+    //random hue, but always light/dark enough to show up on the current theme's plot background
+    p.setColor(QPalette::Button, PlotTheme::randomSeriesColor());
     ui->colorSwatch->setPalette(p);
 
     QPalette p2 = ui->fillSwatch->palette();

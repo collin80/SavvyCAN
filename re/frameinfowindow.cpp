@@ -1,5 +1,6 @@
 #include "frameinfowindow.h"
 #include "ui_frameinfowindow.h"
+#include "plottheme.h"
 #include "windowfit.h"
 #include "mainwindow.h"
 #include "helpwindow.h"
@@ -35,6 +36,7 @@ FrameInfoWindow::FrameInfoWindow(const QVector<CommFrame> *frames, QWidget *pare
     ui(new Ui::FrameInfoWindow)
 {
     ui->setupUi(this);
+    PlotTheme::attach(ui->timeHistogram);
     //too tall for a laptop screen otherwise: let it scroll, buttons stay visible
     WindowFit::addScrollArea(this);
     setWindowFlags(Qt::Window);
@@ -59,6 +61,7 @@ FrameInfoWindow::FrameInfoWindow(const QVector<CommFrame> *frames, QWidget *pare
     for (int i = 0; i < 64; i++)
     {
         graphByte[i] = new QCustomPlot();
+        PlotTheme::attach(graphByte[i]);
         setupByteGraph(graphByte[i], i);
         ui->gridLower->addWidget(graphByte[i], i / 4, i & 3);
     }
@@ -70,6 +73,7 @@ FrameInfoWindow::FrameInfoWindow(const QVector<CommFrame> *frames, QWidget *pare
 
     ui->gridUpper->addWidget(new QLabel("Bit Histogram"), 0, 1);
     graphHistogram = new QCustomPlot();
+    PlotTheme::attach(graphHistogram);
     ui->gridUpper->addWidget(graphHistogram, 1, 1);
 
     ui->gridUpper->setRowMinimumHeight(0, 20);

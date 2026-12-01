@@ -1,5 +1,6 @@
 #include "temporalgraphwindow.h"
 #include "ui_temporalgraphwindow.h"
+#include "plottheme.h"
 #include "helpwindow.h"
 #include "mainwindow.h"
 
@@ -18,6 +19,7 @@ TemporalGraphWindow::TemporalGraphWindow(const QVector<CommFrame> *frames, QWidg
     ui(new Ui::TemporalGraphWindow)
 {
     ui->setupUi(this);
+    PlotTheme::attach(ui->graphingView);
 
     setWindowFlags(Qt::Window);
 

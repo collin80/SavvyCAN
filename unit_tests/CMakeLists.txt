@@ -12,7 +12,7 @@ set(CMAKE_AUTOUIC ON)
 set(CMAKE_INCLUDE_CURRENT_DIR ON)
 
 # Find Qt6
-find_package(Qt6 ${QT_MIN_VERSION} CONFIG REQUIRED COMPONENTS Core Test SerialBus Widgets)
+find_package(Qt6 ${QT_MIN_VERSION} CONFIG REQUIRED COMPONENTS Core Test SerialBus Widgets PrintSupport)
 
 # Directories where SavvyCAN headers live
 set(SAVVYCAN_INCLUDE_DIRS
@@ -288,6 +288,25 @@ target_link_libraries(TestJSEdit
     Qt6::Widgets
 )
 
+###### plot theme test ######
+add_executable(TestPlotTheme
+    test_plottheme.cpp
+    ../plottheme.cpp
+    ../themewatcher.cpp
+    ../qcustomplot.cpp
+    ../utility.cpp
+)
+
+target_include_directories(TestPlotTheme PRIVATE ${SAVVYCAN_INCLUDE_DIRS})
+
+target_link_libraries(TestPlotTheme
+    Qt6::Core
+    Qt6::Test
+    Qt6::SerialBus
+    Qt6::Widgets
+    Qt6::PrintSupport
+)
+
 # Enable ctest integration
 enable_testing()
 add_test(NAME TestIsoTpHandler COMMAND TestIsoTpHandler)
@@ -303,3 +322,4 @@ add_test(NAME TestLogNotesUi COMMAND TestLogNotesUi)
 add_test(NAME TestDbcMessageEditor COMMAND TestDbcMessageEditor)
 add_test(NAME TestTheme COMMAND TestTheme)
 add_test(NAME TestJSEdit COMMAND TestJSEdit)
+add_test(NAME TestPlotTheme COMMAND TestPlotTheme)

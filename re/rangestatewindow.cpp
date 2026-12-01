@@ -1,5 +1,6 @@
 #include "rangestatewindow.h"
 #include "ui_rangestatewindow.h"
+#include "plottheme.h"
 #include "mainwindow.h"
 #include "utility.h"
 #include "helpwindow.h"
@@ -10,6 +11,7 @@ RangeStateWindow::RangeStateWindow(const QVector<CommFrame> *frames, QWidget *pa
     ui(new Ui::RangeStateWindow)
 {
     ui->setupUi(this);
+    PlotTheme::attach(ui->graphSignal);
     setWindowFlags(Qt::Window);
 
     modelFrames = frames;

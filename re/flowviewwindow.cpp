@@ -1,5 +1,7 @@
 #include "flowviewwindow.h"
 #include "ui_flowviewwindow.h"
+#include "plottheme.h"
+#include "themewatcher.h"
 #include "mainwindow.h"
 #include "helpwindow.h"
 #include "filterutility.h"
@@ -14,6 +16,8 @@ FlowViewWindow::FlowViewWindow(const QVector<CommFrame> *frames, QWidget *parent
     ui(new Ui::FlowViewWindow)
 {
     ui->setupUi(this);
+    PlotTheme::attach(ui->graphView);
+    connect(ThemeWatcher::instance(), &ThemeWatcher::themeChanged, this, &FlowViewWindow::updateByteColorSwatches);
     setWindowFlags(Qt::Window);
 
     readSettings();
@@ -332,10 +336,25 @@ void FlowViewWindow::setupByteTable(int bytes)
         ni->setCheckState(Qt::Checked);
         ui->tableBytes->setItem(i, 4, ni);
         ni = new QTableWidgetItem("");
-        ni->setBackground(QBrush(graphColors[i % 8]));
         ui->tableBytes->setItem(i, 5, ni);
     }
     inhibitChangeCallback = false;
+    updateByteColorSwatches();
+}
+
+//The swatch column shows each byte's graph color. Use the color the plot actually draws with, which
+//PlotTheme may have adjusted for the theme (e.g. black is drawn white on a dark background).
+void FlowViewWindow::updateByteColorSwatches()
+{
+    const QColor plotBg = ui->graphView->palette().color(QPalette::Base);
+    const bool oldInhibit = inhibitChangeCallback;
+    inhibitChangeCallback = true;
+    for (int i = 0; i < ui->tableBytes->rowCount(); i++)
+    {
+        QTableWidgetItem *swatch = ui->tableBytes->item(i, 5);
+        if (swatch) swatch->setBackground(QBrush(PlotTheme::displayColor(graphColors[i % 8], plotBg)));
+    }
+    inhibitChangeCallback = oldInhibit;
 }
 
 void FlowViewWindow::gotCellClick(int bitPosition)

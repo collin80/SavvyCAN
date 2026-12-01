@@ -1,5 +1,6 @@
 #include "graphingwindow.h"
 #include "ui_graphingwindow.h"
+#include "plottheme.h"
 #include "newgraphdialog.h"
 #include "mainwindow.h"
 #include "helpwindow.h"
@@ -14,6 +15,7 @@ GraphingWindow::GraphingWindow(const QVector<CommFrame> *frames, QWidget *parent
     ui(new Ui::GraphingWindow)
 {
     ui->setupUi(this);
+    PlotTheme::attach(ui->graphingView);
     setWindowFlags(Qt::Window);
 
     readSettings();

@@ -25,6 +25,7 @@ ICON = icons/SavvyIcon.icns
 
 SOURCES += main.cpp\
     themewatcher.cpp \
+    plottheme.cpp \
     canbridgewindow.cpp \
     connections/canlogserver.cpp \
     connections/canserver.cpp \
@@ -172,6 +173,7 @@ HEADERS  += mainwindow.h \
     triggerdialog.h \
     utility.h \
     themewatcher.h \
+    plottheme.h \
     qcustomplot.h \
     frameplaybackwindow.h \
     candatagrid.h \
