@@ -62,16 +62,8 @@ MainSettingsDialog::MainSettingsDialog(QWidget *parent) :
     QSettings settings;
     ui->setupUi(this);
 
-    // Keep every setting reachable when translations or larger fonts need more space.
-    auto *settingsContents = new QWidget;
-    settingsContents->setLayout(ui->horizontalLayout_5);
-    auto *scrollArea = new QScrollArea(this);
-    scrollArea->setWidgetResizable(true);
-    scrollArea->setFrameShape(QFrame::NoFrame);
-    scrollArea->setWidget(settingsContents);
-    auto *dialogLayout = new QVBoxLayout(this);
-    dialogLayout->setContentsMargins(0, 0, 0, 0);
-    dialogLayout->addWidget(scrollArea);
+    // The .ui wraps every setting in a scroll area so translations or larger fonts stay reachable;
+    // just keep the dialog from opening larger than the screen.
     if (QScreen *currentScreen = screen()) {
         resize(size().boundedTo(currentScreen->availableGeometry().size() * 0.9));
     }
