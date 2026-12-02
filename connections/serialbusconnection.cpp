@@ -8,6 +8,7 @@
 #include <QDateTime>
 #include <QDebug>
 #include <QThread>
+#include <QThreadPool>
 
 
 /***********************************/
@@ -32,15 +33,28 @@ QString SerialBusConnection::getLabelKey()
     //adapters (PCAN, Kvaser, ...) do, so the label can follow the hardware across COM/channel
     //renumbering. socketcan reports none, so we fall back to the channel name (e.g. can0),
     //which is itself stable. Enumeration mirrors what newconnectiondialog already does.
-    const QList<QCanBusDeviceInfo> devices = QCanBus::instance()->availableDevices(getDriver());
-    for (const QCanBusDeviceInfo &info : devices) {
-        if (info.name() == getPort()) {
-            const QString sn = info.serialNumber();
-            if (!sn.isEmpty()) return sn;
-            break;
-        }
+    //This is called from the connections table's data(), and a plugin can take seconds to enumerate,
+    //so ask it once on a worker thread and use the channel name until the answer is in.
+    std::shared_ptr<LabelKey> state = mLabelKey;
+    QMutexLocker locker(&state->lock);
+    if (!state->started) {
+        state->started = true;
+        const QString driver = getDriver();
+        const QString port = getPort();
+        QThreadPool::globalInstance()->start([state, driver, port]() {
+            QString key = port;
+            const QList<QCanBusDeviceInfo> devices = QCanBus::instance()->availableDevices(driver);
+            for (const QCanBusDeviceInfo &info : devices) {
+                if (info.name() == port) {
+                    if (!info.serialNumber().isEmpty()) key = info.serialNumber();
+                    break;
+                }
+            }
+            QMutexLocker done(&state->lock);
+            state->key = key;
+        });
     }
-    return getPort();
+    return state->key.isEmpty() ? getPort() : state->key;
 }
 
 

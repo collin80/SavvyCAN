@@ -4,6 +4,7 @@
 #include <QString>
 #include <QList>
 #include <QVector>
+#include <QStringList>
 #include "connections/canconconst.h"
 
 /*
@@ -33,10 +34,19 @@ struct DetectedDevice {
 class DeviceScanner
 {
 public:
-    // Scan every source SavvyCAN can enumerate. gvretIps / kayakHosts are the hosts already
-    // discovered via UDP broadcast (passed from the connection window), listed as network devices.
+    // Scan every source SavvyCAN can enumerate except the QtSerialBus plugins (see scanPlugin()).
+    // gvretIps / kayakHosts are the hosts already discovered via UDP broadcast (passed from the
+    // connection window), listed as network devices.
     static QList<DetectedDevice> scan(const QVector<QString> &gvretIps,
                                       const QVector<QString> &kayakHosts);
+
+    // The hardware of one QtSerialBus plugin. Some plugins take seconds to enumerate (e.g. a network
+    // browse), so the dialog runs one worker thread per plugin. names (optional) gets every device
+    // name, virtual ones included, for the manual setup's port list.
+    static QList<DetectedDevice> scanPlugin(const QString &plugin, QStringList *names = nullptr);
+
+    // Applies the user's saved labels and the list order to the combined results of scan() and scanPlugin().
+    static void labelAndSort(QList<DetectedDevice> &devices);
 
     // Pure identification of a serial adapter from its USB metadata. Separated out so it can be
     // unit-tested without hardware. 0 vid/pid mean "not reported".

@@ -94,33 +94,7 @@ QList<DetectedDevice> DeviceScanner::scan(const QVector<QString> &gvretIps,
         }
     }
 
-    // 2) QtSerialBus hardware, per installed plugin - the plugin names the device.
-    // Skip plugins/devices that are virtual or mere driver placeholders (they aren't attached
-    // hardware and otherwise flood the list): the virtualcan plugin, and any device the plugin
-    // itself flags virtual.
-    for (const QString &plugin : QCanBus::instance()->plugins()) {
-        if (plugin.compare(QLatin1String("virtualcan"), Qt::CaseInsensitive) == 0) continue;
-        QString err;
-        const QList<QCanBusDeviceInfo> devs = QCanBus::instance()->availableDevices(plugin, &err);
-        for (const QCanBusDeviceInfo &info : devs) {
-            if (info.isVirtual()) continue; //drop virtual/non-hardware channels
-            DetectedDevice d;
-            d.displayName = info.description().isEmpty()
-                              ? QStringLiteral("%1: %2").arg(plugin, info.name())
-                              : info.description();
-            d.location = info.name();
-            QStringList bits; bits << plugin;
-            if (!info.serialNumber().isEmpty()) bits << ("serial " + info.serialNumber());
-            d.detail = bits.join(", ");
-            d.type = CANCon::SERIALBUS;
-            d.driver = plugin;
-            d.portArg = info.name();
-            //matches SerialBus getLabelKey(): USB serial when the plugin reports one, else the channel name
-            d.labelKey = info.serialNumber().isEmpty() ? info.name() : info.serialNumber();
-            d.confidence = DetectedDevice::Certain;
-            out.append(d);
-        }
-    }
+    // 2) QtSerialBus hardware: scanPlugin(), one call per plugin
 
     // 3) Serial ports - identified by USB metadata (best guess for generic chips)
     for (const QSerialPortInfo &p : QSerialPortInfo::availablePorts()) {
@@ -154,13 +128,50 @@ QList<DetectedDevice> DeviceScanner::scan(const QVector<QString> &gvretIps,
         out.append(d);
     }
 
+    return out;
+}
+
+// The hardware of one QtSerialBus plugin - the plugin names the device.
+// Skip plugins/devices that are virtual or mere driver placeholders (they aren't attached
+// hardware and otherwise flood the list): the virtualcan plugin, and any device the plugin
+// itself flags virtual.
+QList<DetectedDevice> DeviceScanner::scanPlugin(const QString &plugin, QStringList *names)
+{
+    QList<DetectedDevice> out;
+    QString err;
+    const QList<QCanBusDeviceInfo> devs = QCanBus::instance()->availableDevices(plugin, &err);
+    if (names) for (const QCanBusDeviceInfo &info : devs) *names << info.name();
+    if (plugin.compare(QLatin1String("virtualcan"), Qt::CaseInsensitive) == 0) return out;
+    for (const QCanBusDeviceInfo &info : devs) {
+        if (info.isVirtual()) continue; //drop virtual/non-hardware channels
+        DetectedDevice d;
+        d.displayName = info.description().isEmpty()
+                          ? QStringLiteral("%1: %2").arg(plugin, info.name())
+                          : info.description();
+        d.location = info.name();
+        QStringList bits; bits << plugin;
+        if (!info.serialNumber().isEmpty()) bits << ("serial " + info.serialNumber());
+        d.detail = bits.join(", ");
+        d.type = CANCon::SERIALBUS;
+        d.driver = plugin;
+        d.portArg = info.name();
+        //matches SerialBus getLabelKey(): USB serial when the plugin reports one, else the channel name
+        d.labelKey = info.serialNumber().isEmpty() ? info.name() : info.serialNumber();
+        d.confidence = DetectedDevice::Certain;
+        out.append(d);
+    }
+    return out;
+}
+
+void DeviceScanner::labelAndSort(QList<DetectedDevice> &out)
+{
     // Show the user's own saved label (set in the Connected Devices table, persisted per device by
     // CANConnection::getLabelKey()) for any detected device that has one - so a device the user named
     // once shows that name here. The technical name moves into the tooltip.
     {
         QSettings settings;
         for (DetectedDevice &d : out) {
-            if (d.labelKey.isEmpty()) continue;
+            if (d.labelKey.isEmpty() || d.hasUserLabel) continue;
             const QString lbl = settings.value("DeviceLabels/" + d.labelKey).toString();
             if (lbl.isEmpty()) continue;
             d.detail = d.detail.isEmpty() ? d.displayName : (d.displayName + " — " + d.detail);
@@ -186,8 +197,6 @@ QList<DetectedDevice> DeviceScanner::scan(const QVector<QString> &gvretIps,
     std::stable_sort(out.begin(), out.end(), [&rankOf](const DetectedDevice &a, const DetectedDevice &b){
         return rankOf(a) < rankOf(b);
     });
-
-    return out;
 }
 
 bool DeviceScanner::probeGvret(const QString &portName, QString &details, bool &anyFd)

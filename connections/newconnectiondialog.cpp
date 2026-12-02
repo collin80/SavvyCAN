@@ -6,6 +6,8 @@
 #include <QVBoxLayout>
 #include <QHBoxLayout>
 #include <QApplication>
+#include <QPointer>
+#include <QThreadPool>
 #include "newconnectiondialog.h"
 #include "ui_newconnectiondialog.h"
 #include "picoflexray.h"
@@ -86,9 +88,9 @@ void NewConnectionDialog::buildDetectPanel()
     mDetectedList->setSelectionMode(QAbstractItemView::SingleSelection);
     v->addWidget(mDetectedList);
     QHBoxLayout *btnRow = new QHBoxLayout();
-    QPushButton *rescan = new QPushButton(tr("Rescan"), box);
-    connect(rescan, &QPushButton::clicked, this, &NewConnectionDialog::rescanDevices);
-    btnRow->addWidget(rescan);
+    mRescanButton = new QPushButton(tr("Rescan"), box);
+    connect(mRescanButton, &QPushButton::clicked, this, &NewConnectionDialog::rescanDevices);
+    btnRow->addWidget(mRescanButton);
     QPushButton *identify = new QPushButton(tr("Identify selected"), box);
     identify->setToolTip(tr("Probe the selected serial device with the GVRET handshake to confirm it's a GVRET adapter"));
     connect(identify, &QPushButton::clicked, this, &NewConnectionDialog::onIdentifyClicked);
@@ -125,12 +127,61 @@ void NewConnectionDialog::setManualVisible(bool show)
     handleConnTypeChanged();
 }
 
+//Scan on worker threads, one per QtSerialBus plugin plus one for the other sources: a plugin can take seconds
+//to enumerate its devices (e.g. a network browse), which would freeze the UI, and the other devices shouldn't
+//wait for it. Each result is added to the list when it comes in, unless the dialog is gone by then.
 void NewConnectionDialog::rescanDevices()
 {
-    if (!mDetectedList) return;
+    if (!mDetectedList || mScansRunning > 0) return;
+    const QStringList plugins = QCanBus::instance()->plugins();
+    mScansRunning = plugins.size() + 1;
+    mRescanButton->setEnabled(false);
+    mDetected.clear();
+    mPluginDevices.clear();
+    mDetectedList->clear(); //no note yet: most plugins answer within milliseconds
+
+    QPointer<NewConnectionDialog> self(this);
+    const QVector<QString> gvretIps = *remoteDeviceIPGVRET;
+    const QVector<QString> kayakHosts = *remoteBusKayak;
+    QThreadPool::globalInstance()->start([self, gvretIps, kayakHosts]() {
+        const QList<DetectedDevice> found = DeviceScanner::scan(gvretIps, kayakHosts);
+        QMetaObject::invokeMethod(qApp, [self, found]() {
+            if (self) self->addScanResult(found, QString(), QStringList());
+        }, Qt::QueuedConnection);
+    });
+    for (const QString &plugin : plugins) {
+        QThreadPool::globalInstance()->start([self, plugin]() {
+            QStringList names;
+            const QList<DetectedDevice> found = DeviceScanner::scanPlugin(plugin, &names);
+            QMetaObject::invokeMethod(qApp, [self, found, plugin, names]() {
+                if (self) self->addScanResult(found, plugin, names);
+            }, Qt::QueuedConnection);
+        });
+    }
+}
+
+//One scan finished (plugin is empty for the sources other than QtSerialBus)
+void NewConnectionDialog::addScanResult(const QList<DetectedDevice> &found, const QString &plugin, const QStringList &names)
+{
+    mScansRunning--;
+    mRescanButton->setEnabled(mScansRunning == 0);
+    mDetected += found;
+    DeviceScanner::labelAndSort(mDetected);
+    if (!plugin.isEmpty()) {
+        mPluginDevices[plugin] = names;
+        //this plugin was picked in Manual setup while it was scanning: show its devices now
+        if (ui->rbSocketCAN->isChecked() && ui->cbDeviceType->currentText() == plugin && ui->cbPort->currentText().isEmpty())
+            handleDeviceTypeChanged();
+    }
+    showDetected();
+}
+
+//(Re)fill the detected list, keeping the selected device selected
+void NewConnectionDialog::showDetected()
+{
+    const QString selected = mDetectedList->currentItem() ? mDetectedList->currentItem()->text() : QString();
     mDetectedList->clear();
-    mDetected = DeviceScanner::scan(*remoteDeviceIPGVRET, *remoteBusKayak);
-    if (mDetected.isEmpty()) {
+    if (mDetected.isEmpty() && mScansRunning == 0) {
         QListWidgetItem *none = new QListWidgetItem(tr("No devices detected — use Manual setup"), mDetectedList);
         none->setFlags(Qt::NoItemFlags);
         return;
@@ -144,6 +195,11 @@ void NewConnectionDialog::rescanDevices()
             QStringLiteral("%1 — %2%3").arg(d.displayName, d.location, conf), mDetectedList);
         it->setData(Qt::UserRole, i);
         if (!d.detail.isEmpty()) it->setToolTip(d.detail);
+        if (it->text() == selected) mDetectedList->setCurrentItem(it);
+    }
+    if (mScansRunning > 0) { //a small note at the end while a slower plugin is still scanning
+        QListWidgetItem *busy = new QListWidgetItem(tr("Scanning for devices…"), mDetectedList);
+        busy->setFlags(Qt::NoItemFlags);
     }
 }
 
@@ -247,12 +303,9 @@ void NewConnectionDialog::handleConnTypeChanged()
 
 void NewConnectionDialog::handleDeviceTypeChanged()
 {
-
+    //devices from the last scan: asking the plugin here would block the UI, and some take seconds
     ui->cbPort->clear();
-    canDevices = QCanBus::instance()->availableDevices(ui->cbDeviceType->currentText());
-
-    for (int i = 0; i < canDevices.count(); i++)
-        ui->cbPort->addItem(canDevices[i].name());
+    ui->cbPort->addItems(mPluginDevices.value(ui->cbDeviceType->currentText()));
 }
 
 void NewConnectionDialog::selectLawicel()
