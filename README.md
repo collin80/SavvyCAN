@@ -18,7 +18,7 @@ You are highly recommended to use the
 The CANDue board must be running the GVRET firmware which can also be found
 within the collin80 repos.
 
-It is now possible to use any Qt SerialBus driver (socketcan, Vector, PeakCAN, TinyCAN).
+It is now possible to use any Qt SerialBus driver (socketcan, Vector, PeakCAN, TinyCAN, CANsub).
 
 It should, however, be noted that use of a capture device is not required to make use
 of this program. It can load and save in several formats:

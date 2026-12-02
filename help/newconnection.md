@@ -3,7 +3,7 @@ Adding a new connection
 
 ![New Connection](./images/NewConnection.png)
 
-At the moment it is possible to use any QT SerialBus compatible device and any GVRET compatible device in any of the supported operating systems. SerialBus supports socketcan on linux, passthrough on Linux and Windows 32 bit, and Vector, PeakCAN, and TinyCAN on supported OS's.
+At the moment it is possible to use any QT SerialBus compatible device and any GVRET compatible device in any of the supported operating systems. SerialBus supports socketcan on linux, passthrough on Linux and Windows 32 bit, Vector, PeakCAN, and TinyCAN on supported OS's, and CANsub on Windows and Linux.
 
 At this time GVRET compatible devices are: EVTVDue, EVTV CANDue (1.3/2/2.1/2.2), 
 Teensy 3.1-3.6, Macchina M2, Macchina A0, EVTV ESP32 Due.
