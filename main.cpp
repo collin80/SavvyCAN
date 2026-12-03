@@ -7,6 +7,7 @@
 #include <QLibraryInfo>
 #include <QLocale>
 #include <QDebug>
+#include <QThreadPool>
 
 class SavvyCANApplication : public QApplication
 {
@@ -121,6 +122,9 @@ int main(int argc, char *argv[])
     a.mainWindow->show();
 
     int retCode = a.exec();
+    //let device scans still running on worker threads finish first: a QtSerialBus plugin may
+    //not return once the application is being torn down
+    QThreadPool::globalInstance()->waitForDone();
 
     delete a.mainWindow; a.mainWindow = NULL;
 

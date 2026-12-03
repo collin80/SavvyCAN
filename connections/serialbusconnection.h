@@ -5,7 +5,9 @@
 #include "canframemodel.h"
 
 #include <QCanBusDevice>
+#include <QMutex>
 #include <QTimer>
+#include <memory>
 
 /*
 QCanBusDevice::UserKey
@@ -74,6 +76,9 @@ protected:
     int                mNoFrameSeconds = 0;       // timer ticks (1 s each) since last real frame while CONNECTED
     bool               mHadFrameSinceConnect = false; // true once a valid frame arrives after connecting
     int                mReconnectAttempts = 0;    // consecutive connectDevice() calls in NOT_CONNECTED state
+
+    struct LabelKey { QMutex lock; QString key; bool started = false; }; // see getLabelKey()
+    std::shared_ptr<LabelKey> mLabelKey = std::make_shared<LabelKey>();   // shared with the lookup's worker thread
 };
 
 

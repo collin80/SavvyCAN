@@ -42,7 +42,6 @@ public slots:
 private:
     Ui::NewConnectionDialog *ui;
     QList<QSerialPortInfo> ports;
-    QList<QCanBusDeviceInfo> canDevices;
     QVector<QString>* remoteDeviceIPGVRET;
     QVector<QString>* remoteBusKayak;
 
@@ -50,10 +49,15 @@ private:
     //available in a collapsible section below it.
     QListWidget *mDetectedList = nullptr;
     QPushButton *mManualToggle = nullptr;
+    QPushButton *mRescanButton = nullptr;
     QList<QWidget*> mManualWidgets;      //the original manual controls, collapsed by default
     QList<DetectedDevice> mDetected;     //backing data for the list rows
+    QHash<QString, QStringList> mPluginDevices; //QtSerialBus plugin -> device names, from the last scan
+    int mScansRunning = 0;               //scans not finished yet (one per QtSerialBus plugin + one for the rest)
     void buildDetectPanel();             //adds the detected-devices group + manual toggle
-    void rescanDevices();                //(re)populate the detected list
+    void rescanDevices();                //(re)populate the detected list, scanning on worker threads
+    void addScanResult(const QList<DetectedDevice> &found, const QString &plugin, const QStringList &names);
+    void showDetected();                 //fill the list from mDetected
     void applyDetected(const DetectedDevice &d); //drive the manual controls from a detected device
     void setManualVisible(bool show);    //show/hide the manual section
     void onDetectedClicked(QListWidgetItem *item);
