@@ -194,6 +194,9 @@ void SerialBusConnection::applyBusConfig(const CANBus &bus)
     if (bus.isCanFD() && bus.getDataRate() > 0)
         mDev_p->setConfigurationParameter(QCanBusDevice::DataBitRateKey, bus.getDataRate());
     mDev_p->setConfigurationParameter(QCanBusDevice::UserKey, cfg);
+    //the CANsub plugin reads listen-only from its own key, UserKey + 1
+    if (getDriver() == QLatin1String("CANsub"))
+        mDev_p->setConfigurationParameter(static_cast<QCanBusDevice::ConfigurationKey>(QCanBusDevice::UserKey + 1), bus.isListenOnly());
 }
 
 /* Immediately update status when the device state changes */
