@@ -29,6 +29,17 @@ jobs:
           cmake --build ${{github.workspace}}/build --config Release -j`grep -c ^processor /proc/cpuinfo`
           mv ${{github.workspace}}/build/SavvyCAN ${{github.workspace}}
 
+      - name: Add CANsub plugin
+        run: |
+          wget -nv -O "${QT_ROOT_DIR}/plugins/canbus/libCANsub-Qt6-x86_64.so" https://github.com/CSS-Electronics/qt-cansub/releases/download/2026-11-09/libCANsub-Qt6-x86_64.so
+          wget -nv -O CANsub-LICENSE https://raw.githubusercontent.com/CSS-Electronics/qt-cansub/2026-11-09/LICENSE
+          wget -nv -O CANsub-THIRD_PARTY_NOTICES.md https://raw.githubusercontent.com/CSS-Electronics/qt-cansub/2026-11-09/THIRD_PARTY_NOTICES.md
+          sha256sum -c <<EOF
+          e4f6e75d35d01ab674bb801997f8b9bb17a0542e071a6757462dd4ca64292d1c  ${QT_ROOT_DIR}/plugins/canbus/libCANsub-Qt6-x86_64.so
+          4832e943e7d48868f0ef5530842c184f3cfce10fde1288822d54e09d4b435f50  CANsub-LICENSE
+          a401d38b855aba7964f110974dcb3ab37cd4c6c54a508c62f909eb305221dca3  CANsub-THIRD_PARTY_NOTICES.md
+          EOF
+
       - name: Package
         run: |
           wget -c -nv "https://github.com/probonopd/linuxdeployqt/releases/download/continuous/linuxdeployqt-continuous-x86_64.AppImage"
@@ -160,6 +171,12 @@ jobs:
           copy "${Env:QT_ROOT_DIR}/plugins/styles/*.*" package/styles/
           mkdir package/canbus
           copy "${Env:QT_ROOT_DIR}/plugins/canbus/*.*" package/canbus/
+          Invoke-WebRequest https://github.com/CSS-Electronics/qt-cansub/releases/download/2026-11-09/CANsub-Qt6.dll -OutFile package/canbus/CANsub-Qt6.dll
+          Invoke-WebRequest https://raw.githubusercontent.com/CSS-Electronics/qt-cansub/2026-11-09/LICENSE -OutFile package/canbus/CANsub-LICENSE
+          Invoke-WebRequest https://raw.githubusercontent.com/CSS-Electronics/qt-cansub/2026-11-09/THIRD_PARTY_NOTICES.md -OutFile package/canbus/CANsub-THIRD_PARTY_NOTICES.md
+          if ((Get-FileHash package/canbus/CANsub-Qt6.dll).Hash -ne "FEE612BE4D8697F0B84386EB4A9750EB7432B1D835779E4D2E72008EDE179BE9") { exit 1 }
+          if ((Get-FileHash package/canbus/CANsub-LICENSE).Hash -ne "4832E943E7D48868F0EF5530842C184F3CFCE10FDE1288822D54E09D4B435F50") { exit 1 }
+          if ((Get-FileHash package/canbus/CANsub-THIRD_PARTY_NOTICES.md).Hash -ne "A401D38B855ABA7964F110974DCB3AB37CD4C6C54A508C62F909EB305221DCA3") { exit 1 }
 
       - uses: actions/upload-artifact@v4
         with:
