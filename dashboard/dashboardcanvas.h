@@ -24,6 +24,7 @@ public:
 
     void addDashWidget(DashWidget *widget);
     void removeDashWidget(DashWidget *widget); //deletes it once control is back in the event loop
+    void replaceDashWidget(DashWidget *old, DashWidget *replacement); //same place in the list; deletes the old later
     void clear();
     const QList<DashWidget *> &dashWidgets() const { return widgets; }
     QList<DashWidgetConfig> configs() const;

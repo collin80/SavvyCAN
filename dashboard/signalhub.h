@@ -19,8 +19,10 @@ struct SignalInfo
     QString comment;
     double factor = 1.0;
     double bias = 0.0;
-    double min = 0.0;
+    double min = 0.0;           //the DBC's range; many files leave both at 0
     double max = 0.0;
+    double bitsMin = 0.0;       //everything the signal's bits can hold, scaled (integer signals only)
+    double bitsMax = 0.0;
     bool isFloat = false;       //single or double precision float signal
     bool isString = false;      //a STRING signal: only text
     bool hasValueTable = false; //integer values with names (VAL_)

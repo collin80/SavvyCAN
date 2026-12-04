@@ -2,6 +2,7 @@
 #define DASHBOARDWINDOW_H
 
 #include <QDialog>
+#include <QElapsedTimer>
 #include <QTimer>
 #include <QVector>
 #include <functional>
@@ -33,6 +34,11 @@ public:
 
     DashWidget *addWidget(DashWidgetConfig config); //placed in the first free space when it overlaps
     DashWidget *addValueForSignal(const SignalRef &ref);
+    DashWidget *addWidgetForSignal(const QString &type, const SignalRef &ref); //default size, first free space
+    DashWidget *duplicateWidget(DashWidget *widget);
+    //what OK in Properties does; a new type replaces the widget, and the one now in its place is returned
+    DashWidget *applyConfig(DashWidget *widget, const DashWidgetConfig &config);
+    void stepAnimations(qint64 ms); //what the animation timer does, about 30 times a second
     void removeWidget(DashWidget *widget);
 
     bool isDirty() const { return dirty; }
@@ -45,6 +51,7 @@ public:
     DashboardCanvas *canvas() const { return pageCanvas; }
 
     static constexpr int RefreshMs = 500; //stale state and DBC changes
+    static constexpr int AnimationMs = 33; //gauge needles and bars easing to new values
 
 public slots:
     void updatedFrames(int numFrames); //MainWindow::framesUpdated
@@ -59,7 +66,7 @@ private slots:
     void openDashboard();
     bool saveDashboard();
     bool saveDashboardAs();
-    void addValue();
+    void addOfType(const QString &type);
     void editWidget(DashWidget *widget);
     void refresh();
     void updateStatus();
@@ -88,6 +95,8 @@ private:
     QLabel *statusLabel;
     QAction *pauseAction;
     QTimer refreshTimer;
+    QTimer animationTimer;
+    QElapsedTimer animationClock;
     std::function<void()> helpCallback;
 };
 

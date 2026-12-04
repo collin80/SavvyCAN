@@ -2,17 +2,44 @@
 #define DASHWIDGETDIALOG_H
 
 #include <QDialog>
+#include <QHash>
 #include "dashlayout.h"
 
 class QCheckBox;
 class QComboBox;
 class QDialogButtonBox;
+class QDoubleSpinBox;
+class QFormLayout;
 class QLabel;
 class QLineEdit;
+class QPushButton;
 class QSpinBox;
+class QTableWidget;
 class SignalHub;
 
-//Properties of one dashboard widget: its signal, bus, title, number format, stale timeout and place on the grid
+//Table of colour zones: from, to, colour. Rows are added with sensible defaults for the range.
+class DashZoneEditor : public QWidget
+{
+    Q_OBJECT
+public:
+    explicit DashZoneEditor(QWidget *parent = nullptr);
+    void setZones(const QList<DashZone> &zones);
+    QList<DashZone> zones() const;
+    void setRangeHint(double min, double max) { hintMin = min; hintMax = max; }
+    void addZone(); //the next default zone: red at the top of the range, then amber below it, then others
+    void removeSelected();
+    int count() const;
+
+private:
+    void addRow(const DashZone &zone);
+    void setColour(int row, const QColor &colour);
+
+    QTableWidget *table;
+    double hintMin = 0.0, hintMax = 100.0;
+};
+
+//Properties of one dashboard widget: its type, signal, bus, title, number format, range, zones, stale timeout
+//and place on the grid. Only the settings that apply to the chosen type are shown.
 class DashWidgetDialog : public QDialog
 {
     Q_OBJECT
@@ -22,8 +49,11 @@ public:
 
     DashWidgetConfig config() const;
     void setSignal(const SignalRef &ref);
+    void setType(const QString &type);
     void setOccupied(const QList<QRect> &cells) { occupied = cells; } //other widgets on the page
     QString errorText() const;
+    bool isRowShown(const QString &setting) const; //for tests: "range", "sweep", "orientation", "lit", ...
+    DashZoneEditor *zoneEditor() const { return zoneEdit; }
 
 public slots:
     void accept() override;
@@ -31,6 +61,9 @@ public slots:
 private:
     void chooseSignal();
     void updateSignal();
+    void updateRows();
+    void chooseLitColour();
+    QString currentType() const;
 
     DashWidgetConfig original;
     SignalRef signal;
@@ -38,16 +71,29 @@ private:
     SignalHub *hub;
     QList<QRect> occupied;
     int pageColumns;
+    QColor lit;
 
+    QFormLayout *form;
+    QHash<QString, QWidget *> rows; //setting -> the field whose row is shown or hidden
+    QComboBox *typeBox;
     QLabel *signalLabel;
-    QLabel *errorLabel;
     QComboBox *busBox;
     QLineEdit *titleEdit;
     QSpinBox *decimalsSpin;
     QCheckBox *unitCheck;
     QLineEdit *unitEdit;
+    QCheckBox *rangeAuto;
+    QDoubleSpinBox *minSpin, *maxSpin;
+    QSpinBox *sweepSpin;
+    QComboBox *orientationBox;
+    QCheckBox *smoothCheck;
+    QPushButton *litButton;
+    QCheckBox *showValueCheck;
+    DashZoneEditor *zoneEdit;
+    QLabel *zoneHint;
     QSpinBox *staleSpin;
     QSpinBox *xSpin, *ySpin, *wSpin, *hSpin;
+    QLabel *errorLabel;
     QDialogButtonBox *buttons;
 };
 

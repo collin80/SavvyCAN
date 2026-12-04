@@ -45,6 +45,23 @@ void DashboardCanvas::removeDashWidget(DashWidget *widget)
     update();
 }
 
+void DashboardCanvas::replaceDashWidget(DashWidget *old, DashWidget *replacement)
+{
+    int idx = widgets.indexOf(old);
+    if (idx < 0)
+    {
+        addDashWidget(replacement);
+        return;
+    }
+    old->detachFromHub();
+    old->hide();
+    old->deleteLater();
+    replacement->setParent(this);
+    widgets[idx] = replacement;
+    replacement->show();
+    relayout();
+}
+
 void DashboardCanvas::clear()
 {
     qDeleteAll(widgets);
@@ -92,5 +109,5 @@ void DashboardCanvas::paintEvent(QPaintEvent *event)
     QColor colour = palette().color(QPalette::Disabled, QPalette::WindowText);
     p.setPen(colour);
     p.drawText(rect(), Qt::AlignCenter | Qt::TextWordWrap,
-               tr("This page is empty.\nAdd a widget with Add Value... and pick a signal from a loaded DBC file."));
+               tr("This page is empty.\nAdd a value, gauge, bar or indicator with Add, and pick a signal from a loaded DBC file."));
 }

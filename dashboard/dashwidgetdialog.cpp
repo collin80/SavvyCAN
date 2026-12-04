@@ -3,32 +3,170 @@
 #include "signalhub.h"
 #include "signalpickerdialog.h"
 #include <QCheckBox>
+#include <QColorDialog>
 #include <QComboBox>
 #include <QDialogButtonBox>
+#include <QDoubleSpinBox>
 #include <QFormLayout>
 #include <QHBoxLayout>
+#include <QHeaderView>
 #include <QLabel>
 #include <QLineEdit>
 #include <QPushButton>
 #include <QSpinBox>
+#include <QTableWidget>
 #include <QVBoxLayout>
+
+namespace {
+QDoubleSpinBox *numberSpin(QWidget *parent, double value)
+{
+    auto *spin = new QDoubleSpinBox(parent);
+    spin->setRange(-1e9, 1e9);
+    spin->setDecimals(3);
+    spin->setValue(value);
+    return spin;
+}
+
+void paintSwatch(QPushButton *button, const QColor &colour)
+{
+    button->setText(colour.name());
+    button->setStyleSheet(QString("QPushButton { background-color: %1; color: %2; }")
+                              .arg(colour.name(), colour.lightness() > 140 ? "#000000" : "#ffffff"));
+    button->setProperty("colour", colour);
+}
+}
+
+// ---------- zone editor ----------
+
+DashZoneEditor::DashZoneEditor(QWidget *parent) : QWidget(parent)
+{
+    auto *layout = new QVBoxLayout(this);
+    layout->setContentsMargins(0, 0, 0, 0);
+    table = new QTableWidget(0, 3, this);
+    table->setHorizontalHeaderLabels({tr("From"), tr("To"), tr("Colour")});
+    table->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
+    table->verticalHeader()->hide();
+    table->setSelectionBehavior(QAbstractItemView::SelectRows);
+    table->setMinimumHeight(100);
+    table->setMaximumHeight(150);
+    layout->addWidget(table);
+
+    auto *buttonRow = new QHBoxLayout();
+    auto *add = new QPushButton(tr("Add Zone"), this);
+    auto *remove = new QPushButton(tr("Remove"), this);
+    buttonRow->addWidget(add);
+    buttonRow->addWidget(remove);
+    buttonRow->addStretch(1);
+    layout->addLayout(buttonRow);
+    connect(add, &QPushButton::clicked, this, &DashZoneEditor::addZone);
+    connect(remove, &QPushButton::clicked, this, &DashZoneEditor::removeSelected);
+}
+
+int DashZoneEditor::count() const
+{
+    return table->rowCount();
+}
+
+void DashZoneEditor::addRow(const DashZone &zone)
+{
+    int row = table->rowCount();
+    table->insertRow(row);
+    table->setCellWidget(row, 0, numberSpin(table, zone.from));
+    table->setCellWidget(row, 1, numberSpin(table, zone.to));
+    auto *button = new QPushButton(table);
+    table->setCellWidget(row, 2, button);
+    setColour(row, zone.colour);
+    connect(button, &QPushButton::clicked, this, [this, button]() {
+        for (int r = 0; r < table->rowCount(); r++)
+        {
+            if (table->cellWidget(r, 2) != button) continue;
+            QColor chosen = QColorDialog::getColor(button->property("colour").value<QColor>(), this, tr("Zone Colour"));
+            if (chosen.isValid()) setColour(r, chosen);
+        }
+    });
+}
+
+void DashZoneEditor::setColour(int row, const QColor &colour)
+{
+    auto *button = qobject_cast<QPushButton *>(table->cellWidget(row, 2));
+    if (button) paintSwatch(button, colour);
+}
+
+void DashZoneEditor::setZones(const QList<DashZone> &zones)
+{
+    table->setRowCount(0);
+    for (const DashZone &zone : zones) addRow(zone);
+}
+
+QList<DashZone> DashZoneEditor::zones() const
+{
+    QList<DashZone> list;
+    for (int r = 0; r < table->rowCount(); r++)
+    {
+        auto *from = qobject_cast<QDoubleSpinBox *>(table->cellWidget(r, 0));
+        auto *to = qobject_cast<QDoubleSpinBox *>(table->cellWidget(r, 1));
+        auto *button = qobject_cast<QPushButton *>(table->cellWidget(r, 2));
+        if (!from || !to || !button) continue;
+        DashZone zone;
+        zone.from = std::min(from->value(), to->value());
+        zone.to = std::max(from->value(), to->value());
+        zone.colour = button->property("colour").value<QColor>();
+        list.append(zone);
+    }
+    return list;
+}
+
+void DashZoneEditor::addZone()
+{
+    //red at the top fifth of the range, then amber below it, then green below that, then grey
+    static const QColor colours[] = {QColor(0xd0, 0x40, 0x40), QColor(0xe8, 0xa2, 0x20), QColor(0x2e, 0xb8, 0x4b),
+                                     QColor(0x80, 0x80, 0x80)};
+    int n = table->rowCount();
+    double span = hintMax - hintMin;
+    double top = hintMax - std::min(n, 3) * span * 0.2;
+    DashZone zone;
+    zone.to = top;
+    zone.from = n >= 2 ? hintMin : top - span * 0.2;
+    zone.colour = colours[std::min(n, 3)];
+    addRow(zone);
+}
+
+void DashZoneEditor::removeSelected()
+{
+    QList<int> rowsToRemove;
+    for (const QModelIndex &index : table->selectionModel()->selectedRows()) rowsToRemove.append(index.row());
+    if (rowsToRemove.isEmpty() && table->currentRow() >= 0) rowsToRemove.append(table->currentRow());
+    std::sort(rowsToRemove.begin(), rowsToRemove.end(), std::greater<int>());
+    for (int r : rowsToRemove) table->removeRow(r);
+}
+
+// ---------- dialog ----------
 
 DashWidgetDialog::DashWidgetDialog(const DashWidgetConfig &config, DBCHandler *handler, SignalHub *hub, int numBuses,
                                    int columns, QWidget *parent)
-    : QDialog(parent), original(config), dbcHandler(handler), hub(hub), pageColumns(std::max(1, columns))
+    : QDialog(parent), original(config), dbcHandler(handler), hub(hub), pageColumns(std::max(1, columns)),
+      lit(config.litColour())
 {
-    setWindowTitle(tr("%1 Properties").arg(DashWidget::typeName(config.type)));
+    setWindowTitle(tr("Widget Properties"));
     auto *layout = new QVBoxLayout(this);
-    auto *form = new QFormLayout();
+    form = new QFormLayout();
     layout->addLayout(form);
 
-    auto *signalRow = new QHBoxLayout();
-    signalLabel = new QLabel(this);
+    typeBox = new QComboBox(this);
+    for (const QString &type : DashWidget::types()) typeBox->addItem(DashWidget::typeName(type), type);
+    if (typeBox->findData(config.type) < 0) typeBox->addItem(config.type, config.type); //from a newer version
+    form->addRow(tr("Type:"), typeBox);
+    rows["type"] = typeBox;
+
+    auto *signalRow = new QWidget(this);
+    auto *signalLayout = new QHBoxLayout(signalRow);
+    signalLayout->setContentsMargins(0, 0, 0, 0);
+    signalLabel = new QLabel(signalRow);
     signalLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
     signalLabel->setWordWrap(true);
-    auto *change = new QPushButton(tr("Change..."), this);
-    signalRow->addWidget(signalLabel, 1);
-    signalRow->addWidget(change);
+    auto *change = new QPushButton(tr("Change..."), signalRow);
+    signalLayout->addWidget(signalLabel, 1);
+    signalLayout->addWidget(change);
     form->addRow(tr("Signal:"), signalRow);
 
     busBox = new QComboBox(this);
@@ -46,16 +184,85 @@ DashWidgetDialog::DashWidgetDialog(const DashWidgetConfig &config, DBCHandler *h
     decimalsSpin->setSpecialValueText(tr("Auto (from the DBC scale)"));
     decimalsSpin->setValue(config.decimals());
     form->addRow(tr("Decimal places:"), decimalsSpin);
+    rows["decimals"] = decimalsSpin;
 
-    auto *unitRow = new QHBoxLayout();
-    unitCheck = new QCheckBox(tr("Show"), this);
+    auto *unitRow = new QWidget(this);
+    auto *unitLayout = new QHBoxLayout(unitRow);
+    unitLayout->setContentsMargins(0, 0, 0, 0);
+    unitCheck = new QCheckBox(tr("Show"), unitRow);
     unitCheck->setChecked(config.showUnit());
-    unitEdit = new QLineEdit(config.unitOverride(), this);
-    unitRow->addWidget(unitCheck);
-    unitRow->addWidget(unitEdit, 1);
+    unitEdit = new QLineEdit(config.unitOverride(), unitRow);
+    unitLayout->addWidget(unitCheck);
+    unitLayout->addWidget(unitEdit, 1);
     form->addRow(tr("Unit:"), unitRow);
+    rows["unit"] = unitRow;
     connect(unitCheck, &QCheckBox::toggled, unitEdit, &QWidget::setEnabled);
     unitEdit->setEnabled(unitCheck->isChecked());
+
+    auto *rangeRow = new QWidget(this);
+    auto *rangeLayout = new QHBoxLayout(rangeRow);
+    rangeLayout->setContentsMargins(0, 0, 0, 0);
+    rangeAuto = new QCheckBox(tr("From the DBC"), rangeRow);
+    rangeAuto->setChecked(!config.hasRange());
+    minSpin = numberSpin(rangeRow, config.hasRange() ? config.rangeMin() : 0.0);
+    maxSpin = numberSpin(rangeRow, config.hasRange() ? config.rangeMax() : 100.0);
+    rangeLayout->addWidget(rangeAuto);
+    rangeLayout->addWidget(new QLabel(tr("Min"), rangeRow));
+    rangeLayout->addWidget(minSpin, 1);
+    rangeLayout->addWidget(new QLabel(tr("Max"), rangeRow));
+    rangeLayout->addWidget(maxSpin, 1);
+    form->addRow(tr("Range:"), rangeRow);
+    rows["range"] = rangeRow;
+    connect(rangeAuto, &QCheckBox::toggled, this, [this](bool autoRange) {
+        minSpin->setEnabled(!autoRange);
+        maxSpin->setEnabled(!autoRange);
+        if (autoRange) updateSignal(); //show the DBC's range in the boxes
+    });
+    minSpin->setEnabled(!rangeAuto->isChecked());
+    maxSpin->setEnabled(!rangeAuto->isChecked());
+
+    sweepSpin = new QSpinBox(this);
+    sweepSpin->setRange(90, 330);
+    sweepSpin->setSingleStep(10);
+    sweepSpin->setSuffix(QStringLiteral("°"));
+    sweepSpin->setValue(config.sweep());
+    form->addRow(tr("Dial sweep:"), sweepSpin);
+    rows["sweep"] = sweepSpin;
+
+    orientationBox = new QComboBox(this);
+    orientationBox->addItem(tr("Horizontal"), false);
+    orientationBox->addItem(tr("Vertical"), true);
+    orientationBox->setCurrentIndex(config.vertical() ? 1 : 0);
+    form->addRow(tr("Orientation:"), orientationBox);
+    rows["orientation"] = orientationBox;
+
+    smoothCheck = new QCheckBox(tr("Slide to new values instead of jumping"), this);
+    smoothCheck->setChecked(config.smooth());
+    form->addRow(tr("Motion:"), smoothCheck);
+    rows["smooth"] = smoothCheck;
+
+    litButton = new QPushButton(this);
+    paintSwatch(litButton, lit);
+    form->addRow(tr("Lit colour:"), litButton);
+    rows["lit"] = litButton;
+    connect(litButton, &QPushButton::clicked, this, &DashWidgetDialog::chooseLitColour);
+
+    showValueCheck = new QCheckBox(tr("Write the value under the lamp"), this);
+    showValueCheck->setChecked(config.showValue());
+    form->addRow(tr("Value:"), showValueCheck);
+    rows["showValue"] = showValueCheck;
+
+    auto *zoneBox = new QWidget(this);
+    auto *zoneLayout = new QVBoxLayout(zoneBox);
+    zoneLayout->setContentsMargins(0, 0, 0, 0);
+    zoneHint = new QLabel(zoneBox);
+    zoneHint->setWordWrap(true);
+    zoneEdit = new DashZoneEditor(zoneBox);
+    zoneEdit->setZones(config.zones());
+    zoneLayout->addWidget(zoneHint);
+    zoneLayout->addWidget(zoneEdit);
+    form->addRow(tr("Colour zones:"), zoneBox);
+    rows["zones"] = zoneBox;
 
     staleSpin = new QSpinBox(this);
     staleSpin->setRange(0, 600000);
@@ -63,28 +270,30 @@ DashWidgetDialog::DashWidgetDialog(const DashWidgetConfig &config, DBCHandler *h
     staleSpin->setSuffix(tr(" ms"));
     staleSpin->setSpecialValueText(tr("Never"));
     staleSpin->setValue(config.staleMs);
-    staleSpin->setToolTip(tr("Grey the value out when no new one has come for this long"));
+    staleSpin->setToolTip(tr("Grey the widget out when no new value has come for this long"));
     form->addRow(tr("Stale after:"), staleSpin);
 
-    auto makeSpin = [this](int min, int max, int value) {
-        auto *spin = new QSpinBox(this);
+    auto makeSpin = [this](QWidget *parent, int min, int max, int value) {
+        auto *spin = new QSpinBox(parent);
         spin->setRange(min, max);
         spin->setValue(value);
         return spin;
     };
-    auto *placeRow = new QHBoxLayout();
-    xSpin = makeSpin(0, columns - 1, config.x);
-    ySpin = makeSpin(0, 999, config.y);
-    wSpin = makeSpin(1, columns, config.w);
-    hSpin = makeSpin(1, 99, config.h);
-    placeRow->addWidget(new QLabel(tr("Column"), this));
-    placeRow->addWidget(xSpin);
-    placeRow->addWidget(new QLabel(tr("Row"), this));
-    placeRow->addWidget(ySpin);
-    placeRow->addWidget(new QLabel(tr("Width"), this));
-    placeRow->addWidget(wSpin);
-    placeRow->addWidget(new QLabel(tr("Height"), this));
-    placeRow->addWidget(hSpin);
+    auto *placeRow = new QWidget(this);
+    auto *placeLayout = new QHBoxLayout(placeRow);
+    placeLayout->setContentsMargins(0, 0, 0, 0);
+    xSpin = makeSpin(placeRow, 0, pageColumns - 1, config.x);
+    ySpin = makeSpin(placeRow, 0, 999, config.y);
+    wSpin = makeSpin(placeRow, 1, pageColumns, config.w);
+    hSpin = makeSpin(placeRow, 1, 99, config.h);
+    placeLayout->addWidget(new QLabel(tr("Column"), placeRow));
+    placeLayout->addWidget(xSpin);
+    placeLayout->addWidget(new QLabel(tr("Row"), placeRow));
+    placeLayout->addWidget(ySpin);
+    placeLayout->addWidget(new QLabel(tr("Width"), placeRow));
+    placeLayout->addWidget(wSpin);
+    placeLayout->addWidget(new QLabel(tr("Height"), placeRow));
+    placeLayout->addWidget(hSpin);
     form->addRow(tr("Place (cells):"), placeRow);
 
     errorLabel = new QLabel(this);
@@ -98,10 +307,54 @@ DashWidgetDialog::DashWidgetDialog(const DashWidgetConfig &config, DBCHandler *h
     connect(buttons, &QDialogButtonBox::accepted, this, &DashWidgetDialog::accept);
     connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
     connect(change, &QPushButton::clicked, this, &DashWidgetDialog::chooseSignal);
+    connect(typeBox, &QComboBox::currentIndexChanged, this, &DashWidgetDialog::updateRows);
+    connect(busBox, &QComboBox::currentIndexChanged, this, &DashWidgetDialog::updateSignal);
 
     signal = config.signalRefs.isEmpty() ? SignalRef() : config.signalRefs.first();
     busBox->setCurrentIndex(std::max(0, busBox->findData(signal.bus)));
+    typeBox->setCurrentIndex(std::max(0, typeBox->findData(config.type)));
     updateSignal();
+    updateRows();
+}
+
+QString DashWidgetDialog::currentType() const
+{
+    return typeBox->currentData().toString();
+}
+
+void DashWidgetDialog::setType(const QString &type)
+{
+    int idx = typeBox->findData(type);
+    if (idx >= 0) typeBox->setCurrentIndex(idx);
+}
+
+bool DashWidgetDialog::isRowShown(const QString &setting) const
+{
+    QWidget *field = rows.value(setting);
+    return field && form->isRowVisible(field);
+}
+
+void DashWidgetDialog::updateRows()
+{
+    const QString type = currentType();
+    const bool dial = type == "gauge" || type == "bar";
+    form->setRowVisible(rows["decimals"], true);
+    form->setRowVisible(rows["unit"], true);
+    form->setRowVisible(rows["range"], dial);
+    form->setRowVisible(rows["sweep"], type == "gauge");
+    form->setRowVisible(rows["orientation"], type == "bar");
+    form->setRowVisible(rows["smooth"], dial);
+    form->setRowVisible(rows["lit"], type == "indicator");
+    form->setRowVisible(rows["showValue"], type == "indicator");
+    if (type == "indicator")
+        zoneHint->setText(tr("Without zones the lamp lights in the lit colour whenever the value isn't 0. With zones "
+                             "it lights in the colour of the zone the value is in, and stays dark outside them. "
+                             "For a single value, make From and To the same."));
+    else if (dial)
+        zoneHint->setText(tr("Coloured bands on the scale; the value takes the colour of the zone it's in."));
+    else
+        zoneHint->setText(tr("The value takes the colour of the zone it's in."));
+    adjustSize();
 }
 
 void DashWidgetDialog::setSignal(const SignalRef &ref)
@@ -120,6 +373,14 @@ void DashWidgetDialog::chooseSignal()
     setSignal(chosen);
 }
 
+void DashWidgetDialog::chooseLitColour()
+{
+    QColor chosen = QColorDialog::getColor(lit, this, tr("Lit Colour"));
+    if (!chosen.isValid()) return;
+    lit = chosen;
+    paintSwatch(litButton, lit);
+}
+
 void DashWidgetDialog::updateSignal()
 {
     if (!signal.isValid())
@@ -133,23 +394,37 @@ void DashWidgetDialog::updateSignal()
         signalLabel->setText(plain.fullName().toHtmlEscaped());
     }
     titleEdit->setPlaceholderText(signal.displayName());
-    //the DBC's unit, when the hub knows the signal (it does for the widget's own signal)
-    QString unit;
+
+    //the DBC's unit and range, when the hub knows the signal (it does for the widget's own signal)
+    SignalInfo info;
     if (hub && signal.isValid())
     {
         SignalRef current = signal;
         current.bus = busBox->currentData().toInt();
         SignalValue v = hub->value(current);
         if (!v.found) v = hub->value(signal);
-        unit = v.info.unit;
+        info = v.info;
     }
-    unitEdit->setPlaceholderText(unit.isEmpty() ? tr("from the DBC") : unit);
+    unitEdit->setPlaceholderText(info.unit.isEmpty() ? tr("from the DBC") : info.unit);
+
+    DashWidgetConfig noRange;
+    double lo, hi;
+    DashFormat::range(noRange, info, &lo, &hi);
+    rangeAuto->setText(tr("From the DBC (%1 to %2)").arg(lo).arg(hi));
+    if (rangeAuto->isChecked())
+    {
+        minSpin->setValue(lo);
+        maxSpin->setValue(hi);
+    }
+    zoneEdit->setRangeHint(lo, hi);
     buttons->button(QDialogButtonBox::Ok)->setEnabled(signal.isValid());
 }
 
 DashWidgetConfig DashWidgetDialog::config() const
 {
     DashWidgetConfig cfg = original;
+    const QString type = currentType();
+    cfg.type = type;
     SignalRef ref = signal;
     ref.bus = busBox->currentData().toInt();
     cfg.signalRefs.clear();
@@ -158,8 +433,22 @@ DashWidgetConfig DashWidgetDialog::config() const
     cfg.setDecimals(decimalsSpin->value());
     cfg.setShowUnit(unitCheck->isChecked());
     cfg.setUnitOverride(unitEdit->text().trimmed());
+    cfg.setZones(zoneEdit->zones());
     cfg.staleMs = staleSpin->value();
     cfg.setRect(QRect(xSpin->value(), ySpin->value(), wSpin->value(), hSpin->value()));
+    if (type == "gauge" || type == "bar")
+    {
+        if (rangeAuto->isChecked()) cfg.clearRange();
+        else cfg.setRange(minSpin->value(), maxSpin->value());
+        cfg.setSmooth(smoothCheck->isChecked());
+    }
+    if (type == "gauge") cfg.setSweep(sweepSpin->value());
+    if (type == "bar") cfg.setVertical(orientationBox->currentData().toBool());
+    if (type == "indicator")
+    {
+        cfg.setLitColour(lit);
+        cfg.setShowValue(showValueCheck->isChecked());
+    }
     return cfg;
 }
 
@@ -172,6 +461,9 @@ QString DashWidgetDialog::errorText() const
     {
         if (other.intersects(r)) return tr("That place overlaps another widget.");
     }
+    const QString type = currentType();
+    if ((type == "gauge" || type == "bar") && !rangeAuto->isChecked() && !(maxSpin->value() > minSpin->value()))
+        return tr("Max must be more than Min.");
     return QString();
 }
 

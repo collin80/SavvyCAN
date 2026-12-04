@@ -1,4 +1,5 @@
 #include "dashwidget.h"
+#include "dashgauges.h"
 #include <QContextMenuEvent>
 #include <QHelpEvent>
 #include <QMenu>
@@ -45,6 +46,109 @@ QString valueText(const SignalValue &v, int decimals, bool showUnit, const QStri
     QString unit = unitText(v, showUnit, unitOverride);
     return unit.isEmpty() ? number : number + " " + unit;
 }
+
+bool zoneColour(const QList<DashZone> &zones, double value, QColor *colour)
+{
+    bool found = false;
+    for (const DashZone &zone : zones)
+    {
+        if (value >= zone.from && value <= zone.to)
+        {
+            if (colour) *colour = zone.colour;
+            found = true;
+        }
+    }
+    return found;
+}
+
+void range(const DashWidgetConfig &cfg, const SignalInfo &info, double *min, double *max)
+{
+    double lo = 0.0, hi = 100.0;
+    if (cfg.hasRange())
+    {
+        lo = cfg.rangeMin();
+        hi = cfg.rangeMax();
+    }
+    else if (info.max > info.min)
+    {
+        lo = info.min;
+        hi = info.max;
+    }
+    else if (info.bitsMax > info.bitsMin)
+    {
+        lo = info.bitsMin;
+        hi = info.bitsMax;
+    }
+    if (hi < lo) std::swap(lo, hi);
+    if (hi == lo) hi = lo + 1.0;
+    *min = lo;
+    *max = hi;
+}
+
+double fraction(double value, double min, double max)
+{
+    if (!(max > min) || std::isnan(value)) return 0.0;
+    return std::clamp((value - min) / (max - min), 0.0, 1.0);
+}
+
+double gaugeAngle(double fraction, int sweep)
+{
+    double start = 90.0 + sweep / 2.0;
+    return start - std::clamp(fraction, 0.0, 1.0) * sweep;
+}
+
+QList<double> niceTicks(double min, double max, int maxTicks)
+{
+    QList<double> ticks;
+    if (!(max > min) || maxTicks < 1) return ticks;
+    double raw = (max - min) / maxTicks;
+    double magnitude = std::pow(10.0, std::floor(std::log10(raw)));
+    double norm = raw / magnitude;
+    double step = (norm <= 1.0 ? 1.0 : norm <= 2.0 ? 2.0 : norm <= 2.5 ? 2.5 : norm <= 5.0 ? 5.0 : 10.0) * magnitude;
+    double first = std::ceil(min / step - 1e-9) * step;
+    for (double t = first; t <= max + step * 1e-6 && ticks.count() <= maxTicks * 2 + 2; t += step)
+        ticks.append(std::fabs(t) < step * 1e-9 ? 0.0 : t);
+    return ticks;
+}
+
+QString tickLabel(double value, double step)
+{
+    double a = std::fabs(value);
+    if (a >= 10000.0 && std::fabs(step) >= 1000.0)
+    {
+        double k = value / 1000.0;
+        int d = std::fmod(std::fabs(step), 1000.0) == 0.0 ? 0 : 1;
+        return QString::number(k, 'f', d) + "k";
+    }
+    int decimals = 0;
+    double s = std::fabs(step);
+    while (decimals < 4 && std::fabs(s * std::pow(10.0, decimals) - std::round(s * std::pow(10.0, decimals))) > 1e-6)
+        decimals++;
+    return QString::number(value, 'f', decimals);
+}
+}
+
+void AnimatedValue::setTarget(double value, bool smooth)
+{
+    target = value;
+    if (!valid || !smooth)
+    {
+        shown = value;
+        valid = true;
+    }
+}
+
+bool AnimatedValue::step(qint64 ms, double span)
+{
+    if (!valid || shown == target) return false;
+    double diff = target - shown;
+    if (std::fabs(diff) <= std::fabs(span) * 0.0005 || ms >= 2000)
+    {
+        shown = target;
+        return true;
+    }
+    shown += diff * (1.0 - std::exp(-double(std::max<qint64>(ms, 0)) / TimeConstantMs));
+    return true;
 }
 
 DashWidget::DashWidget(const DashWidgetConfig &config, SignalHub *hub, QWidget *parent)
@@ -88,7 +192,14 @@ void DashWidget::setConfig(const DashWidgetConfig &config)
     subscribe();
     if (hub)
         for (const SignalRef &ref : old.signalRefs) hub->removeSignal(ref);
+    configChanged();
     update();
+}
+
+SignalValue DashWidget::primaryValue() const
+{
+    if (!hub || cfg.signalRefs.isEmpty()) return SignalValue();
+    return hub->value(primarySignal());
 }
 
 QString DashWidget::titleText() const
@@ -109,18 +220,32 @@ bool DashWidget::isMissing() const
 
 QStringList DashWidget::types()
 {
-    return {"value"};
+    return {"value", "gauge", "bar", "indicator"};
 }
 
 QString DashWidget::typeName(const QString &type)
 {
     if (type == "value") return tr("Value");
+    if (type == "gauge") return tr("Gauge");
+    if (type == "bar") return tr("Bar");
+    if (type == "indicator") return tr("Indicator");
     return type;
+}
+
+QSize DashWidget::defaultSize(const QString &type)
+{
+    if (type == "gauge") return QSize(3, 3);
+    if (type == "bar") return QSize(4, 2);
+    if (type == "indicator") return QSize(2, 2);
+    return QSize(3, 2);
 }
 
 DashWidget *DashWidget::create(const DashWidgetConfig &config, SignalHub *hub, QWidget *parent)
 {
-    //unknown types (from a newer version) still show as a value so the file keeps them on save
+    if (config.type == "gauge") return new GaugeWidget(config, hub, parent);
+    if (config.type == "bar") return new BarWidget(config, hub, parent);
+    if (config.type == "indicator") return new IndicatorWidget(config, hub, parent);
+    //value, and unknown types (from a newer version) so the file keeps them on save
     return new ValueWidget(config, hub, parent);
 }
 
@@ -128,9 +253,12 @@ void DashWidget::contextMenuEvent(QContextMenuEvent *event)
 {
     QMenu menu(this);
     QAction *props = menu.addAction(tr("Properties..."));
+    QAction *dup = menu.addAction(tr("Duplicate"));
+    menu.addSeparator();
     QAction *del = menu.addAction(tr("Delete"));
     QAction *chosen = menu.exec(event->globalPos());
     if (chosen == props) emit propertiesRequested(this);
+    else if (chosen == dup) emit duplicateRequested(this);
     else if (chosen == del) emit deleteRequested(this);
 }
 
@@ -179,6 +307,87 @@ bool DashWidget::event(QEvent *event)
     return QFrame::event(event);
 }
 
+QColor DashWidget::textColour() const
+{
+    return palette().color(QPalette::Active, QPalette::Text);
+}
+
+QColor DashWidget::dimColour() const
+{
+    return palette().color(QPalette::Disabled, QPalette::Text);
+}
+
+QColor DashWidget::valueColour(const SignalValue &v) const
+{
+    if (!v.found || !v.hasValue || isStale()) return dimColour();
+    QColor zone;
+    if (DashFormat::zoneColour(cfg.zones(), v.value, &zone)) return zone;
+    return textColour();
+}
+
+QRect DashWidget::paintTitle(QPainter &p, const QRect &area) const
+{
+    const bool missing = !cfg.signalRefs.isEmpty() && hub && !hub->value(primarySignal()).found;
+    const bool stale = isStale();
+    QFontMetrics tfm(font());
+    p.setFont(font());
+    QRect titleRect(area.left(), area.top(), area.width(), tfm.height());
+    QString tag = missing ? tr("not found") : (stale ? tr("stale") : QString());
+    int tagWidth = 0;
+    if (!tag.isEmpty())
+    {
+        tagWidth = tfm.horizontalAdvance(tag) + 6;
+        p.setPen(missing ? QColor(200, 60, 60) : dimColour());
+        p.drawText(titleRect, Qt::AlignRight | Qt::AlignVCenter, tag);
+    }
+    QColor titleColour = textColour();
+    titleColour.setAlphaF(0.65);
+    p.setPen(titleColour);
+    p.drawText(titleRect.adjusted(0, 0, -tagWidth, 0), Qt::AlignLeft | Qt::AlignVCenter,
+               tfm.elidedText(titleText(), Qt::ElideRight, titleRect.width() - tagWidth));
+    return QRect(area.left(), titleRect.bottom() + 2, area.width(), area.bottom() - titleRect.bottom() - 2);
+}
+
+void DashWidget::paintValueText(QPainter &p, const QRect &rect, const SignalValue &v, const QColor &colour,
+                                double maxPixelSize) const
+{
+    if (rect.width() < 6 || rect.height() < 6) return;
+    QString number = cfg.signalRefs.isEmpty() ? QStringLiteral("—") : DashFormat::numberText(v, cfg.decimals());
+    QString unit = DashFormat::unitText(v, cfg.showUnit(), cfg.unitOverride());
+
+    int size = std::clamp(int(std::min(rect.height() * 0.7, maxPixelSize)), 8, 400);
+    QFont numFont = font();
+    QFont unitFont = font();
+    int numWidth = 0, unitWidth = 0, gap = 0;
+    for (;;)
+    {
+        numFont.setPixelSize(size);
+        unitFont.setPixelSize(std::max(6, size * 45 / 100));
+        numWidth = QFontMetrics(numFont).horizontalAdvance(number);
+        unitWidth = unit.isEmpty() ? 0 : QFontMetrics(unitFont).horizontalAdvance(unit);
+        gap = unit.isEmpty() ? 0 : size / 5;
+        if (numWidth + gap + unitWidth <= rect.width() || size <= 8) break;
+        size = std::max(8, size * 9 / 10);
+    }
+
+    QFontMetrics nfm(numFont);
+    int total = numWidth + gap + unitWidth;
+    int x = rect.left() + std::max(0, (rect.width() - total) / 2);
+    int baseline = rect.top() + (rect.height() + nfm.ascent() - nfm.descent()) / 2;
+
+    p.setPen(colour);
+    p.setFont(numFont);
+    p.drawText(QPoint(x, baseline), nfm.elidedText(number, Qt::ElideRight, rect.width()));
+    if (!unit.isEmpty() && total <= rect.width())
+    {
+        p.setFont(unitFont);
+        QColor unitColour = colour;
+        unitColour.setAlphaF(unitColour.alphaF() * 0.75);
+        p.setPen(unitColour);
+        p.drawText(QPoint(x + numWidth + gap, baseline), unit);
+    }
+}
+
 QString ValueWidget::displayText() const
 {
     if (cfg.signalRefs.isEmpty() || !hub) return QStringLiteral("—");
@@ -190,72 +399,10 @@ void ValueWidget::paintEvent(QPaintEvent *event)
     QFrame::paintEvent(event);
     QPainter p(this);
     p.setRenderHint(QPainter::TextAntialiasing);
-
     const QRect area = contentsRect().adjusted(8, 4, -8, -6);
     if (area.width() < 8 || area.height() < 8) return;
 
-    SignalValue v = (hub && !cfg.signalRefs.isEmpty()) ? hub->value(primarySignal()) : SignalValue();
-    const bool stale = isStale();
-    const bool missing = !cfg.signalRefs.isEmpty() && !v.found;
-
-    QColor textColour = palette().color(QPalette::Active, QPalette::Text);
-    QColor dimColour = palette().color(QPalette::Disabled, QPalette::Text);
-    QColor titleColour = textColour;
-    titleColour.setAlphaF(0.65);
-
-    //title along the top
-    QFont titleFont = font();
-    p.setFont(titleFont);
-    QFontMetrics tfm(titleFont);
-    QRect titleRect(area.left(), area.top(), area.width(), tfm.height());
-    QString tag = missing ? tr("not found") : (stale ? tr("stale") : QString());
-    int tagWidth = 0;
-    if (!tag.isEmpty())
-    {
-        tagWidth = tfm.horizontalAdvance(tag) + 6;
-        p.setPen(missing ? QColor(200, 60, 60) : dimColour);
-        p.drawText(titleRect, Qt::AlignRight | Qt::AlignVCenter, tag);
-    }
-    p.setPen(titleColour);
-    p.drawText(titleRect.adjusted(0, 0, -tagWidth, 0), Qt::AlignLeft | Qt::AlignVCenter,
-               tfm.elidedText(titleText(), Qt::ElideRight, titleRect.width() - tagWidth));
-
-    //the value, as large as fits below it
-    QRect valueRect(area.left() + 2, titleRect.bottom() + 2, area.width() - 4, area.bottom() - titleRect.bottom() - 2);
-    if (valueRect.height() < 6) return;
-    QString number = DashFormat::numberText(v, cfg.decimals());
-    if (cfg.signalRefs.isEmpty()) number = QStringLiteral("—");
-    QString unit = DashFormat::unitText(v, cfg.showUnit(), cfg.unitOverride());
-
-    int size = std::clamp(int(valueRect.height() * 0.7), 8, 400);
-    QFont numFont = font();
-    QFont unitFont = font();
-    int numWidth = 0, unitWidth = 0, gap = 0;
-    for (;;)
-    {
-        numFont.setPixelSize(size);
-        unitFont.setPixelSize(std::max(6, size * 45 / 100));
-        numWidth = QFontMetrics(numFont).horizontalAdvance(number);
-        unitWidth = unit.isEmpty() ? 0 : QFontMetrics(unitFont).horizontalAdvance(unit);
-        gap = unit.isEmpty() ? 0 : size / 5;
-        if (numWidth + gap + unitWidth <= valueRect.width() || size <= 8) break;
-        size = std::max(8, size * 9 / 10);
-    }
-
-    QFontMetrics nfm(numFont);
-    int total = numWidth + gap + unitWidth;
-    int x = valueRect.left() + std::max(0, (valueRect.width() - total) / 2);
-    int baseline = valueRect.top() + (valueRect.height() + nfm.ascent() - nfm.descent()) / 2;
-
-    p.setPen((stale || missing || !v.hasValue) ? dimColour : textColour);
-    p.setFont(numFont);
-    p.drawText(QPoint(x, baseline), nfm.elidedText(number, Qt::ElideRight, valueRect.width()));
-    if (!unit.isEmpty() && numWidth + gap + unitWidth <= valueRect.width())
-    {
-        p.setFont(unitFont);
-        QColor unitColour = p.pen().color();
-        unitColour.setAlphaF(unitColour.alphaF() * 0.75);
-        p.setPen(unitColour);
-        p.drawText(QPoint(x + numWidth + gap, baseline), unit);
-    }
+    SignalValue v = primaryValue();
+    QRect valueRect = paintTitle(p, area).adjusted(2, 0, -2, 0);
+    paintValueText(p, valueRect, v, valueColour(v));
 }

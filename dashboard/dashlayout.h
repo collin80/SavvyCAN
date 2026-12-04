@@ -1,8 +1,10 @@
 #ifndef DASHLAYOUT_H
 #define DASHLAYOUT_H
 
+#include <QColor>
 #include <QJsonObject>
 #include <QList>
+#include <algorithm>
 #include <QPoint>
 #include <QRect>
 #include <QStringList>
@@ -10,6 +12,14 @@
 
 //What a dashboard file (.sdash, JSON) holds: pages of widgets placed on a grid of cells. Kept apart from the
 //widgets themselves so files can be read, checked and written without any GUI.
+
+struct DashZone
+{
+    double from = 0.0; //inclusive at both ends
+    double to = 0.0;
+    QColor colour;
+    bool operator==(const DashZone &o) const { return from == o.from && to == o.to && colour == o.colour; }
+};
 
 struct DashWidgetConfig
 {
@@ -31,6 +41,28 @@ struct DashWidgetConfig
     void setShowUnit(bool show) { extra["showUnit"] = show; }
     QString unitOverride() const { return extra.value("unit").toString(); } //empty = the DBC's unit
     void setUnitOverride(const QString &unit);
+
+    //colour zones: value, gauge and bar colour the value; an indicator lights in the zone's colour
+    QList<DashZone> zones() const;
+    void setZones(const QList<DashZone> &zones);
+
+    //gauge and bar range; without one, the DBC's (see DashFormat::range)
+    bool hasRange() const { return extra.contains("min") && extra.contains("max"); }
+    double rangeMin() const { return extra.value("min").toDouble(0.0); }
+    double rangeMax() const { return extra.value("max").toDouble(100.0); }
+    void setRange(double min, double max) { extra["min"] = min; extra["max"] = max; }
+    void clearRange() { extra.remove("min"); extra.remove("max"); }
+
+    bool smooth() const { return extra.value("smooth").toBool(true); } //gauge needle and bar ease to new values
+    void setSmooth(bool on) { extra["smooth"] = on; }
+    int sweep() const { return std::clamp(extra.value("sweep").toInt(240), 90, 330); } //gauge dial, degrees
+    void setSweep(int degrees) { extra["sweep"] = std::clamp(degrees, 90, 330); }
+    bool vertical() const { return extra.value("orientation").toString() == "vertical"; } //bar
+    void setVertical(bool v) { extra["orientation"] = v ? "vertical" : "horizontal"; }
+    QColor litColour() const; //indicator lit without zones; default green
+    void setLitColour(const QColor &colour);
+    bool showValue() const { return extra.value("showValue").toBool(true); } //indicator text under the lamp
+    void setShowValue(bool show) { extra["showValue"] = show; }
 
     QJsonObject toJson() const;
     static DashWidgetConfig fromJson(const QJsonObject &obj);

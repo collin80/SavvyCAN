@@ -1,9 +1,9 @@
 Dashboard
 =========
 
-RE Tools > Dashboard shows the live values of DBC signals as large numbers laid out on a page. Pick the signals
-you want to watch, arrange them, and save the layout to a `.sdash` file so the same dashboard opens again next
-time.
+RE Tools > Dashboard shows the live values of DBC signals as numbers, gauges, bars and indicator lamps laid out on
+a page. Pick the signals you want to watch, arrange them, and save the layout to a `.sdash` file so the same
+dashboard opens again next time.
 
 The dashboard reads the same frames as the main frame list: live capture, a loaded log, and playback all work. When
 "Use filtered frames in sub-windows" is on in the preferences, it reads only the frames the filters let through.
@@ -16,26 +16,30 @@ Load the DBC files the signals are defined in with File > DBC File Manager, and 
 there. The dashboard only shows signals from loaded DBC files.
 
 
-Adding Values
-=============
+Adding Widgets
+==============
 
-1. Click **Add Value...** in the toolbar.
+1. Click **Add** in the toolbar and pick what to add:
+   - **Value**: the number and unit, as large as the space allows.
+   - **Gauge**: a round dial with a needle, ticks and the number underneath.
+   - **Bar**: a bar filled up to the value, horizontal or vertical, with the number beside it.
+   - **Indicator**: a lamp that lights up, for switches, states and warnings.
 2. Find the signal. The search box matches signal names, message names and comments, so typing part of a name is
    usually enough. Double-click the signal, or select it and click OK.
-3. The value goes into the first free space on the page.
+3. The widget goes into the first free space on the page.
 
-Each value shows the signal's name at the top and its value and unit below, as large as the space allows. A signal
-with a value table (`VAL_` in the DBC) shows the name of the value, for example `Drive` or `Park`, rather than the
-number.
+A signal with a value table (`VAL_` in the DBC) shows the name of the value, for example `Drive` or `Park`, rather
+than the number. Until the first frame with the signal arrives, the widget shows **—**.
 
-Until the first frame with the signal arrives, the value shows **—**.
+Gauge needles and bars slide to each new value instead of jumping. The number always shows the value as it is.
 
 
-Changing a Value
-================
+Changing a Widget
+=================
 
-Double-click a value, or right-click it and pick **Properties...**:
+Double-click a widget, or right-click it and pick **Properties...**. Only the settings for its type are shown:
 
+- **Type**: turn a value into a gauge, bar or indicator, or back. Its signal, zones and place are kept.
 - **Signal**: click Change... to pick another one.
 - **Bus**: "Same as its DBC file" decodes frames from whatever bus the DBC file is attached to in the DBC File
   Manager. Pick one bus to show the signal from that bus only, for example when the same DBC is used for two buses.
@@ -43,15 +47,43 @@ Double-click a value, or right-click it and pick **Properties...**:
 - **Decimal places**: Auto works them out from the signal's scale and offset in the DBC, so every step of the
   signal shows. Floating point signals get 3.
 - **Unit**: untick Show to hide it, or type another unit to show instead of the DBC's.
-- **Stale after**: the value turns grey and shows "stale" when no new value has come for this long. Never turns
+- **Range** (gauge, bar): the ends of the dial or bar. "From the DBC" uses the signal's minimum and maximum from the
+  DBC; when the DBC leaves both at 0, it uses everything the signal's bits can hold. Untick it to set your own,
+  for example 0 to 8000 for engine speed.
+- **Dial sweep** (gauge): how far round the dial goes, from 90° to 330°. 240° is a typical gauge; 180° is a half
+  circle.
+- **Orientation** (bar): horizontal or vertical. A bar whose range runs from below zero to above it fills from zero.
+- **Motion** (gauge, bar): untick to have the needle or bar jump straight to each value.
+- **Lit colour** (indicator): the lamp's colour when it has no zones.
+- **Value** (indicator): untick to show only the lamp.
+- **Colour zones**: ranges of the value with a colour each. See below.
+- **Stale after**: the widget turns grey and shows "stale" when no new value has come for this long. Never turns
   this off.
 - **Place**: the column, row, width and height on the page's grid, in cells. The page has 12 columns and the cells
-  grow and shrink with the window. Two values can't share a cell.
+  grow and shrink with the window. Two widgets can't share a cell.
 
-Right-click a value and pick **Delete** to take it off the page.
+Right-click a widget and pick **Duplicate** to add a copy in the first free space, for example to show the same
+kind of gauge for another signal, or **Delete** to take it off the page.
 
-Hover over a value for the full signal name, its message ID, the time of the last frame it came from and how many
+Hover over a widget for the full signal name, its message ID, the time of the last frame it came from and how many
 frames it was read from.
+
+
+Colour Zones
+============
+
+A zone is a range of the value (From and To, both included) and a colour. **Add Zone** adds red at the top of the
+range first, then amber below it, then green below that; change the numbers and click a colour to pick another.
+
+- **Value**: the number takes the colour of the zone it's in.
+- **Gauge**: zones are coloured bands on the dial, and the needle and number take the colour of the zone the value
+  is in.
+- **Bar**: zones are shown faintly along the bar, and the bar fills in the colour of the zone the value is in.
+- **Indicator**: without zones, the lamp lights in its lit colour whenever the value isn't 0. With zones, it lights
+  in the colour of the zone the value is in, and stays dark outside every zone. For one value of a value table,
+  make From and To the same: for example 3 to 3 in green for `Drive`, and 1 to 1 in amber for `Reverse`.
+
+Where zones overlap, the one lower in the list wins.
 
 
 Stale and Missing Values

@@ -18,6 +18,7 @@ README notice again (`e56f5a3`); they stay on `fork-ci` only.
 | Preferences dialog: F1 help works after the dialog has been closed and reopened, and other key releases are no longer swallowed | `fix-settings-f1-help` | not offered yet |
 | qmake build (`SavvyCAN.pro`) links on Linux again: no stray Windows OpenGL library, and the handler factory, crop log and search window sources it was missing | `fix-qmake-link` | not offered yet |
 | Signal dashboard, phase 1: RE Tools > Dashboard shows DBC signals as large values on a grid, saved to `.sdash` files | `dashboard-phase1` | not offered yet |
+| Signal dashboard, phase 2: gauges, bars and indicator lamps, colour zones, needles that ease to new values, Duplicate, change a widget's type | `dashboard-phase2-widgets` | not offered yet |
 | This file and the README notice | `fork-ci` only | removed upstream (`e56f5a3`) |
 
 **Builds:** every push to `fork-ci` builds a Linux x64 AppImage and a Windows x64 package. Download them from the
@@ -155,6 +156,21 @@ LilyGO T-2CAN-FD hardware.
 ---
 
 ## Change log
+
+### 2026-11-29: signal dashboard, phase 2 (`dashboard-phase2-widgets`)
+
+- **New widgets** under the toolbar's Add menu: **Gauge** (dial with ticks, zone bands, needle and the value under
+  it; sweep from 90° to 330°), **Bar** (horizontal or vertical; fills from zero when the range spans it) and
+  **Indicator** (a lamp, for switches, states and warnings).
+- **Colour zones** for every widget type: the value, needle, bar fill or lamp takes the colour of the zone the value
+  is in. An indicator without zones lights whenever the value isn't 0.
+- **Range** of gauges and bars: set in Properties, or from the DBC; DBCs that leave it at `[0|0]` get the range
+  the signal's bits can hold.
+- Needles and bars **slide** to new values (can be turned off); the number always shows the value as it is.
+- **Properties** shows only the settings for the widget's type and can change the type in place. Right-click >
+  **Duplicate** adds a copy in the first free space.
+- **Checked:** `TestDashboard` now has 56 tests, under AddressSanitizer and UBSan, and the CMake app builds, in
+  the `savvycan-test:qt6.10` image. The help page covers the new widgets and zones.
 
 ### 2026-11-29: signal dashboard, phase 1 (`dashboard-phase1`)
 

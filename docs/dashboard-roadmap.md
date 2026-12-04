@@ -11,7 +11,7 @@ each showing one or more DBC signals, and saves the layout to a file so it can b
 | Phase | State |
 |---|---|
 | 1: window, signal hub, value widget, save and load | Built on `dashboard-phase1` (2026-11-29): `TestDashboard` 37/37 under ASan/UBSan in the `savvycan-test:qt6.10` image; not yet tried on Windows or with a live bus |
-| 2: gauge, bar and indicator widgets, properties dialog, colour zones | Planned |
+| 2: gauge, bar and indicator widgets, properties dialog, colour zones | Built on `dashboard-phase2-widgets` (2026-11-29, stacked on phase 1): `TestDashboard` 56/56 under ASan/UBSan; not yet tried on Windows or with a live bus |
 | 3: live graph widget, drag and resize edit mode, pages | Planned |
 | 4: log review (values at the graph cursor), derived signals, faster updates | Planned, depends on answers in section 8 |
 
@@ -63,8 +63,8 @@ widgets themselves, a signal picker that searches all loaded DBCs, and the `.sda
 | `dashboardcanvas.{h,cpp}` | One page: the snap grid, widget placement, edit mode (phase 3) |
 | `signalref.{h,cpp}` | `SignalRef` {file, message, signal, bus} and its lookup against `DBCHandler` |
 | `signalhub.{h,cpp}` | Decodes frames for the subscribed signals and keeps the latest value and a short history per signal |
-| `dashwidget.{h,cpp}` | `DashWidget` base class: config to and from JSON, `paint`, `valueChanged`, stale state, properties page |
-| `widgets/valuewidget`, `gaugewidget`, `barwidget`, `indicatorwidget`, `graphwidget` | The widget types |
+| `dashwidget.{h,cpp}` | `DashWidget` base class (signals in the hub, title, stale tag, tooltip, context menu), `ValueWidget`, `DashFormat` helpers (number text, zones, range, ticks), `AnimatedValue` |
+| `dashgauges.{h,cpp}` | `GaugeWidget`, `BarWidget`, `IndicatorWidget` (phase 2); the graph widget comes in phase 3 |
 | `signalpickerdialog.{h,cpp}` | Tree of DBC files, nodes, messages, signals with a search box; multi-select for graphs |
 | `dashwidgetdialog.{h,cpp}` | Properties: signals, title, range, decimals, unit override, colour zones, stale timeout |
 | `help/dashboard.md` | Help page |
@@ -101,7 +101,7 @@ Both `CMakeLists.txt` and `SavvyCAN.pro` get the new files.
 
 | Widget | Shows | Settings |
 |---|---|---|
-| Value | Number and unit, or value-table text (for example `Gear: D`) | Decimals, font size, colour zones |
+| Value | Number and unit, or value-table text (for example `Gear: D`) | Decimals, unit, colour zones (the text is as large as the widget allows) |
 | Gauge | Round dial with needle, ticks and the number underneath | Min, max (defaults from the DBC), sweep angle, zones (green, amber, red), needle easing |
 | Bar | Horizontal or vertical bar with the number | Min, max, orientation, zones |
 | Indicator | A lamp: on/off, or one colour per value-table entry | Threshold or value-to-colour map, label |
@@ -112,7 +112,7 @@ Every widget:
 - Greys out and shows "stale" when its signal hasn't changed for longer than its timeout (default 2 s, or off).
 - Shows "—" before the first value and when the signal can't be found.
 - Tooltip with the full signal name, message, bus, last update time and receive count.
-- Right-click menu: Properties, Duplicate, Delete, Reset min/max.
+- Right-click menu: Properties, Duplicate, Delete. (Reset min/max is left for when min/max markers are added.)
 
 ### 4.4 Layout and editing
 
@@ -186,6 +186,25 @@ says which, and offers to open the DBC Manager. It does not load DBCs by itself.
 - Full properties dialog per widget type; Duplicate and Delete.
 - Tests: value to angle and bar length (clamping below min and above max, min equal to max), value-table colour
   lookup, zone choice at the boundaries. Offscreen render smoke test of each widget.
+- Built as planned, with these choices:
+  - **Zones** are `{from, to, colour}`, both ends included; where zones overlap the later one wins. They colour the
+    value text, the gauge band and needle, the bar fill, and the indicator lamp.
+  - **Range** for gauges and bars: the widget's own, else the DBC's min/max, else (DBC `[0|0]`, common) what the
+    signal's bits hold scaled by factor and offset (`SignalInfo::bitsMin/bitsMax`), else 0 to 100.
+  - **Indicator** without zones lights in its lit colour when the value isn't 0; with zones, in the matching zone's
+    colour, and dark outside them (one zone per value-table entry, From = To).
+  - **Easing**: `AnimatedValue`, exponential with a 90 ms time constant, driven by a 33 ms window timer that only
+    repaints widgets still moving. The first value, and every value with Motion off, is shown at once. Bars over a
+    range that spans zero fill from zero.
+  - **Properties** has a Type selector: changing it replaces the widget in the same place, keeping signal, zones and
+    place (`DashboardWindow::applyConfig`). The Add button is a menu of the four types, each with its default
+    size (value 3x2, gauge 3x3, bar 4x2, indicator 2x2).
+- Tests: 19 more in `TestDashboard` (56 in all): zone choice and overlaps, zone and setting round trip, range
+  fallbacks (including a signed 16-bit `[0|0]` signal), fraction and needle angle, nice ticks and labels, easing,
+  gauge easing and Motion off, bar fill from zero and clamping, indicator with and without zones, every widget
+  type painted at several sizes with values, stale and missing, dialog rows per type, gauge settings and type
+  change through the dialog, zone editor defaults, add/duplicate/change type in the window, the window's
+  animation timer. A second screenshot, `dashboard-widgets.png`.
 
 ### Phase 3: graph widget, edit mode, pages (`dashboard-phase3-layout`)
 

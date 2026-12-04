@@ -34,6 +34,53 @@ void DashWidgetConfig::setUnitOverride(const QString &unit)
     else extra["unit"] = unit;
 }
 
+QList<DashZone> DashWidgetConfig::zones() const
+{
+    QList<DashZone> list;
+    for (const QJsonValue &v : extra.value("zones").toArray())
+    {
+        QJsonObject obj = v.toObject();
+        DashZone zone;
+        zone.from = obj.value("from").toDouble();
+        zone.to = obj.value("to").toDouble();
+        zone.colour = QColor(obj.value("colour").toString());
+        if (!zone.colour.isValid()) continue;
+        if (zone.to < zone.from) std::swap(zone.from, zone.to);
+        list.append(zone);
+    }
+    return list;
+}
+
+void DashWidgetConfig::setZones(const QList<DashZone> &zones)
+{
+    if (zones.isEmpty())
+    {
+        extra.remove("zones");
+        return;
+    }
+    QJsonArray list;
+    for (const DashZone &zone : zones)
+    {
+        QJsonObject obj;
+        obj["from"] = std::min(zone.from, zone.to);
+        obj["to"] = std::max(zone.from, zone.to);
+        obj["colour"] = zone.colour.name();
+        list.append(obj);
+    }
+    extra["zones"] = list;
+}
+
+QColor DashWidgetConfig::litColour() const
+{
+    QColor colour(extra.value("litColour").toString());
+    return colour.isValid() ? colour : QColor(0x2e, 0xb8, 0x4b);
+}
+
+void DashWidgetConfig::setLitColour(const QColor &colour)
+{
+    extra["litColour"] = colour.name();
+}
+
 QJsonObject DashWidgetConfig::toJson() const
 {
     QJsonObject obj;

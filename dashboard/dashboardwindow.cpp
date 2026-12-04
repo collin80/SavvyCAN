@@ -13,7 +13,9 @@
 #include <QMessageBox>
 #include <QScrollArea>
 #include <QSettings>
+#include <QMenu>
 #include <QToolBar>
+#include <QToolButton>
 #include <QVBoxLayout>
 
 DashboardWindow::DashboardWindow(const QVector<CommFrame> *frames, DBCHandler *handler, int numBuses, QWidget *parent)
@@ -34,8 +36,15 @@ DashboardWindow::DashboardWindow(const QVector<CommFrame> *frames, DBCHandler *h
     saveAction->setShortcut(QKeySequence::Save);
     toolbar->addAction(tr("Save As..."), this, &DashboardWindow::saveDashboardAs);
     toolbar->addSeparator();
-    QAction *addAction = toolbar->addAction(tr("Add Value..."), this, &DashboardWindow::addValue);
-    addAction->setToolTip(tr("Show a signal from a loaded DBC file as a number"));
+    auto *addButton = new QToolButton(toolbar);
+    addButton->setText(tr("Add"));
+    addButton->setToolTip(tr("Show a signal from a loaded DBC file"));
+    addButton->setPopupMode(QToolButton::InstantPopup);
+    auto *addMenu = new QMenu(addButton);
+    for (const QString &type : DashWidget::types())
+        addMenu->addAction(tr("%1...").arg(DashWidget::typeName(type)), this, [this, type]() { addOfType(type); });
+    addButton->setMenu(addMenu);
+    toolbar->addWidget(addButton);
     toolbar->addSeparator();
     pauseAction = toolbar->addAction(tr("Pause"));
     pauseAction->setCheckable(true);
@@ -63,6 +72,8 @@ DashboardWindow::DashboardWindow(const QVector<CommFrame> *frames, DBCHandler *h
     connect(hub, &SignalHub::signalsResolved, this, [this]() { repaintWidgets(); updateStatus(); });
     connect(&refreshTimer, &QTimer::timeout, this, &DashboardWindow::refresh);
     refreshTimer.setInterval(RefreshMs);
+    connect(&animationTimer, &QTimer::timeout, this, [this]() { stepAnimations(animationClock.restart()); });
+    animationTimer.setInterval(AnimationMs);
 
     QSettings settings;
     QByteArray geometry = settings.value("Dashboard/Geometry").toByteArray();
@@ -88,8 +99,15 @@ DashWidget *DashboardWindow::createWidget(const DashWidgetConfig &config)
 {
     DashWidget *widget = DashWidget::create(config, hub, pageCanvas);
     connect(widget, &DashWidget::propertiesRequested, this, &DashboardWindow::editWidget);
+    connect(widget, &DashWidget::duplicateRequested, this, &DashboardWindow::duplicateWidget);
     connect(widget, &DashWidget::deleteRequested, this, &DashboardWindow::removeWidget);
     return widget;
+}
+
+void DashboardWindow::stepAnimations(qint64 ms)
+{
+    for (DashWidget *w : pageCanvas->dashWidgets())
+        if (w->advanceAnimation(ms)) w->update();
 }
 
 DashLayout DashboardWindow::currentLayout() const
@@ -157,10 +175,16 @@ DashWidget *DashboardWindow::addWidget(DashWidgetConfig config)
 
 DashWidget *DashboardWindow::addValueForSignal(const SignalRef &ref)
 {
+    return addWidgetForSignal("value", ref);
+}
+
+DashWidget *DashboardWindow::addWidgetForSignal(const QString &type, const SignalRef &ref)
+{
     DashWidgetConfig cfg;
-    cfg.type = "value";
-    cfg.w = 3;
-    cfg.h = 2;
+    cfg.type = type;
+    QSize size = DashWidget::defaultSize(type);
+    cfg.w = size.width();
+    cfg.h = size.height();
     cfg.signalRefs.append(ref);
     QPoint spot = DashGrid::findFreeSpot(pageCanvas->configs(), cfg.w, cfg.h, pageCanvas->columns());
     cfg.x = spot.x();
@@ -175,12 +199,19 @@ void DashboardWindow::removeWidget(DashWidget *widget)
     updateStatus();
 }
 
-void DashboardWindow::addValue()
+void DashboardWindow::addOfType(const QString &type)
 {
     SignalPickerDialog picker(dbcHandler, this);
+    picker.setWindowTitle(tr("Choose a Signal for the %1").arg(DashWidget::typeName(type)));
     if (picker.exec() != QDialog::Accepted) return;
     SignalRef ref = picker.selected();
-    if (ref.isValid()) addValueForSignal(ref);
+    if (ref.isValid()) addWidgetForSignal(type, ref);
+}
+
+DashWidget *DashboardWindow::duplicateWidget(DashWidget *widget)
+{
+    if (!pageCanvas->dashWidgets().contains(widget)) return nullptr;
+    return addWidget(widget->config()); //it overlaps the original, so it goes into the first free space
 }
 
 void DashboardWindow::editWidget(DashWidget *widget)
@@ -194,13 +225,26 @@ void DashboardWindow::editWidget(DashWidget *widget)
     if (dialog.exec() != QDialog::Accepted) return;
     if (!pageCanvas->dashWidgets().contains(widget)) return;
 
-    DashWidgetConfig changed = dialog.config();
+    applyConfig(widget, dialog.config());
+}
+
+DashWidget *DashboardWindow::applyConfig(DashWidget *widget, const DashWidgetConfig &changed)
+{
+    if (!pageCanvas->dashWidgets().contains(widget)) return nullptr;
     bool signalsChanged = changed.signalRefs != widget->config().signalRefs;
-    widget->setConfig(changed);
+    if (changed.type != widget->config().type)
+    {
+        //another kind of widget: a new one in its place
+        DashWidget *replacement = createWidget(changed);
+        pageCanvas->replaceDashWidget(widget, replacement);
+        widget = replacement;
+    }
+    else widget->setConfig(changed);
     pageCanvas->relayout();
     setDirty(true);
     if (signalsChanged) reloadValues();
     updateStatus();
+    return widget;
 }
 
 void DashboardWindow::newDashboard()
@@ -352,6 +396,7 @@ void DashboardWindow::hideEvent(QHideEvent *event)
     //closing (or Esc) only hides the window, so nothing is lost; MainWindow asks about unsaved changes on exit
     QSettings().setValue("Dashboard/Geometry", saveGeometry());
     refreshTimer.stop();
+    animationTimer.stop();
     QDialog::hideEvent(event);
 }
 
@@ -359,6 +404,8 @@ void DashboardWindow::showEvent(QShowEvent *event)
 {
     QDialog::showEvent(event);
     refreshTimer.start();
+    animationClock.start();
+    animationTimer.start();
     reloadValues();
     updateStatus();
 }

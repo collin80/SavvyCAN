@@ -231,6 +231,7 @@ set(TEST_SOURCES_DASHBOARD
     test_dashboard.cpp
     ../dashboard/dashboardcanvas.cpp  # the code under test
     ../dashboard/dashboardwindow.cpp
+    ../dashboard/dashgauges.cpp
     ../dashboard/dashlayout.cpp
     ../dashboard/dashwidget.cpp
     ../dashboard/dashwidgetdialog.cpp

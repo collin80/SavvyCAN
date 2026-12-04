@@ -1,5 +1,6 @@
 #include "signalhub.h"
 #include "dbc/dbchandler.h"
+#include <cmath>
 
 SignalHub::SignalHub(DBCHandler *handler, QObject *parent)
     : QObject(parent), dbcHandler(handler)
@@ -96,6 +97,20 @@ void SignalHub::resolve()
         info.isFloat = sig->valType == SP_FLOAT || sig->valType == DP_FLOAT;
         info.isString = sig->valType == STRING;
         info.hasValueTable = !sig->valList.isEmpty();
+        if (sig->valType == UNSIGNED_INT || sig->valType == SIGNED_INT)
+        {
+            int bits = std::clamp(sig->signalSize, 1, 52);
+            double rawMin = 0.0, rawMax = std::ldexp(1.0, bits) - 1.0;
+            if (sig->valType == SIGNED_INT)
+            {
+                rawMin = -std::ldexp(1.0, bits - 1);
+                rawMax = std::ldexp(1.0, bits - 1) - 1.0;
+            }
+            double a = rawMin * sig->factor + sig->bias;
+            double b = rawMax * sig->factor + sig->bias;
+            info.bitsMin = std::min(a, b);
+            info.bitsMax = std::max(a, b);
+        }
         info.messageId = resolved.message->ID;
         info.fileBus = resolved.file->getAssocBus();
         v.info = info;

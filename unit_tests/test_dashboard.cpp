@@ -7,6 +7,7 @@
 #include "dashboard/dashboardcanvas.h"
 #include "dashboard/dashboardwindow.h"
 #include "dashboard/dashlayout.h"
+#include "dashboard/dashgauges.h"
 #include "dashboard/dashwidget.h"
 #include "dashboard/dashwidgetdialog.h"
 #include "dashboard/signalhub.h"
@@ -20,6 +21,7 @@ BO_ 256 ENGINE: 8 ECU
  SG_ RPM : 0|16@1+ (0.25,0) [0|16000] "rpm" Vector__XXX
  SG_ Gear : 16|8@1+ (1,0) [0|5] "" Vector__XXX
  SG_ Coolant : 24|8@1+ (1,-40) [-40|215] "degC" Vector__XXX
+ SG_ Torque : 32|16@1- (0.1,0) [0|0] "Nm" Vector__XXX
 
 BO_ 512 MUXED: 8 ECU
  SG_ Mux M : 0|8@1+ (1,0) [0|255] "" Vector__XXX
@@ -77,6 +79,26 @@ private slots:
     void testWindowHelp();
     void testWindowReopensLastFile();
     void testScreenshot();
+
+    void testZoneColour();
+    void testZonesRoundTrip();
+    void testRange();
+    void testBitsRange();
+    void testFractionAndAngle();
+    void testNiceTicks();
+    void testAnimatedValue();
+    void testGaugeEases();
+    void testBarFillSpan();
+    void testIndicator();
+    void testWidgetsPaint();
+    void testDialogRowsByType();
+    void testDialogGaugeSettings();
+    void testZoneEditor();
+    void testWindowAddEachType();
+    void testWindowDuplicate();
+    void testWindowChangeType();
+    void testWindowAnimation();
+    void testScreenshotWidgets();
 
 private:
     void loadTestDbc(int bus = -1);
@@ -583,7 +605,7 @@ void TestDashboard::testValueWidgetText()
 void TestDashboard::testPickerSearch()
 {
     SignalPickerDialog picker(dbc);
-    QCOMPARE(picker.visibleSignalCount(), 6);
+    QCOMPARE(picker.visibleSignalCount(), 7);
     picker.setFilterText("rp");
     QCOMPARE(picker.visibleSignalCount(), 1);
     picker.setFilterText("engine speed"); //the comment
@@ -593,7 +615,7 @@ void TestDashboard::testPickerSearch()
     picker.setFilterText("zzz");
     QCOMPARE(picker.visibleSignalCount(), 0);
     picker.setFilterText("");
-    QCOMPARE(picker.visibleSignalCount(), 6);
+    QCOMPARE(picker.visibleSignalCount(), 7);
 
     picker.setCurrent(ref("MUXED", "SigB"));
     QCOMPARE(picker.selected(), ref("MUXED", "SigB"));
@@ -837,6 +859,571 @@ void TestDashboard::testScreenshot()
 
     const QString shots = qEnvironmentVariable("SAVVYCAN_SCREENSHOTS");
     if (!shots.isEmpty()) window.grab().save(shots + "/dashboard-window.png");
+}
+
+// ---------- phase 2: zones, ranges, gauges, bars, indicators ----------
+
+static QList<DashZone> testZones()
+{
+    return {{0, 50, QColor("#2eb84b")}, {50, 80, QColor("#e8a220")}, {80, 100, QColor("#d04040")},
+            {90, 95, QColor("#2050d0")}};
+}
+
+void TestDashboard::testZoneColour()
+{
+    const QList<DashZone> zones = testZones();
+    QColor c;
+    QVERIFY(DashFormat::zoneColour(zones, 10, &c));
+    QCOMPARE(c, QColor("#2eb84b"));
+    QVERIFY(DashFormat::zoneColour(zones, 50, &c)); //shared end: the later zone wins
+    QCOMPARE(c, QColor("#e8a220"));
+    QVERIFY(DashFormat::zoneColour(zones, 80, &c));
+    QCOMPARE(c, QColor("#d04040"));
+    QVERIFY(DashFormat::zoneColour(zones, 92, &c)); //inside a later, narrower zone
+    QCOMPARE(c, QColor("#2050d0"));
+    QVERIFY(DashFormat::zoneColour(zones, 100, &c));
+    QCOMPARE(c, QColor("#d04040"));
+    QVERIFY(!DashFormat::zoneColour(zones, 100.5, &c));
+    QVERIFY(!DashFormat::zoneColour(zones, -1, &c));
+    QVERIFY(!DashFormat::zoneColour({}, 10, &c));
+}
+
+void TestDashboard::testZonesRoundTrip()
+{
+    DashWidgetConfig cfg;
+    cfg.type = "gauge";
+    QList<DashZone> zones = testZones();
+    zones.append({20, 10, QColor("#000000")}); //backwards: stored low to high
+    cfg.setZones(zones);
+    cfg.setRange(0, 8000);
+    cfg.setSweep(270);
+    cfg.setSmooth(false);
+    cfg.setLitColour(QColor("#123456"));
+    cfg.setShowValue(false);
+
+    DashWidgetConfig back = DashWidgetConfig::fromJson(cfg.toJson());
+    QCOMPARE(back.zones().count(), 5);
+    QCOMPARE(back.zones()[0], testZones()[0]);
+    QCOMPARE(back.zones()[4].from, 10.0);
+    QCOMPARE(back.zones()[4].to, 20.0);
+    QVERIFY(back.hasRange());
+    QCOMPARE(back.rangeMax(), 8000.0);
+    QCOMPARE(back.sweep(), 270);
+    QCOMPARE(back.smooth(), false);
+    QCOMPARE(back.litColour(), QColor("#123456"));
+    QCOMPARE(back.showValue(), false);
+
+    back.setZones({});
+    QVERIFY(!back.extra.contains("zones"));
+    back.clearRange();
+    QVERIFY(!back.hasRange());
+    back.setSweep(1000);
+    QCOMPARE(back.sweep(), 330);
+
+    //a zone with a colour that isn't one is dropped
+    QJsonObject obj = cfg.toJson();
+    QJsonArray list = obj["zones"].toArray();
+    QJsonObject bad;
+    bad["from"] = 1;
+    bad["to"] = 2;
+    bad["colour"] = "not a colour";
+    list.append(bad);
+    obj["zones"] = list;
+    QCOMPARE(DashWidgetConfig::fromJson(obj).zones().count(), 5);
+}
+
+void TestDashboard::testRange()
+{
+    DashWidgetConfig cfg;
+    SignalInfo info;
+    double lo, hi;
+    DashFormat::range(cfg, info, &lo, &hi);
+    QCOMPARE(lo, 0.0);
+    QCOMPARE(hi, 100.0);
+    info.bitsMin = 0;
+    info.bitsMax = 255;
+    DashFormat::range(cfg, info, &lo, &hi);
+    QCOMPARE(hi, 255.0); //the DBC says [0|0]: what the bits hold
+    info.min = -40;
+    info.max = 215;
+    DashFormat::range(cfg, info, &lo, &hi);
+    QCOMPARE(lo, -40.0);
+    QCOMPARE(hi, 215.0);
+    cfg.setRange(10, 20);
+    DashFormat::range(cfg, info, &lo, &hi);
+    QCOMPARE(lo, 10.0);
+    QCOMPARE(hi, 20.0);
+    cfg.setRange(5, 5);
+    DashFormat::range(cfg, info, &lo, &hi);
+    QCOMPARE(lo, 5.0);
+    QCOMPARE(hi, 6.0);
+    cfg.setRange(9, 3);
+    DashFormat::range(cfg, info, &lo, &hi);
+    QCOMPARE(lo, 3.0);
+    QCOMPARE(hi, 9.0);
+}
+
+void TestDashboard::testBitsRange()
+{
+    SignalHub hub(dbc);
+    hub.addSignal(ref("ENGINE", "Torque"));
+    hub.addSignal(ref("ENGINE", "RPM"));
+    SignalInfo torque = hub.value(ref("ENGINE", "Torque")).info;
+    QCOMPARE(torque.bitsMin, -3276.8);
+    QCOMPARE(torque.bitsMax, 3276.7);
+    double lo, hi;
+    DashFormat::range(DashWidgetConfig(), torque, &lo, &hi);
+    QCOMPARE(lo, -3276.8);
+    SignalInfo rpm = hub.value(ref("ENGINE", "RPM")).info;
+    QCOMPARE(rpm.bitsMax, 65535 * 0.25);
+    DashFormat::range(DashWidgetConfig(), rpm, &lo, &hi);
+    QCOMPARE(hi, 16000.0); //the DBC's own range wins
+}
+
+void TestDashboard::testFractionAndAngle()
+{
+    QCOMPARE(DashFormat::fraction(5, 0, 10), 0.5);
+    QCOMPARE(DashFormat::fraction(-5, 0, 10), 0.0);
+    QCOMPARE(DashFormat::fraction(15, 0, 10), 1.0);
+    QCOMPARE(DashFormat::fraction(3, 2, 2), 0.0);
+    QCOMPARE(DashFormat::fraction(qQNaN(), 0, 10), 0.0);
+    QCOMPARE(DashFormat::gaugeAngle(0.0, 240), 210.0);
+    QCOMPARE(DashFormat::gaugeAngle(0.5, 240), 90.0);
+    QCOMPARE(DashFormat::gaugeAngle(1.0, 240), -30.0);
+    QCOMPARE(DashFormat::gaugeAngle(2.0, 240), -30.0);
+    QCOMPARE(DashFormat::gaugeAngle(0.0, 180), 180.0);
+    QCOMPARE(DashFormat::gaugeAngle(1.0, 180), 0.0);
+}
+
+void TestDashboard::testNiceTicks()
+{
+    QCOMPARE(DashFormat::niceTicks(0, 100, 5), (QList<double>{0, 20, 40, 60, 80, 100}));
+    QCOMPARE(DashFormat::niceTicks(0, 16000, 6), (QList<double>{0, 5000, 10000, 15000}));
+    QCOMPARE(DashFormat::niceTicks(-40, 215, 5), (QList<double>{0, 100, 200}));
+    QCOMPARE(DashFormat::niceTicks(0, 1, 4), (QList<double>{0, 0.25, 0.5, 0.75, 1}));
+    QVERIFY(DashFormat::niceTicks(5, 5, 4).isEmpty());
+    QVERIFY(DashFormat::niceTicks(0, 1e9, 10).count() <= 22);
+    QCOMPARE(DashFormat::tickLabel(15000, 5000), QString("15k"));
+    QCOMPARE(DashFormat::tickLabel(5000, 5000), QString("5000"));
+    QCOMPARE(DashFormat::tickLabel(0.5, 0.25), QString("0.50"));
+    QCOMPARE(DashFormat::tickLabel(-40, 20), QString("-40"));
+}
+
+void TestDashboard::testAnimatedValue()
+{
+    AnimatedValue a;
+    QVERIFY(!a.isValid());
+    QVERIFY(!a.step(33, 100));
+    a.setTarget(10, true);
+    QCOMPARE(a.value(), 10.0); //the first value is taken at once
+    a.setTarget(20, true);
+    QCOMPARE(a.value(), 10.0);
+    QVERIFY(a.step(33, 100));
+    QVERIFY(a.value() > 10.0 && a.value() < 20.0);
+    double last = a.value();
+    int steps = 0;
+    while (a.step(33, 100) && steps < 200) steps++;
+    QVERIFY(steps < 60); //well under two seconds
+    QCOMPARE(a.value(), 20.0);
+    QVERIFY(a.value() >= last);
+    QVERIFY(!a.step(33, 100));
+    a.setTarget(30, false);
+    QCOMPARE(a.value(), 30.0);
+    a.setTarget(0, true);
+    QVERIFY(a.step(5000, 100)); //a long gap: straight there
+    QCOMPARE(a.value(), 0.0);
+    a.reset();
+    QVERIFY(!a.isValid());
+}
+
+void TestDashboard::testGaugeEases()
+{
+    SignalHub hub(dbc);
+    DashWidgetConfig cfg;
+    cfg.type = "gauge";
+    cfg.signalRefs.append(ref("ENGINE", "RPM"));
+    GaugeWidget gauge(cfg, &hub);
+    QVERIFY(!gauge.hasNeedle());
+    frames << engine(4000, 0, 10);
+    hub.framesUpdated(frames, 1);
+    QVERIFY(gauge.hasNeedle());
+    QCOMPARE(gauge.needleValue(), 1000.0);
+    frames << engine(8000, 0, 20);
+    hub.framesUpdated(frames, 1);
+    QCOMPARE(gauge.needleValue(), 1000.0);
+    QVERIFY(gauge.advanceAnimation(33));
+    QVERIFY(gauge.needleValue() > 1000.0 && gauge.needleValue() < 2000.0);
+    for (int i = 0; i < 100 && gauge.advanceAnimation(33); i++) {}
+    QCOMPARE(gauge.needleValue(), 2000.0);
+    QVERIFY(!gauge.advanceAnimation(33));
+
+    DashWidgetConfig sharp = gauge.config();
+    sharp.setSmooth(false);
+    gauge.setConfig(sharp);
+    frames << engine(400, 0, 30);
+    hub.framesUpdated(frames, 1);
+    QCOMPARE(gauge.needleValue(), 100.0);
+
+    frames.clear();
+    hub.framesUpdated(frames, -1);
+    QVERIFY(!gauge.hasNeedle());
+}
+
+void TestDashboard::testBarFillSpan()
+{
+    SignalHub hub(dbc);
+    DashWidgetConfig cfg;
+    cfg.type = "bar";
+    cfg.signalRefs.append(ref("ENGINE", "Coolant")); //-40 to 215: fills from 0
+    BarWidget bar(cfg, &hub);
+    double from, to;
+    const double zero = 40.0 / 255.0;
+    bar.fillSpan(&from, &to);
+    QCOMPARE(from, zero);
+    QCOMPARE(to, zero);
+    frames << engine(0, 0, 10); //coolant raw 130 = 90 degC
+    hub.framesUpdated(frames, 1);
+    bar.fillSpan(&from, &to);
+    QCOMPARE(from, zero);
+    QCOMPARE(to, 130.0 / 255.0);
+    QCOMPARE(bar.fillValue(), 90.0);
+
+    frames << frame(256, "0000001400000000", 20); //raw 20 = -20 degC: below zero
+    hub.framesUpdated(frames, 1);
+    for (int i = 0; i < 100 && bar.advanceAnimation(33); i++) {}
+    bar.fillSpan(&from, &to);
+    QCOMPARE(from, 20.0 / 255.0);
+    QCOMPARE(to, zero);
+
+    DashWidgetConfig fixed = bar.config();
+    fixed.setRange(0, 100); //no zero inside: fills from the min end, clamped at it
+    fixed.setSmooth(false);
+    bar.setConfig(fixed);
+    bar.fillSpan(&from, &to);
+    QCOMPARE(from, 0.0);
+    QCOMPARE(to, 0.0);
+    frames << frame(256, "000000FF00000000", 30); //215: past the max
+    hub.framesUpdated(frames, 1);
+    bar.fillSpan(&from, &to);
+    QCOMPARE(to, 1.0);
+}
+
+void TestDashboard::testIndicator()
+{
+    SignalHub hub(dbc);
+    DashWidgetConfig cfg;
+    cfg.type = "indicator";
+    cfg.signalRefs.append(ref("ENGINE", "Gear"));
+    IndicatorWidget lamp(cfg, &hub);
+    QVERIFY(!lamp.isLit()); //no value yet
+    frames << engine(0, 0, 10);
+    hub.framesUpdated(frames, 1);
+    QVERIFY(!lamp.isLit()); //0: off
+    frames << engine(0, 3, 20);
+    hub.framesUpdated(frames, 1);
+    QVERIFY(lamp.isLit());
+    QCOMPARE(lamp.lampColour(), cfg.litColour());
+
+    DashWidgetConfig zoned = cfg;
+    zoned.setZones({{3, 3, QColor("#00ff00")}, {1, 1, QColor("#ff0000")}});
+    lamp.setConfig(zoned);
+    QCOMPARE(lamp.lampColour(), QColor("#00ff00"));
+    frames << engine(0, 1, 30);
+    hub.framesUpdated(frames, 1);
+    QCOMPARE(lamp.lampColour(), QColor("#ff0000"));
+    frames << engine(0, 2, 40);
+    hub.framesUpdated(frames, 1);
+    QVERIFY(!lamp.isLit()); //outside every zone
+
+    DashWidgetConfig missing = cfg;
+    missing.signalRefs[0] = ref("ENGINE", "Nope");
+    IndicatorWidget gone(missing, &hub);
+    QVERIFY(!gone.isLit());
+}
+
+void TestDashboard::testWidgetsPaint()
+{
+    SignalHub hub(dbc);
+    hub.setClock([this]() { return clockMs; });
+    frames << engine(12000, 3, 1000) << frame(0x300, "00", 5000000); //the engine frame is stale by the end
+    QList<SignalRef> refs = {ref("ENGINE", "RPM"), ref("ENGINE", "Nope"), ref("ENGINE", "Torque")};
+    for (const QString &type : DashWidget::types())
+    {
+        for (const SignalRef &r : refs)
+        {
+            for (bool vertical : {false, true})
+            {
+                DashWidgetConfig cfg;
+                cfg.type = type;
+                cfg.signalRefs.append(r);
+                cfg.setZones(testZones());
+                cfg.setVertical(vertical);
+                std::unique_ptr<DashWidget> w(DashWidget::create(cfg, &hub));
+                QCOMPARE(w->config().type, type);
+                for (QSize size : {QSize(300, 200), QSize(120, 300), QSize(30, 30), QSize(1, 1)})
+                {
+                    w->resize(size);
+                    hub.framesUpdated(frames, -2);
+                    QVERIFY(!w->grab().isNull());
+                    hub.clearValues();
+                    QVERIFY(!w->grab().isNull());
+                }
+            }
+        }
+    }
+}
+
+void TestDashboard::testDialogRowsByType()
+{
+    DashWidgetConfig cfg;
+    cfg.signalRefs.append(ref("ENGINE", "RPM"));
+    DashWidgetDialog dialog(cfg, dbc, nullptr, 1, 12);
+    QVERIFY(dialog.isRowShown("decimals"));
+    QVERIFY(dialog.isRowShown("zones"));
+    QVERIFY(!dialog.isRowShown("range"));
+    QVERIFY(!dialog.isRowShown("sweep"));
+    QVERIFY(!dialog.isRowShown("lit"));
+    dialog.setType("gauge");
+    QVERIFY(dialog.isRowShown("range"));
+    QVERIFY(dialog.isRowShown("sweep"));
+    QVERIFY(dialog.isRowShown("smooth"));
+    QVERIFY(!dialog.isRowShown("orientation"));
+    dialog.setType("bar");
+    QVERIFY(dialog.isRowShown("orientation"));
+    QVERIFY(!dialog.isRowShown("sweep"));
+    dialog.setType("indicator");
+    QVERIFY(dialog.isRowShown("lit"));
+    QVERIFY(dialog.isRowShown("showValue"));
+    QVERIFY(!dialog.isRowShown("range"));
+    QCOMPARE(dialog.config().type, QString("indicator"));
+}
+
+void TestDashboard::testDialogGaugeSettings()
+{
+    SignalHub hub(dbc);
+    hub.addSignal(ref("ENGINE", "RPM"));
+    DashWidgetConfig cfg;
+    cfg.type = "gauge";
+    cfg.signalRefs.append(ref("ENGINE", "RPM"));
+    cfg.setRange(0, 8000);
+    cfg.setSweep(270);
+    cfg.setSmooth(false);
+    cfg.setZones(testZones());
+    DashWidgetDialog dialog(cfg, dbc, &hub, 1, 12);
+    DashWidgetConfig out = dialog.config();
+    QVERIFY(out.hasRange());
+    QCOMPARE(out.rangeMin(), 0.0);
+    QCOMPARE(out.rangeMax(), 8000.0);
+    QCOMPARE(out.sweep(), 270);
+    QCOMPARE(out.smooth(), false);
+    QCOMPARE(out.zones(), testZones());
+    QVERIFY(dialog.errorText().isEmpty());
+
+    cfg.clearRange();
+    DashWidgetDialog autoRange(cfg, dbc, &hub, 1, 12);
+    QVERIFY(!autoRange.config().hasRange());
+
+    cfg.setRange(10, 5);
+    DashWidgetDialog backwards(cfg, dbc, &hub, 1, 12);
+    QVERIFY(backwards.errorText().contains("Max"));
+
+    //a value turned into a bar keeps its zones and gets a bar's settings
+    DashWidgetConfig value;
+    value.signalRefs.append(ref("ENGINE", "RPM"));
+    value.setZones(testZones());
+    DashWidgetDialog convert(value, dbc, &hub, 1, 12);
+    convert.setType("bar");
+    DashWidgetConfig bar = convert.config();
+    QCOMPARE(bar.type, QString("bar"));
+    QCOMPARE(bar.zones().count(), 4);
+    QVERIFY(!bar.hasRange());
+    QVERIFY(!bar.vertical());
+}
+
+void TestDashboard::testZoneEditor()
+{
+    DashZoneEditor editor;
+    editor.setRangeHint(0, 100);
+    editor.addZone();
+    editor.addZone();
+    editor.addZone();
+    QList<DashZone> zones = editor.zones();
+    QCOMPARE(zones.count(), 3);
+    QCOMPARE(zones[0].from, 80.0);
+    QCOMPARE(zones[0].to, 100.0);
+    QCOMPARE(zones[1].from, 60.0);
+    QCOMPARE(zones[1].to, 80.0);
+    QCOMPARE(zones[2].from, 0.0);
+    QCOMPARE(zones[2].to, 60.0);
+    QVERIFY(zones[0].colour != zones[1].colour);
+    editor.setZones(testZones());
+    QCOMPARE(editor.zones(), testZones());
+    editor.setZones({});
+    QCOMPARE(editor.count(), 0);
+}
+
+void TestDashboard::testWindowAddEachType()
+{
+    DashboardWindow window(&frames, dbc, 1);
+    QVERIFY(qobject_cast<ValueWidget *>(window.addWidgetForSignal("value", ref("ENGINE", "RPM"))));
+    DashWidget *gauge = window.addWidgetForSignal("gauge", ref("ENGINE", "RPM"));
+    QVERIFY(qobject_cast<GaugeWidget *>(gauge));
+    QCOMPARE(gauge->config().rect(), QRect(3, 0, 3, 3));
+    DashWidget *bar = window.addWidgetForSignal("bar", ref("ENGINE", "Coolant"));
+    QVERIFY(qobject_cast<BarWidget *>(bar));
+    QCOMPARE(bar->config().rect(), QRect(6, 0, 4, 2));
+    DashWidget *lamp = window.addWidgetForSignal("indicator", ref("ENGINE", "Gear"));
+    QVERIFY(qobject_cast<IndicatorWidget *>(lamp));
+    QCOMPARE(lamp->config().rect(), QRect(10, 0, 2, 2));
+    QCOMPARE(window.signalHub()->signalRefs().count(), 3);
+
+    //saved and reopened, each comes back as its own type
+    QString path = dir.filePath("types.sdash");
+    QString error;
+    QVERIFY(window.saveFile(path, &error));
+    DashboardWindow reopened(&frames, dbc, 1);
+    QCOMPARE(reopened.canvas()->dashWidgets().count(), 4);
+    QVERIFY(qobject_cast<GaugeWidget *>(reopened.canvas()->dashWidgets()[1]));
+    QVERIFY(qobject_cast<BarWidget *>(reopened.canvas()->dashWidgets()[2]));
+    QVERIFY(qobject_cast<IndicatorWidget *>(reopened.canvas()->dashWidgets()[3]));
+}
+
+void TestDashboard::testWindowDuplicate()
+{
+    DashboardWindow window(&frames, dbc, 1);
+    DashWidgetConfig cfg;
+    cfg.type = "gauge";
+    cfg.setRect(QRect(0, 0, 3, 3));
+    cfg.signalRefs.append(ref("ENGINE", "RPM"));
+    cfg.setZones(testZones());
+    cfg.title = "Engine";
+    DashWidget *a = window.addWidget(cfg);
+    DashWidget *b = window.duplicateWidget(a);
+    QVERIFY(b && b != a);
+    QVERIFY(qobject_cast<GaugeWidget *>(b));
+    QCOMPARE(b->config().rect(), QRect(3, 0, 3, 3));
+    QCOMPARE(b->config().title, QString("Engine"));
+    QCOMPARE(b->config().zones(), testZones());
+    QCOMPARE(window.signalHub()->signalRefs().count(), 1); //shared
+    emit a->duplicateRequested(a); //from the context menu
+    QCOMPARE(window.canvas()->dashWidgets().count(), 3);
+}
+
+void TestDashboard::testWindowChangeType()
+{
+    frames << engine(4000, 0, 10);
+    DashboardWindow window(&frames, dbc, 1);
+    window.addValueForSignal(ref("ENGINE", "Gear"));
+    DashWidget *value = window.addValueForSignal(ref("ENGINE", "RPM"));
+    QPointer<DashWidget> old(value);
+    DashWidgetConfig cfg = value->config();
+    cfg.type = "gauge";
+    cfg.setRect(QRect(3, 0, 3, 3));
+    DashWidget *gauge = window.applyConfig(value, cfg);
+    QVERIFY(qobject_cast<GaugeWidget *>(gauge));
+    QCOMPARE(window.canvas()->dashWidgets().indexOf(gauge), 1); //same place in the list
+    QCOMPARE(window.canvas()->dashWidgets().count(), 2);
+    QCOMPARE(window.signalHub()->signalRefs().count(), 2);
+    QCOMPARE(static_cast<GaugeWidget *>(gauge)->needleValue(), 1000.0);
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    QVERIFY(old.isNull());
+    QVERIFY(window.isDirty());
+
+    //same type: changed in place
+    DashWidgetConfig titled = gauge->config();
+    titled.title = "Speed";
+    QCOMPARE(window.applyConfig(gauge, titled), gauge);
+    QCOMPARE(gauge->titleText(), QString("Speed"));
+}
+
+void TestDashboard::testWindowAnimation()
+{
+    DashboardWindow window(&frames, dbc, 1);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    auto *gauge = qobject_cast<GaugeWidget *>(window.addWidgetForSignal("gauge", ref("ENGINE", "RPM")));
+    frames << engine(4000, 0, 10);
+    window.updatedFrames(1);
+    QCOMPARE(gauge->needleValue(), 1000.0);
+    frames << engine(40000, 0, 20);
+    window.updatedFrames(1);
+    window.stepAnimations(33);
+    QVERIFY(gauge->needleValue() > 1000.0 && gauge->needleValue() < 10000.0);
+    QTRY_COMPARE_WITH_TIMEOUT(gauge->needleValue(), 10000.0, 3000); //the window's own timer finishes it
+}
+
+void TestDashboard::testScreenshotWidgets()
+{
+    frames << frame(256, "B82E0302E8030000", 10); //3000 rpm, Neutral, -38 degC... then a warm engine
+    frames << frame(256, "20A303A7C4090000", 20); //10440 rpm, Drive, 127 degC, 250.0 Nm
+    DashboardWindow window(&frames, dbc, 1);
+    window.resize(1000, 560);
+
+    DashWidgetConfig rpm;
+    rpm.type = "gauge";
+    rpm.setRect(QRect(0, 0, 4, 4));
+    rpm.title = "Engine speed";
+    rpm.signalRefs.append(ref("ENGINE", "RPM"));
+    rpm.setRange(0, 12000);
+    rpm.setDecimals(0);
+    rpm.setZones({{9000, 10500, QColor("#e8a220")}, {10500, 12000, QColor("#d04040")}});
+    window.addWidget(rpm);
+
+    DashWidgetConfig coolant;
+    coolant.type = "gauge";
+    coolant.setRect(QRect(4, 0, 3, 3));
+    coolant.signalRefs.append(ref("ENGINE", "Coolant"));
+    coolant.setRange(40, 140);
+    coolant.setSweep(180);
+    coolant.setZones({{40, 70, QColor("#2050d0")}, {110, 140, QColor("#d04040")}});
+    window.addWidget(coolant);
+
+    DashWidgetConfig torque;
+    torque.type = "bar";
+    torque.setRect(QRect(7, 0, 5, 2));
+    torque.signalRefs.append(ref("ENGINE", "Torque"));
+    torque.setRange(-100, 400);
+    window.addWidget(torque);
+
+    DashWidgetConfig vbar;
+    vbar.type = "bar";
+    vbar.setRect(QRect(7, 2, 2, 3));
+    vbar.title = "Coolant";
+    vbar.signalRefs.append(ref("ENGINE", "Coolant"));
+    vbar.setVertical(true);
+    vbar.setZones({{110, 215, QColor("#d04040")}});
+    window.addWidget(vbar);
+
+    DashWidgetConfig drive;
+    drive.type = "indicator";
+    drive.setRect(QRect(9, 2, 2, 2));
+    drive.title = "Gear";
+    drive.signalRefs.append(ref("ENGINE", "Gear"));
+    drive.setZones({{3, 3, QColor("#2eb84b")}, {1, 1, QColor("#e8a220")}});
+    window.addWidget(drive);
+
+    DashWidgetConfig park = drive;
+    park.setRect(QRect(11, 2, 1, 2));
+    park.title = "Park";
+    park.setZones({{0, 0, QColor("#d04040")}});
+    window.addWidget(park);
+
+    DashWidgetConfig gear;
+    gear.setRect(QRect(4, 3, 3, 2));
+    gear.signalRefs.append(ref("ENGINE", "Gear"));
+    window.addWidget(gear);
+
+    DashWidgetConfig hot;
+    hot.setRect(QRect(0, 4, 4, 1));
+    hot.title = "Coolant";
+    hot.signalRefs.append(ref("ENGINE", "Coolant"));
+    hot.setZones({{110, 215, QColor("#d04040")}});
+    window.addWidget(hot);
+
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    const QString shots = qEnvironmentVariable("SAVVYCAN_SCREENSHOTS");
+    if (!shots.isEmpty()) window.grab().save(shots + "/dashboard-widgets.png");
 }
 
 QTEST_MAIN(TestDashboard)

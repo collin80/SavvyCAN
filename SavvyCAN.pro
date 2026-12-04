@@ -105,6 +105,7 @@ SOURCES += main.cpp\
     re/obd2window.cpp \
     dashboard/dashboardcanvas.cpp \
     dashboard/dashboardwindow.cpp \
+    dashboard/dashgauges.cpp \
     dashboard/dashlayout.cpp \
     dashboard/dashwidget.cpp \
     dashboard/dashwidgetdialog.cpp \
@@ -233,6 +234,7 @@ HEADERS  += mainwindow.h \
     re/obd2window.h \
     dashboard/dashboardcanvas.h \
     dashboard/dashboardwindow.h \
+    dashboard/dashgauges.h \
     dashboard/dashlayout.h \
     dashboard/dashwidget.h \
     dashboard/dashwidgetdialog.h \
