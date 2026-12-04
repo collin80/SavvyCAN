@@ -92,7 +92,7 @@ protected:
     void contextMenuEvent(QContextMenuEvent *event) override;
     void mouseDoubleClickEvent(QMouseEvent *event) override;
     bool event(QEvent *event) override;
-    QString tooltipText() const;
+    virtual QString tooltipText() const;
     virtual void configChanged() {}
     virtual void aboutToDetach() {} //before its signals leave the hub
     void resizeEvent(QResizeEvent *event) override;

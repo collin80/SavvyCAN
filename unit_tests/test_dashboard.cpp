@@ -13,6 +13,8 @@
 #include "qcustomplot.h"
 #include "dashboard/dashpanels.h"
 #include "dashboard/deriveddialog.h"
+#include "dashboard/dashdtc.h"
+#include "bus_protocols/dtc_decode.h"
 #include <QSignalSpy>
 #include <QMimeData>
 #include <QTreeWidgetItemIterator>
@@ -140,6 +142,14 @@ private slots:
     void testWindowDerived();
     void testScreenshotPhase4();
 
+    void testDtcDecode();
+    void testIsoTpListener();
+    void testDtcSettings();
+    void testDtcDescriptions();
+    void testDtcTracker();
+    void testDtcListWidget();
+    void testScreenshotDtc();
+
 private:
     void loadTestDbc(int bus = -1);
     SignalRef ref(const QString &message, const QString &signal, int bus = -1) const;
@@ -147,6 +157,7 @@ private:
     static CommFrame engine(quint16 rawRpm, quint8 gear, qint64 us, int bus = 0);
     static CommFrame engineTorque(double rpm, double torque, qint64 us);
     static DerivedSignal powerSignal(const SignalRef &rpm, const SignalRef &torque);
+    static QVector<CommFrame> dtcFrames();
 
     QTemporaryDir dir;
     DBCHandler *dbc = nullptr;
@@ -2655,6 +2666,417 @@ void TestDashboard::testScreenshotPhase4()
     QTest::qWait(250); //the throttled graph replot
     const QString shots = qEnvironmentVariable("SAVVYCAN_SCREENSHOTS");
     if (!shots.isEmpty()) window.grab().save(shots + "/dashboard-phase4.png");
+}
+
+// ---------- phase 5a: DTCs ----------
+
+//A short diagnostic session: an engine ECU (0x7E8) answering Mode 03 and 07, a second ECU (0x7E9) answering UDS 19 02
+//with a two-frame reply, the tester's flow control, and a frame that looks like a reply on an unrelated ID
+QVector<CommFrame> TestDashboard::dtcFrames()
+{
+    return {
+        frame(0x7E8, "06430203010171AA", 1000000),         //stored: P0301, P0171
+        frame(0x7E9, "100B5902FF03011C", 1100000),         //UDS, first frame of 11 bytes
+        frame(0x7E1, "300000AAAAAAAAAA", 1100500),         //the tester's flow control
+        frame(0x7E9, "212FC1234508AAAA", 1101000),         //UDS, the rest: P0301-1C (0x2F), U0123-45 (0x08)
+        frame(0x7E8, "0443010171AAAAAA", 2000000),         //stored: P0171 only now
+        frame(0x123, "024300AAAAAAAAAA", 2000000),         //not a reply ID
+        frame(0x7E8, "0447010420AAAAAA", 3000000),         //pending: P0420
+        frame(0x7E8, "024300AAAAAAAAAA", 4000000),         //stored: none
+    };
+}
+
+static QStringList dtcSummary(const QList<DtcEntry> &entries)
+{
+    QStringList list;
+    for (const DtcEntry &e : entries)
+        list << QString("%1 %2 %3 x%4 %5").arg(e.ecu, 0, 16).arg(e.dtc.text()).arg(DtcDecode::kindName(e.dtc.kind))
+                    .arg(e.count).arg(e.present ? "present" : "gone");
+    return list;
+}
+
+void TestDashboard::testDtcDecode()
+{
+    using namespace DtcDecode;
+    Reply r;
+    QVERIFY(decode(QByteArray::fromHex("430203010171"), &r)); //a count, then the codes
+    QCOMPARE(r.kind, Kind::ObdStored);
+    QCOMPARE(r.dtcs.count(), 2);
+    QCOMPARE(r.dtcs[0].text(), QString("P0301"));
+    QCOMPARE(r.dtcs[1].text(), QString("P0171"));
+    QVERIFY(decode(QByteArray::fromHex("4303010420"), &r)); //no count
+    QCOMPARE(r.dtcs.count(), 2);
+    QCOMPARE(r.dtcs[1].text(), QString("P0420"));
+    QVERIFY(decode(QByteArray::fromHex("4303010000"), &r)); //padding is skipped
+    QCOMPARE(r.dtcs.count(), 1);
+    QVERIFY(decode(QByteArray::fromHex("4300"), &r));
+    QVERIFY(r.dtcs.isEmpty());
+    QVERIFY(decode(QByteArray::fromHex("47010420"), &r));
+    QCOMPARE(r.kind, Kind::ObdPending);
+    QVERIFY(decode(QByteArray::fromHex("4A010420"), &r));
+    QCOMPARE(r.kind, Kind::ObdPermanent);
+    QVERIFY(!decode(QByteArray::fromHex("43030104"), &r)); //half a code
+    QVERIFY(!decode(QByteArray::fromHex("410C1AF8"), &r)); //Mode 01: not DTCs
+    QVERIFY(!decode(QByteArray::fromHex("7F1931"), &r));   //a negative reply
+    QVERIFY(!decode(QByteArray(), &r));
+
+    QCOMPARE(obdCode(0x0301), QString("P0301"));
+    QCOMPARE(obdCode(0x4123), QString("C0123"));
+    QCOMPARE(obdCode(0x8123), QString("B0123"));
+    QCOMPARE(obdCode(0xC123), QString("U0123"));
+    QCOMPARE(obdCode(0x1ABC), QString("P1ABC"));
+    QCOMPARE(obdCode(0x3FFF), QString("P3FFF"));
+
+    QVERIFY(decode(QByteArray::fromHex("5902FF03011C2FC1234508"), &r));
+    QCOMPARE(r.kind, Kind::Uds);
+    QCOMPARE(r.dtcs.count(), 2);
+    QCOMPARE(r.dtcs[0].text(), QString("P0301-1C"));
+    QCOMPARE(r.dtcs[0].baseText(), QString("P0301"));
+    QCOMPARE(r.dtcs[0].status, quint8(0x2F));
+    QCOMPARE(r.dtcs[1].text(), QString("U0123-45"));
+    QVERIFY(udsStatusText(0x2F).contains("failing now"));
+    QVERIFY(udsStatusText(0x2F).contains("pending"));
+    QVERIFY(udsStatusText(0x2F).contains("confirmed"));
+    QVERIFY(udsStatusText(0x88).contains("warning lamp"));
+    QVERIFY(udsStatusText(0x00).isEmpty());
+    QVERIFY(udsIsActive(0x08));
+    QVERIFY(!udsIsActive(0x20)); //failed since cleared, but not now
+    QVERIFY(decode(QByteArray::fromHex("5902FF"), &r));
+    QVERIFY(r.dtcs.isEmpty());
+    QVERIFY(!decode(QByteArray::fromHex("5902FF0301"), &r)); //a record cut short
+    QVERIFY(!decode(QByteArray::fromHex("5901FF0100"), &r)); //a count by mask: not a list
+}
+
+void TestDashboard::testIsoTpListener()
+{
+    IsoTpListener l;
+    QByteArray m;
+    QVERIFY(l.feed(0, 0x7E8, QByteArray::fromHex("024300AAAAAAAAAA"), &m));
+    QCOMPARE(m, QByteArray::fromHex("4300"));
+    //first frame and a consecutive frame
+    QVERIFY(!l.feed(0, 0x7E8, QByteArray::fromHex("100A430403010171"), &m));
+    QVERIFY(!l.feed(0, 0x7E0, QByteArray::fromHex("300000"), &m)); //flow control is skipped
+    QVERIFY(l.feed(0, 0x7E8, QByteArray::fromHex("2104200133AAAAAA"), &m));
+    QCOMPARE(m, QByteArray::fromHex("43040301017104200133"));
+    //a frame missed: the message is dropped, and a stray consecutive frame does nothing
+    QVERIFY(!l.feed(0, 0x7E8, QByteArray::fromHex("100A430403010171"), &m));
+    QVERIFY(!l.feed(0, 0x7E8, QByteArray::fromHex("2204200133AAAAAA"), &m));
+    QVERIFY(!l.feed(0, 0x7E8, QByteArray::fromHex("2104200133AAAAAA"), &m));
+    //two ECUs at once, and the same ID on two buses
+    QVERIFY(!l.feed(0, 0x7E8, QByteArray::fromHex("1008430303010171"), &m));
+    QVERIFY(!l.feed(0, 0x7E9, QByteArray::fromHex("1008430303020172"), &m));
+    QVERIFY(!l.feed(1, 0x7E8, QByteArray::fromHex("1008430303030173"), &m));
+    QVERIFY(l.feed(0, 0x7E9, QByteArray::fromHex("210420"), &m));
+    QCOMPARE(m, QByteArray::fromHex("4303030201720420"));
+    QVERIFY(l.feed(1, 0x7E8, QByteArray::fromHex("210430"), &m));
+    QCOMPARE(m, QByteArray::fromHex("4303030301730430"));
+    QVERIFY(l.feed(0, 0x7E8, QByteArray::fromHex("210410"), &m));
+    QCOMPARE(m, QByteArray::fromHex("4303030101710410"));
+    //CAN FD: a single frame with its length in the second byte
+    QVERIFY(l.feed(0, 0x7E8, QByteArray::fromHex("000C5902FF03011C2FC1234508AA"), &m));
+    QCOMPARE(m, QByteArray::fromHex("5902FF03011C2FC1234508AA"));
+    //extended addressing: an address byte first
+    IsoTpListener addressed;
+    addressed.setExtendedAddressing(true);
+    QVERIFY(addressed.feed(0, 0x6F1, QByteArray::fromHex("F1035902FFAAAAAA"), &m));
+    QCOMPARE(m, QByteArray::fromHex("5902FF"));
+    QVERIFY(!addressed.feed(0, 0x6F1, QByteArray::fromHex("F1"), &m));
+}
+
+void TestDashboard::testDtcSettings()
+{
+    DtcSettings s;
+    QVERIFY(s.isReplyId(0x7E8, false));
+    QVERIFY(s.isReplyId(0x7EF, false));
+    QVERIFY(!s.isReplyId(0x7F0, false));
+    QVERIFY(!s.isReplyId(0x7E0, false)); //a request
+    QVERIFY(s.isReplyId(0x18DAF110, true));
+    QVERIFY(!s.isReplyId(0x18DA10F1, true)); //a request
+    s.obd11Bit = false;
+    QVERIFY(!s.isReplyId(0x7E8, false));
+
+    QList<QPair<quint32, quint32>> ranges;
+    QString error;
+    QVERIFY(DtcSettings::parseExtraIds("0x7A8-0x7AF, 6F1", &ranges, &error));
+    QCOMPARE(ranges.count(), 2);
+    QCOMPARE(ranges[0], qMakePair(quint32(0x7A8), quint32(0x7AF)));
+    QCOMPARE(ranges[1], qMakePair(quint32(0x6F1), quint32(0x6F1)));
+    QVERIFY(DtcSettings::parseExtraIds("", &ranges, &error));
+    QVERIFY(ranges.isEmpty());
+    QVERIFY(!DtcSettings::parseExtraIds("0x7A8-", &ranges, &error));
+    QVERIFY(error.contains("0x7A8-"));
+    QVERIFY(!DtcSettings::parseExtraIds("zz", &ranges, &error));
+    QVERIFY(!DtcSettings::parseExtraIds("1-2-3", &ranges, &error));
+
+    DtcSettings::parseExtraIds("0x7AF-0x7A8, 0x6F1", &s.extraIds, nullptr); //a range written backwards
+    QCOMPARE(s.extraIdsText(), QString("0x7A8-0x7AF, 0x6F1"));
+    QVERIFY(s.isReplyId(0x7AC, false));
+    QVERIFY(!s.usesExtendedAddressing(0x7AC, false));
+    s.extendedAddressing = true;
+    QVERIFY(s.usesExtendedAddressing(0x7AC, false));
+    s.obd11Bit = true;
+    QVERIFY(!s.usesExtendedAddressing(0x7E8, false)); //never on the OBD-II replies
+    s.descriptionsFile = "/tmp/codes.csv";
+    QCOMPARE(DtcSettings::fromJson(s.toJson()), s);
+    QCOMPARE(DtcSettings::fromJson(QJsonObject()), DtcSettings());
+}
+
+void TestDashboard::testDtcDescriptions()
+{
+    DtcDescriptions d;
+    QString error;
+    const QString csv = "code,description,ecu\n"
+                        "# generic codes\n"
+                        "P0301,Cylinder 1 misfire\n"
+                        "P0420,\"Catalyst efficiency, bank 1\"\n"
+                        "\n"
+                        "p0301,Misfire in cylinder 1 (engine ECU),0x7E8\n"
+                        "U0123-45,\"Lost \"\"yaw\"\" sensor\"\n";
+    QVERIFY2(d.parse(csv, &error), qPrintable(error));
+    QCOMPARE(d.count(), 4);
+    DtcDecode::Dtc obd;
+    obd.code = 0x0301;
+    QCOMPARE(d.lookup(obd, 0x7E8), QString("Misfire in cylinder 1 (engine ECU)"));
+    QCOMPARE(d.lookup(obd, 0x7E9), QString("Cylinder 1 misfire"));
+    DtcDecode::Dtc uds;
+    uds.kind = DtcDecode::Kind::Uds;
+    uds.code = 0x03011C;
+    QCOMPARE(d.lookup(uds, 0x7E9), QString("Cylinder 1 misfire")); //no P0301-1C line: P0301's
+    uds.code = 0xC12345;
+    QCOMPARE(d.lookup(uds, 0x7E9), QString("Lost \"yaw\" sensor"));
+    obd.code = 0x0420;
+    QCOMPARE(d.lookup(obd, 0x7E8), QString("Catalyst efficiency, bank 1"));
+    obd.code = 0x0171;
+    QVERIFY(d.lookup(obd, 0x7E8).isEmpty());
+
+    QVERIFY(!d.parse("P0301,ok\nXYZ,not a code\n", &error));
+    QVERIFY(error.contains("Line 2"));
+    QVERIFY(!d.parse("P0301,ok,ZZZ\n", &error));
+    QCOMPARE(d.count(), 4); //a failed parse leaves what was there
+
+    QString path = dir.filePath("dtc_descriptions.csv");
+    QFile file(path);
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    file.write(csv.toUtf8());
+    file.close();
+    DtcDescriptions loaded;
+    QVERIFY(loaded.load(path, &error));
+    QCOMPARE(loaded.count(), 4);
+    QVERIFY(!loaded.load(dir.filePath("missing.csv"), &error));
+}
+
+void TestDashboard::testDtcTracker()
+{
+    frames = dtcFrames();
+    SignalHub hub(dbc);
+    DtcTracker &t = hub.dtcTracker();
+    QVERIFY(!t.isActive());
+    t.addUser();
+    for (int i = 0; i < frames.count(); i++)
+    {
+        QVector<CommFrame> sofar = frames.mid(0, i + 1);
+        hub.framesUpdated(sofar, 1);
+    }
+    const QStringList live = dtcSummary(t.entries());
+    QCOMPARE(live, QStringList({"7e8 P0171 stored x2 gone", "7e8 P0301 stored x1 gone", "7e9 P0301-1C UDS x1 present",
+                                "7e9 U0123-45 UDS x1 present", "7e8 P0420 pending x1 present"}));
+    QCOMPARE(t.presentCount(), 3);
+    QCOMPARE(t.replyCount(), 5);
+    QList<DtcEntry> entries = t.entries();
+    QCOMPARE(entries[0].firstUs, qint64(1000000));
+    QCOMPARE(entries[0].lastUs, qint64(2000000));
+    QCOMPARE(entries[2].dtc.status, quint8(0x2F));
+
+    //a reload gives the same list
+    hub.framesUpdated(frames, -2);
+    QCOMPARE(dtcSummary(t.entries()), live);
+
+    //review: as things stood at 1.5 s
+    hub.reviewFrames(frames, 1500000);
+    QCOMPARE(dtcSummary(t.entries()), QStringList({"7e8 P0171 stored x1 present", "7e8 P0301 stored x1 present",
+                                                   "7e9 P0301-1C UDS x1 present", "7e9 U0123-45 UDS x1 present"}));
+    hub.reloadFromFrames(frames);
+
+    //cleared with the frames
+    hub.framesUpdated(frames, -1);
+    QVERIFY(t.entries().isEmpty());
+
+    //more reply IDs, with extended addressing, and 29-bit OBD-II
+    DtcSettings s;
+    s.extraIds = {{0x7A8, 0x7AF}};
+    s.extendedAddressing = true;
+    t.setSettings(s);
+    frames = {frame(0x7AA, "F10443010301AAAA", 1000), frame(0x18DAF110, "0443010420AAAAAA", 2000)};
+    hub.framesUpdated(frames, -2);
+    QCOMPARE(dtcSummary(t.entries()), QStringList({"7aa P0301 stored x1 present", "18daf110 P0420 stored x1 present"}));
+    s.obd29Bit = false;
+    t.setSettings(s);
+    hub.framesUpdated(frames, -2);
+    QCOMPARE(t.entries().count(), 1);
+
+    //nothing is decoded while no widget uses it
+    t.removeUser();
+    hub.framesUpdated(frames, -2);
+    QVERIFY(t.entries().isEmpty());
+    hub.processFrames(frames, 0, frames.count());
+    QVERIFY(t.entries().isEmpty());
+}
+
+void TestDashboard::testDtcListWidget()
+{
+    frames = dtcFrames();
+    DashboardWindow window(&frames, dbc, 1);
+    window.resize(1100, 640);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    auto *list = qobject_cast<DtcListWidget *>(window.addDtcList());
+    QVERIFY(list);
+    QVERIFY(list->config().signalRefs.isEmpty());
+    QCOMPARE(list->titleText(), QString("Trouble codes (DTCs)"));
+    QVERIFY(DashWidget::types().contains("dtclist"));
+    QVERIFY(window.signalHub()->dtcTracker().isActive());
+
+    //present codes first, the most recently seen first
+    QList<DtcEntry> rows = list->rows();
+    QCOMPARE(rows.count(), 5);
+    QCOMPARE(rows[0].dtc.text(), QString("P0420"));
+    QVERIFY(rows[2].present);
+    QVERIFY(!rows[3].present);
+    QCOMPARE(rows[3].dtc.text(), QString("P0171"));
+    QCOMPARE(rows[4].dtc.text(), QString("P0301"));
+
+    //Properties: no signal, the DTC settings instead
+    DashWidgetDialog dialog(list->config(), dbc, window.signalHub(), 1, 12);
+    QVERIFY(dialog.isRowShown("presentOnly"));
+    QVERIFY(dialog.isRowShown("dtcSource"));
+    QVERIFY(!dialog.isRowShown("signal"));
+    QVERIFY(!dialog.isRowShown("bus"));
+    QVERIFY(!dialog.isRowShown("decimals"));
+    QVERIFY(!dialog.isRowShown("stale"));
+    QVERIFY(dialog.config().signalRefs.isEmpty());
+    QCOMPARE(dialog.config().type, QString("dtclist"));
+    dialog.setType("value"); //a value needs a signal again
+    QVERIFY(dialog.isRowShown("signal"));
+
+    DashWidgetConfig cfg = list->config();
+    cfg.setPresentOnly(true);
+    list = qobject_cast<DtcListWidget *>(window.applyConfig(list, cfg));
+    QCOMPARE(list->rows().count(), 3);
+    cfg.setDtcSource("uds");
+    list = qobject_cast<DtcListWidget *>(window.applyConfig(list, cfg));
+    QCOMPARE(list->rows().count(), 2);
+    cfg.setPresentOnly(false);
+    cfg.setDtcSource("obd");
+    list = qobject_cast<DtcListWidget *>(window.applyConfig(list, cfg));
+    QCOMPARE(list->rows().count(), 3);
+    cfg.setDtcSource("all");
+    list = qobject_cast<DtcListWidget *>(window.applyConfig(list, cfg));
+
+    //descriptions from a CSV, through DTC Settings
+    QString csvPath = dir.filePath("codes.csv");
+    QFile csv(csvPath);
+    QVERIFY(csv.open(QIODevice::WriteOnly));
+    csv.write("P0420,Catalyst efficiency below threshold\nP0301,Cylinder 1 misfire\n");
+    csv.close();
+    DtcSettings s;
+    s.descriptionsFile = csvPath;
+    window.setDtcSettings(s);
+    QVERIFY(window.isDirty());
+    QCOMPARE(window.dtcSettings(), s);
+    rows = list->rows();
+    QCOMPARE(rows[0].description, QString("Catalyst efficiency below threshold"));
+    QCOMPARE(rows[1].description, QString("Cylinder 1 misfire")); //P0301-1C, by its code without the failure type
+    QVERIFY(window.statusText().isEmpty());
+
+    //a click on a row shows the log where the code was first seen, and the frame list follows
+    list->resize(900, 300);
+    list->grab();
+    int rowY = -1;
+    for (int y = 0; y < list->height() && rowY < 0; y++)
+        if (list->rowAt(QPoint(20, y)) == 0) rowY = y + 3;
+    QVERIFY(rowY > 0);
+    QSignalSpy sent(&window, &DashboardWindow::sendCenterTimeID);
+    QTest::mouseClick(list, Qt::LeftButton, {}, QPoint(20, rowY));
+    QVERIFY(window.isReviewing());
+    QCOMPARE(window.reviewTime(), 3.0);
+    QCOMPARE(sent.count(), 1);
+    QCOMPARE(sent.first().at(0).toUInt(), 0x7E8u);
+    window.endReview();
+
+    //saved with the dashboard and opened again
+    QString path = dir.filePath("dtc.sdash");
+    QString error;
+    QVERIFY(window.saveFile(path, &error));
+    DashLayout loaded;
+    QVERIFY(loaded.load(path, &error));
+    QCOMPARE(DtcSettings::fromJson(loaded.dtc), s);
+    DashboardWindow again(&frames, dbc, 1);
+    QVERIFY(again.openFile(path, &error));
+    QCOMPARE(again.dtcSettings(), s);
+    auto *reopened = qobject_cast<DtcListWidget *>(again.canvas()->dashWidgets().first());
+    QVERIFY(reopened);
+    QCOMPARE(reopened->rows().count(), 5);
+    QCOMPARE(reopened->rows().first().description, QString("Catalyst efficiency below threshold"));
+
+    //a descriptions file that can't be read is named in the status line
+    s.descriptionsFile = dir.filePath("missing.csv");
+    window.setDtcSettings(s);
+    QVERIFY(window.statusText().contains("DTC descriptions"));
+
+    //the settings dialog checks what it's given
+    DtcSettingsDialog settingsDialog(DtcSettings{});
+    settingsDialog.setExtraIdsText("0x7A8-");
+    QVERIFY(!settingsDialog.errorText().isEmpty());
+    settingsDialog.setExtraIdsText("0x7A8-0x7AF");
+    QVERIFY(settingsDialog.errorText().isEmpty());
+    QCOMPARE(settingsDialog.settings().extraIds.count(), 1);
+    settingsDialog.setDescriptionsFile(csvPath);
+    QVERIFY(settingsDialog.descriptionsStatus().contains("2"));
+    settingsDialog.setDescriptionsFile(dir.filePath("missing.csv"));
+    QVERIFY(!settingsDialog.errorText().isEmpty());
+
+    //deleting the list stops the tracker
+    window.removeWidget(list);
+    QVERIFY(!window.signalHub()->dtcTracker().isActive());
+}
+
+void TestDashboard::testScreenshotDtc()
+{
+    frames = dtcFrames();
+    for (int i = 0; i <= 40; i++) frames << engine(quint16((2000 + 30 * i) * 4), 3, 500000 + i * 100000);
+    std::stable_sort(frames.begin(), frames.end(), [](const CommFrame &a, const CommFrame &b) {
+        return a.timeStamp().microSeconds() < b.timeStamp().microSeconds();
+    });
+    QString csvPath = dir.filePath("shot_codes.csv");
+    QFile csv(csvPath);
+    QVERIFY(csv.open(QIODevice::WriteOnly));
+    csv.write("P0420,Catalyst efficiency below threshold (bank 1)\nP0301,Cylinder 1 misfire detected\n"
+              "P0171,System too lean (bank 1)\nU0123,Lost communication with yaw rate sensor module\n");
+    csv.close();
+    DashboardWindow window(&frames, dbc, 1);
+    window.resize(1100, 520);
+    window.renamePage(0, "Diagnostics");
+    DtcSettings s;
+    s.descriptionsFile = csvPath;
+    window.setDtcSettings(s);
+    DashWidgetConfig list;
+    list.type = "dtclist";
+    list.setRect(QRect(0, 0, 9, 4));
+    window.addWidget(list);
+    DashWidgetConfig rpm;
+    rpm.setRect(QRect(9, 0, 3, 2));
+    rpm.signalRefs = {ref("ENGINE", "RPM")};
+    rpm.setDecimals(0);
+    window.addWidget(rpm);
+    DashWidgetConfig gear;
+    gear.type = "indicator";
+    gear.setRect(QRect(9, 2, 3, 2));
+    gear.signalRefs = {ref("ENGINE", "Gear")};
+    window.addWidget(gear);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    const QString shots = qEnvironmentVariable("SAVVYCAN_SCREENSHOTS");
+    if (!shots.isEmpty()) window.grab().save(shots + "/dashboard-dtc.png");
 }
 
 QTEST_MAIN(TestDashboard)

@@ -21,6 +21,7 @@ README notice again (`e56f5a3`); they stay on `fork-ci` only.
 | Signal dashboard, phase 2: gauges, bars and indicator lamps, colour zones, needles that ease to new values, Duplicate, change a widget's type | `dashboard-phase2-widgets`, merged as `ee40d22` (#25) | not offered yet |
 | Signal dashboard, phase 3: live graphs, pages, drag-and-drop layout editing, a Signals panel to drag from, full screen | `dashboard-phase3-layout`, merged as `931cae0` (#26) | not offered yet |
 | Signal dashboard, phase 4: its own Dashboard menu, derived signals (formulas), log review at the time cursor, fast updates, statistic and table widgets | `dashboard-phase4`, merged as `a3432ca` (#27) | not offered yet |
+| Signal dashboard, phase 5a: a DTC list of the trouble codes in OBD-II (Mode 03/07/0A) and UDS (19 02) replies, with descriptions from a CSV | `dashboard-phase5a-dtc` | not offered yet |
 | This file and the README notice | `fork-ci` only | removed upstream (`e56f5a3`) |
 
 **Builds:** every push to `fork-ci` builds a Linux x64 AppImage and a Windows x64 package. Download them from the
@@ -158,6 +159,20 @@ LilyGO T-2CAN-FD hardware.
 ---
 
 ## Change log
+
+### 2026-12-04: signal dashboard, phase 5a (`dashboard-phase5a-dtc`)
+
+- **DTC List** under Add: the diagnostic trouble codes the ECUs report, read from the replies to requests
+  something else sends (the OBD-II Poller, the UDS Scanner, a tester); the dashboard never sends. OBD-II Mode
+  03/07/0A replies (`P0301`) and UDS `19 02` replies (`P0301-1C`, with the status in words), including replies
+  of several frames. Each row: code, description, ECU, kind or status, times seen, last seen; present codes
+  first, new ones marked, cleared ones greyed. Click a row to review the log where the code first appeared.
+  Works live, on loaded logs and at the review cursor.
+- **Options > DTC Settings**: the reply IDs read (`0x7E8`-`0x7EF` and `0x18DAF1xx` by default, plus more
+  IDs or ranges with optional extended addressing) and a CSV of code descriptions, saved in the `.sdash` file.
+- `bus_protocols/dtc_decode.*` decodes the codes with no GUI, for the OBD-II Poller to use later.
+- **Checked:** `TestDashboard` now has 91 tests, under AddressSanitizer and UBSan, in the
+  `savvycan-test:qt6.10` image. Help page updated. Not yet tried with real DTC replies or on Windows.
 
 ### 2026-11-29: signal dashboard, phase 4 (`dashboard-phase4`)
 

@@ -35,6 +35,7 @@ Adding Widgets
    - **Statistic**: one signal's value, with its lowest, average and highest over the last 60 seconds (or however
      long you set).
    - **Table**: many signals as rows of name and value, for a compact overview.
+   - **DTC List**: the diagnostic trouble codes the ECUs report (see Trouble Codes below). It needs no signal.
 2. Find the signal. The search box matches signal names, message names and comments, so typing part of a name is
    usually enough. Double-click the signal, or select it and click OK.
 3. The widget goes into the first free space on the page.
@@ -162,6 +163,59 @@ Pause
 
 **Pause** freezes the values while capture carries on. Unpause, and the dashboard catches up with the newest
 values from the frame list.
+
+
+Trouble Codes (DTCs)
+====================
+
+**Add > DTC List** adds a list of the diagnostic trouble codes (DTCs) the ECUs report. The dashboard only listens:
+it reads the replies to requests that something else sends, such as the OBD-II Poller, the UDS Scanner or a
+workshop tester on the bus. It never asks the ECUs itself, and it never clears codes.
+
+It reads:
+
+- **OBD-II** replies to Mode 03 (stored codes), Mode 07 (pending) and Mode 0A (permanent), shown as `P0301`,
+  `C0035`, `B1234` or `U0100`.
+- **UDS** replies to ReadDTCInformation by status mask (`19 02`), shown as `P0301-1C` (the code and its failure
+  type) with the status in words: failing now, pending, confirmed, warning lamp.
+
+Replies of more than one frame are put together, as long as the tester sends the flow control frames, which it
+always does.
+
+Each row is one code from one ECU: the code, its description, the ECU (the ID it replied on), its kind or status,
+how many replies it was in, and when it was last seen. Codes still present come first, most recently seen first. A
+code is present while it's in the latest reply of its kind from that ECU; a UDS code also has to be failing,
+pending or confirmed. A reply with no codes clears that ECU's codes of that kind, and cleared codes stay in the list,
+greyed. Codes first seen in the last 5 seconds have a mark beside them; a UDS code asking for the warning lamp is
+red.
+
+**Click a row** to show the log at the moment the code was first seen (see Reviewing a Log); the frame list selects
+the reply there. While reviewing, the list shows the codes as they stood at that moment.
+
+In **Properties**, **Show** can hide codes that are no longer present, and **Codes from** can show only OBD-II or
+only UDS codes.
+
+The list works on a loaded log too: open a log of a diagnostic session and every code reported in it is listed.
+
+DTC Settings
+------------
+
+**Options > DTC Settings...** sets where the dashboard looks for replies. The settings are saved in the dashboard
+file.
+
+- **Reply IDs**: OBD-II and UDS replies on `0x7E8` to `0x7EF` (11-bit) and `0x18DAF1xx` (29-bit) are read unless
+  you untick them. **More reply IDs** adds other ECUs' reply IDs in hex, as single IDs or ranges, for example
+  `0x7A8-0x7AF, 0x6F1`. Tick **Extended addressing** when those ECUs put an address byte first.
+- **Descriptions**: a CSV file of code descriptions. SavvyCAN doesn't come with any, so use one from your
+  manufacturer or make your own. Each line is `code,description`, or `code,description,ECU` for text that only
+  applies to one ECU (the ECU as its reply ID, such as `0x7E8`). Codes are written like `P0301`, or `P0301-1C` for
+  one UDS failure type; a UDS code without its own line uses its code's line. A header line, blank lines and lines
+  starting with `#` are skipped, and a description with a comma goes in double quotes:
+
+      code,description,ecu
+      P0301,Cylinder 1 misfire
+      P0420,"Catalyst efficiency below threshold, bank 1"
+      P0301,Misfire in cylinder 1 (engine ECU),0x7E8
 
 
 Derived Signals

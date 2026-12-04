@@ -546,6 +546,7 @@ void SignalHub::processFrames(const QVector<CommFrame> &frames, int from, int to
         const CommFrame &frame = frames.at(i);
         const qint64 us = frameTimeUs(frame) - offsetUs;
         if (advanceClock(newestFrameUs, us)) clearHistories(); //playback started again: so do the graphs
+        if (dtc.isActive() && dtc.feed(frame, us)) any = true; //DTC replies, whatever signals there are
         if (routes.isEmpty()) continue;
         changedDerived.clear();
         decode(frame, [&](const Route &route, double value, const QString &text) {
@@ -627,6 +628,11 @@ void SignalHub::reloadFromFrames(const QVector<CommFrame> &frames)
 
     //walk back from the newest frame until every signal has its latest value and graphs have their history
     bool any = walkBack(frames, frames.count(), frames.count(), sinceJump);
+    if (dtc.isActive()) //DTCs: every reply since the clock last jumped back, in order
+    {
+        for (int i = sinceJump; i < frames.count(); i++) dtc.feed(frames.at(i), frameTimeUs(frames.at(i)));
+        any = true;
+    }
     rebuildDerived();
     if (any) emit valuesChanged();
 }
@@ -665,6 +671,8 @@ void SignalHub::reviewFrames(const QVector<CommFrame> &frames, qint64 atUs)
     }
 
     walkBack(frames, end, historyEnd, sinceJump);
+    if (dtc.isActive()) //DTCs as they stood at the moment
+        for (int i = sinceJump; i < end; i++) dtc.feed(frames.at(i), frameTimeUs(frames.at(i)));
     rebuildDerived();
     emit valuesChanged();
 }
@@ -684,6 +692,7 @@ void SignalHub::clearValues()
         it->historyStart = 0;
     }
     newestFrameUs = 0;
+    dtc.clear();
     live = false;
     reviewing = false;
     emit valuesChanged();

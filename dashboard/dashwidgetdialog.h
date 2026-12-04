@@ -97,6 +97,8 @@ private:
     QCheckBox *smoothCheck;
     QPushButton *litButton;
     QCheckBox *showValueCheck;
+    QCheckBox *presentOnlyCheck;
+    QComboBox *dtcSourceBox;
     DashZoneEditor *zoneEdit;
     QLabel *zoneHint;
     QSpinBox *staleSpin;

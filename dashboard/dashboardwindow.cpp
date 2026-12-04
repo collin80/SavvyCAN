@@ -1,6 +1,7 @@
 #include "dashboardwindow.h"
 #include "dashboardcanvas.h"
 #include "dashwidget.h"
+#include "dashdtc.h"
 #include "dashwidgetdialog.h"
 #include "deriveddialog.h"
 #include "signalhub.h"
@@ -92,6 +93,9 @@ DashboardWindow::DashboardWindow(const QVector<CommFrame> *frames, DBCHandler *h
     fastAction->setCheckable(true);
     fastAction->setToolTip(tr("Update as frames arrive (about 50 times a second) instead of 4 times a second"));
     connect(fastAction, &QAction::toggled, this, &DashboardWindow::setFastUpdates);
+    optionsMenu->addSeparator();
+    QAction *dtcAction = optionsMenu->addAction(tr("DTC Settings..."), this, &DashboardWindow::editDtcSettings);
+    dtcAction->setToolTip(tr("Which reply IDs DTC lists read, and a file of code descriptions"));
     optionsMenu->setToolTipsVisible(true);
     optionsButton->setMenu(optionsMenu);
     toolbar->addWidget(optionsButton);
@@ -386,6 +390,7 @@ void DashboardWindow::setDashLayout(const DashLayout &newLayout)
     }
     //the formulas first, so widgets showing derived signals find them
     hub->setDerivedSignals(layout.derived);
+    applyDtcSettings(DtcSettings::fromJson(layout.dtc));
     signalTree->setDerivedSignals(layout.derived);
     reviewing = false;
     updateReviewBanner();
@@ -502,8 +507,57 @@ void DashboardWindow::removeWidget(DashWidget *widget)
     updateStatus();
 }
 
+void DashboardWindow::applyDtcSettings(const DtcSettings &s)
+{
+    hub->dtcTracker().setSettings(s);
+    DtcDescriptions descriptions;
+    dtcError.clear();
+    QString error;
+    if (!s.descriptionsFile.isEmpty() && !descriptions.load(s.descriptionsFile, &error))
+        dtcError = tr("Couldn't read the DTC descriptions %1: %2").arg(QFileInfo(s.descriptionsFile).fileName(), error);
+    hub->dtcTracker().setDescriptions(descriptions);
+}
+
+void DashboardWindow::setDtcSettings(const DtcSettings &s)
+{
+    DtcSettings defaults;
+    layout.dtc = s == defaults ? QJsonObject() : s.toJson();
+    applyDtcSettings(s);
+    setDirty(true);
+    reloadValues(); //the list again, read with the new settings
+    updateStatus();
+}
+
+DtcSettings DashboardWindow::dtcSettings() const
+{
+    return hub->dtcTracker().settings();
+}
+
+void DashboardWindow::editDtcSettings()
+{
+    DtcSettingsDialog dialog(dtcSettings(), this);
+    if (dialog.exec() != QDialog::Accepted) return;
+    if (dialog.settings() == dtcSettings() && dtcError.isEmpty()) return;
+    setDtcSettings(dialog.settings());
+}
+
+DashWidget *DashboardWindow::addDtcList()
+{
+    DashWidgetConfig cfg;
+    cfg.type = "dtclist";
+    QSize size = DashWidget::defaultSize(cfg.type);
+    QPoint spot = DashGrid::findFreeSpot(canvas()->configs(), size.width(), size.height(), canvas()->columns());
+    cfg.setRect(QRect(spot, size));
+    return addWidget(cfg);
+}
+
 void DashboardWindow::addOfType(const QString &type)
 {
+    if (type == "dtclist")
+    {
+        addDtcList(); //no signal to pick
+        return;
+    }
     SignalPickerDialog picker(dbcHandler, this);
     picker.setDerivedSignals(layout.derived);
     picker.setWindowTitle(tr("Choose a Signal for the %1").arg(DashWidget::typeName(type)));
@@ -829,6 +883,7 @@ QString DashboardWindow::statusText() const
     if (editing) parts << tr("Editing the layout: drag a widget to move it, drag its corner to resize it.");
     if (paused) parts << tr("Paused: values are frozen while capture carries on.");
     if (!openError.isEmpty()) parts << openError;
+    if (!dtcError.isEmpty()) parts << dtcError;
 
     QStringList notLoaded;
     for (const QString &file : currentLayout().usedDbcFiles())

@@ -64,6 +64,11 @@ struct DashWidgetConfig
     bool showValue() const { return extra.value("showValue").toBool(true); } //indicator text under the lamp
     void setShowValue(bool show) { extra["showValue"] = show; }
     //graph time span; a statistic's too (60 s unless set)
+    //DTC list: only codes still present, and which kinds ("all", "obd", "uds")
+    bool presentOnly() const { return extra.value("presentOnly").toBool(false); }
+    void setPresentOnly(bool on) { extra["presentOnly"] = on; }
+    QString dtcSource() const { return extra.value("dtcSource").toString("all"); }
+    void setDtcSource(const QString &source) { extra["dtcSource"] = source; }
     int windowSeconds() const
     {
         return std::clamp(extra.value("seconds").toInt(type == "stats" ? 60 : 30), 1, 3600);
@@ -124,6 +129,7 @@ struct DashLayout
     QStringList dbcFiles; //DBC files the signals come from, written on save so a missing one can be named
     QList<DashPage> pages;
     QList<DerivedSignal> derived;
+    QJsonObject dtc; //DTC settings (DtcSettings::toJson); empty for the defaults
     QJsonObject extra;
 
     static DashLayout blank(); //one empty page

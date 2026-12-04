@@ -208,6 +208,7 @@ DashWidgetDialog::DashWidgetDialog(const DashWidgetConfig &config, DBCHandler *h
     if (!config.signalRefs.isEmpty()) buses = std::max(buses, config.signalRefs.first().bus + 1);
     for (int b = 0; b < buses; b++) busBox->addItem(tr("Bus %1 only").arg(b), b);
     form->addRow(tr("Bus:"), busBox);
+    rows["bus"] = busBox;
 
     titleEdit = new QLineEdit(config.title, this);
     form->addRow(tr("Title:"), titleEdit);
@@ -292,6 +293,18 @@ DashWidgetDialog::DashWidgetDialog(const DashWidgetConfig &config, DBCHandler *h
     form->addRow(tr("Value:"), showValueCheck);
     rows["showValue"] = showValueCheck;
 
+    presentOnlyCheck = new QCheckBox(tr("Only codes still present"), this);
+    presentOnlyCheck->setChecked(config.presentOnly());
+    form->addRow(tr("Show:"), presentOnlyCheck);
+    rows["presentOnly"] = presentOnlyCheck;
+    dtcSourceBox = new QComboBox(this);
+    dtcSourceBox->addItem(tr("OBD-II and UDS"), "all");
+    dtcSourceBox->addItem(tr("OBD-II only (Mode 03, 07, 0A)"), "obd");
+    dtcSourceBox->addItem(tr("UDS only (19 02)"), "uds");
+    dtcSourceBox->setCurrentIndex(std::max(0, dtcSourceBox->findData(config.dtcSource())));
+    form->addRow(tr("Codes from:"), dtcSourceBox);
+    rows["dtcSource"] = dtcSourceBox;
+
     auto *zoneBox = new QWidget(this);
     auto *zoneLayout = new QVBoxLayout(zoneBox);
     zoneLayout->setContentsMargins(0, 0, 0, 0);
@@ -312,6 +325,7 @@ DashWidgetDialog::DashWidgetDialog(const DashWidgetConfig &config, DBCHandler *h
     staleSpin->setValue(config.staleMs);
     staleSpin->setToolTip(tr("Grey the widget out when no new value has come for this long"));
     form->addRow(tr("Stale after:"), staleSpin);
+    rows["stale"] = staleSpin;
 
     auto makeSpin = [this](QWidget *parent, int min, int max, int value) {
         auto *spin = new QSpinBox(parent);
@@ -395,13 +409,18 @@ void DashWidgetDialog::updateRows()
         updateSignalList();
     }
     if (!multi && !signal.isValid() && !graphSignals.isEmpty()) signal = graphSignals.first();
-    form->setRowVisible(rows["signal"], !multi);
+    const bool dtc = type == "dtclist"; //no signal: the DTCs seen
+    form->setRowVisible(rows["signal"], !multi && !dtc);
     form->setRowVisible(rows["signals"], multi);
+    form->setRowVisible(rows["bus"], !dtc);
     form->setRowVisible(rows["seconds"], graph || type == "stats");
     if (!original.extra.contains("seconds")) secondsSpin->setValue(type == "stats" ? 60 : 30); //each type's default
-    form->setRowVisible(rows["decimals"], true);
-    form->setRowVisible(rows["unit"], !graph);
-    form->setRowVisible(rows["zones"], !graph);
+    form->setRowVisible(rows["decimals"], !dtc);
+    form->setRowVisible(rows["unit"], !graph && !dtc);
+    form->setRowVisible(rows["zones"], !graph && !dtc);
+    form->setRowVisible(rows["stale"], !dtc);
+    form->setRowVisible(rows["presentOnly"], dtc);
+    form->setRowVisible(rows["dtcSource"], dtc);
     form->setRowVisible(rows["range"], dial || graph);
     form->setRowVisible(rows["sweep"], type == "gauge");
     form->setRowVisible(rows["orientation"], type == "bar");
@@ -495,7 +514,8 @@ void DashWidgetDialog::updateSignal()
     }
     zoneEdit->setRangeHint(lo, hi);
     const bool multi = graph || currentType() == "table";
-    buttons->button(QDialogButtonBox::Ok)->setEnabled(multi ? !graphSignals.isEmpty() : signal.isValid());
+    const bool needsNone = currentType() == "dtclist";
+    buttons->button(QDialogButtonBox::Ok)->setEnabled(needsNone || (multi ? !graphSignals.isEmpty() : signal.isValid()));
 }
 
 DashWidgetConfig DashWidgetDialog::config() const
@@ -505,7 +525,12 @@ DashWidgetConfig DashWidgetDialog::config() const
     cfg.type = type;
     const int bus = busBox->currentData().toInt();
     cfg.signalRefs.clear();
-    if (type == "graph" || type == "table")
+    if (type == "dtclist")
+    {
+        cfg.setPresentOnly(presentOnlyCheck->isChecked());
+        cfg.setDtcSource(dtcSourceBox->currentData().toString());
+    }
+    else if (type == "graph" || type == "table")
     {
         for (SignalRef ref : graphSignals)
         {

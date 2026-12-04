@@ -20,7 +20,8 @@ playback graph fix.
 | 3: live graph widget, drag and resize edit mode, pages | Merged: #26 → `931cae0` (2026-12-04). 73/73, with the fix for graphs during playback that restarts (tried on Windows by the user) |
 | 4: Dashboard menu, log review, derived signals, faster updates, statistic and table widgets | Merged: #27 → `a3432ca` (2026-12-04). 84/84 under ASan/UBSan. Built with defaults for the section 8 questions, which hadn't been answered |
 | Hardware and Windows checks | Not done: no phase has been tried with a live bus, and phases 1, 2 and 4 haven't been tried on Windows by hand (section 7) |
-| 5: DTCs and triggers (5a DTC list, 5b triggers, 5c DTC polling in the OBD-II Poller, 5d optional UDS polling) | Planned (2026-12-04), section 5; waits on the questions in section 8 |
+| 5a: DTC decoding, tracker and DTC list (OBD-II and UDS) | Built on `dashboard-phase5a-dtc` (2026-12-04, from `fork-ci` `b22e85e`): `TestDashboard` 91/91 under ASan/UBSan; not yet tried with real DTC replies or on Windows |
+| 5b-5f: triggers, DTC polling in the OBD-II Poller, UDS polling, J1939/KWP2000, clearing | Planned (2026-12-04), section 5 |
 | 6: widget pack (6a raw message, message rate, bit flags; 6b cell grid, XY plot, state timeline, histogram; 6c label, sparkline, several needles, compass) | Planned (2026-12-04), section 5; after phase 5 |
 | 7: controls that send frames | Not planned: written up in section 5 for a decision after phase 5 (question 10) |
 
@@ -295,52 +296,57 @@ Planned as optional items depending on section 8; all were built.
   Signal, errors, renames); derived signals saved, reopened, renamed and deleted in the window. A fourth
   screenshot, `dashboard-phase4.png`.
 
-### Phase 5: DTCs and triggers (planned, 2026-12-04)
+### Phase 5: DTCs and triggers (5a built, 2026-12-04; the rest planned)
 
 Two features that feed each other: the dashboard lists the diagnostic trouble codes (DTCs) it sees, and triggers
-react when a condition becomes true, "a new DTC" being one condition. Built in four parts, each its own branch and
-PR into `fork-ci`. Section 8 has the questions that decide the details.
+react when a condition becomes true, "a new DTC" being one condition. Each part is its own branch and PR into
+`fork-ci`. The user's answers (section 8, 2026-12-04): **OBD-II and UDS first** (J1939 and KWP2000 later, 5e),
+**clearing DTCs later** (5f), **banner and flash with an option for sound**, **a CSV of descriptions**.
 
-**Principle: the dashboard only listens.** It never sends a frame. DTCs reach it two ways: replies to requests
-someone else sends (the OBD-II Poller, the UDS Scanner, a workshop tester on the bus) and codes that are broadcast
-anyway (J1939 DM1). Asking ECUs for their codes is the OBD-II Poller's job (part 5c), which already has a
-read-only safety rule, a rate limit and ISO-TP. The poller's replies land in the frame list like any frames, so the
-dashboard picks them up with no link between the two. Clearing DTCs is not in this phase (section 8).
+**Principle: the dashboard only listens.** It never sends a frame. DTCs reach it as replies to requests someone
+else sends (the OBD-II Poller, the UDS Scanner, a workshop tester on the bus), and later (5e) as codes that are
+broadcast anyway (J1939 DM1). Asking ECUs for their codes is the OBD-II Poller's job (part 5c), which already has
+a read-only safety rule, a rate limit and ISO-TP. The poller's replies land in the frame list like any frames, so
+the dashboard picks them up with no link between the two.
 
-#### 5a: DTC decoding, tracker and DTC list widget (`dashboard-phase5a-dtc`)
+#### 5a: DTC decoding, tracker and DTC list widget (`dashboard-phase5a-dtc`, built 2026-12-04)
 
 - **Decoding** (`bus_protocols/dtc_decode.{h,cpp}`, no GUI, so the OBD-II Poller can use it too):
 
   | Source | Reply | Records | Shown as |
   |---|---|---|---|
-  | OBD-II stored, pending, permanent | `43`, `47`, `4A` + count | 2 bytes each | `P0301`, `C0035`, `B1234`, `U0100` |
-  | UDS ReadDTCInformation, by status mask | `59 02` + availability mask | 3-byte DTC + status byte | `P0301-1C` (ISO 15031-6 style, with the failure type byte) and the raw `0x03011C`; status bits as words: test failed, pending, confirmed, warning lamp |
-  | KWP2000 read DTCs by status | `58` + count | 2-byte DTC + status byte | as OBD-II, plus status |
-  | J1939 DM1 (active) and DM2 (previously active) | PGN 65226 / 65227, broadcast | lamp status, then 4-byte SPN/FMI/OC records | `SPN 110 FMI 0`, occurrence count, lamps |
+  | OBD-II stored, pending, permanent | `43`, `47`, `4A`, with or without a count | 2 bytes each (`0000` padding skipped) | `P0301`, `C0035`, `B1234`, `U0100` |
+  | UDS ReadDTCInformation, by status mask | `59 02` + availability mask | 3-byte DTC + status byte | `P0301-1C` (the code and its failure type byte); status bits as words: failing now, pending, confirmed, warning lamp |
 
-- **Where replies come from:** ISO-TP from a set of reply IDs. The defaults are the OBD-II replies `0x7E8`-`0x7EF`
-  and `0x18DAF1xx`. Extra IDs or ranges, and extended addressing, are added in the dashboard's DTC settings (saved in
-  the `.sdash` file), for manufacturer UDS ECUs. J1939 from `0x18FECAxx`/`0x18FECBxx` and their multi-packet
-  transport (TP.BAM `0xECFF`/`0xEBFF`).
-- **ISO-TP reassembly:** a small passive one of our own in the tracker. It never sends flow control; the tester
-  that asked does. `ISOTP_HANDLER` is built for a live stream with flow control. The tracker also has to scan a
-  loaded list in one pass, which is simpler to get right with a stateless helper. It is tested against the same
-  frames as `ISOTP_HANDLER`.
-- **Tracker** (`dashboard/dtctracker.{h,cpp}`, owned by the window next to the hub). One entry per code per ECU
-  per kind holds first seen, last seen, times seen, status, and whether it is present. A code is present while
-  it's in the latest reply of its kind from that ECU. A reply with no codes clears them, and a DM1 that stops for
-  3 s goes stale. It follows the hub's frame paths: live batches, fast updates, `-1`/`-2`, and log review, where
-  it shows the codes as they stood at the cursor. Unlike the hub's backwards walk it scans the whole list forwards.
-  That stays cheap because only frames from reply IDs are looked at.
-- **DTC list widget** (`dtclist`): a table of code, description, ECU, kind/status, first and last seen, times and
-  present. New codes are highlighted for a few seconds, and cleared ones greyed. It can filter by ECU, kind and
-  present only. Clicking a row reviews the log at the moment the code was first seen.
-- **Descriptions:** none built in, because generic code texts come from SAE J2012 and ISO 15031-6 and their reuse
-  terms are unclear. Instead the user loads a CSV (`code,description[,ecu]`) in the DTC settings, one file per
-  manufacturer if wanted. Codes without one show only the code.
-- Tests: decoding each source from captured byte strings (single and multi-frame, 11 and 29-bit, J1939 BAM,
-  malformed and short replies); the tracker (present and cleared, counts, DM1 going stale, a live stream giving
-  the same list as a reload of the same frames, review at a cursor); the widget; settings round trip.
+- **Where replies come from:** ISO-TP from a set of reply IDs: `0x7E8`-`0x7EF` and `0x18DAF1xx` by default, plus
+  extra IDs or ranges, with or without extended addressing, in **Options > DTC Settings** (saved in the `.sdash`
+  file as `dtc`), for manufacturer UDS ECUs.
+- **ISO-TP reassembly** (`IsoTpListener`, in `dtc_decode`): passive, never sends flow control (the tester that asked
+  does). Single, first and consecutive frames, CAN FD lengths, per bus and ID; a missed frame drops the message.
+  Chosen over `ISOTP_HANDLER`, which is built for a live stream with flow control, because the tracker also scans a
+  loaded list in one pass.
+- **Tracker** (`dashboard/dtctracker.{h,cpp}`), owned by the `SignalHub` so it follows every frame path the values
+  do: live batches, fast updates, `-1`/`-2`, and log review (the codes as they stood at the cursor). On a reload it
+  reads the list forwards from the last time the clock jumped back, looking only at frames from reply IDs. It does
+  nothing while no DTC list uses it. One entry per code per ECU per kind: first seen, last seen, times seen, latest
+  status, present. Present means in the latest reply of its kind from that ECU, and for UDS also failing, pending
+  or confirmed. A reply with no codes clears that ECU's codes of that kind.
+- **DTC list widget** (`dtclist`, Add > DTC List; no signal): code, description, ECU, kind or status, times, last
+  seen, with columns dropped as it narrows. Present codes come first, most recently seen first. Codes first seen in
+  the last 5 s are marked, a UDS code asking for the warning lamp is red, and cleared ones are greyed. Properties:
+  present only, and OBD-II, UDS or both. Clicking a row reviews the log at the moment the code was first seen and
+  sends the time to the frame list.
+- **Descriptions:** none built in (the generic code texts' reuse terms are unclear). A CSV the user loads
+  (`code,description[,ecu]`, quotes, header and `#` comments allowed). `P0301-1C` falls back to `P0301`, and an
+  ECU's own line wins over a general one. A file that can't be read is named in the status line.
+- Tests: 7 more in `TestDashboard` (91 in all): decoding (count and no count, padding, every letter, UDS records and
+  status words, cut-short and non-DTC replies); the ISO-TP listener (single, multi-frame, flow control skipped,
+  missed frames, two ECUs and two buses at once, CAN FD, extended addressing); settings (reply IDs, ranges, round
+  trip); descriptions (quotes, ECU-specific lines, fallback, bad lines, files); the tracker (a session with a
+  two-frame UDS reply: present and cleared, counts, a reload giving the same list as live, review at a moment,
+  extra IDs with extended addressing, 29-bit, nothing while unused); the widget (order, filters, Properties rows,
+  descriptions, a real click reviewing the right moment, save and reopen, a bad file, the settings dialog). A
+  screenshot, `dashboard-dtc.png`.
 
 #### 5b: triggers, alerts and the event log (`dashboard-phase5b-triggers`)
 
@@ -353,8 +359,9 @@ dashboard picks them up with no link between the two. Clearing DTCs is not in th
   - Worked out in the hub with derived signals, on every frame whose signals it uses, so with or without fast
     updates it sees every value, not only the 4-a-second updates.
 - **Actions:**
-  - **Alert**: a banner in the dashboard (info, warning or alarm colour), optional sound, optional flash of a
-    chosen widget, and an entry in the event log. Alerts stay until acknowledged, or go after N s.
+  - **Alert**: a banner in the dashboard (info, warning or alarm colour), a flash of a chosen widget, and an
+    entry in the event log; a sound is an option per trigger, off by default (the user's answer). Alerts stay
+    until acknowledged, or go after N s.
   - **Log marker**: `MainWindow::addMarkerAt()` (log notes), through a callback the window is given, as help
     is, so the window still knows nothing about MainWindow.
   - **Show page**: switch to a named page, such as a Faults page.
@@ -389,7 +396,27 @@ dashboard picks them up with no link between the two. Clearing DTCs is not in th
 
 - ReadDTCInformation `19 02 <mask>` to a list of ECUs the user enters (request and reply IDs, addressing). This is
   read-only, but it is UDS and goes to manufacturer ECUs, so it is a separate, explicit opt-in. Where it lives (the
-  OBD-II Poller, or a small DTC poller of its own) is decided after 5a to 5c, depending on section 8.
+  OBD-II Poller, or a small DTC poller of its own) is decided after 5a to 5c. With UDS a focus, it's worth doing
+  soon after 5c.
+
+#### 5e (later): J1939 and KWP2000 DTCs
+
+- J1939 DM1 (active) and DM2 (previously active), PGN 65226/65227: broadcast, so no requests are needed. Lamp
+  status, then 4-byte SPN/FMI/occurrence records, shown as `SPN 110 FMI 0`. Single frames and the multi-packet
+  transport (TP.BAM `0xECFF`/`0xEBFF`). A DM1 that stops for 3 s goes stale.
+- KWP2000 read DTCs by status (`18` → `58`): a count, then 2-byte codes with a status byte.
+- Both slot into `dtc_decode` and the tracker as new kinds; the list's "Codes from" gets them as choices.
+
+#### 5f (later): clearing DTCs
+
+- The user wants clearing, later. It changes what the ECU has stored, so it's a deliberate, separate action, never
+  automatic and never from a trigger: OBD-II Mode 04 and UDS ClearDiagnosticInformation (`14 FF FF FF`, or one
+  group).
+- In the OBD-II Poller (which sends; the dashboard still only listens), behind a confirmation that names the ECU
+  and says the codes and freeze frames will be gone. The poller's allowlist keeps refusing Mode 04 for everything
+  else, so only this one path can send it.
+- A "Clear..." in the DTC list's right-click menu could open the poller's clear dialog for that ECU, without
+  sending anything itself.
 
 ### Phase 6: widget pack (planned, 2026-12-04)
 
@@ -521,14 +548,12 @@ Questions 1 to 4 were never answered; phase 4 settled them with defaults, which 
 5. **Still open:** any widget types missing? Phase 5 adds the DTC list and event log, and phase 6 has twelve more
    (section 5). Anything else named here joins phase 6; anything in phase 6 you don't need can be dropped.
 
-For phase 5:
+For phase 5 (answered 2026-12-04):
 
-6. **Which diagnostics do your vehicles use?** Generic OBD-II, UDS on manufacturer ECUs (which reply IDs and
-   addressing; BMW, for example, uses extended addressing), J1939, KWP2000? 5a decodes all four, but this decides
-   the default reply IDs and what gets tested on real data first.
-7. **Clearing DTCs:** never (the plan), or later as a separate, confirmed action in the OBD-II Poller?
-8. **Alert sound:** wanted, or the banner and flash only?
-9. **Descriptions:** is a user-loaded CSV enough, or is there a manufacturer list you already have in some format?
+6. ~~Which diagnostics?~~ **OBD-II and UDS first**; J1939 and KWP2000 later (5e).
+7. ~~Clearing DTCs?~~ **Later**, as a separate, confirmed action (5f).
+8. ~~Alert sound?~~ **Banner and flash, with an option for sound** (5b).
+9. ~~Descriptions?~~ **A CSV** (built in 5a).
 
 For phases 6 and 7:
 
@@ -545,8 +570,9 @@ In order:
 
 1. **Try it on hardware and on Windows** (section 7). This is the one thing standing between "built and tested
    in Docker" and done. Anything found becomes a fix PR into `fork-ci`.
-2. **Answer questions 6 to 9** (section 8), then build phase 5 in order: 5a (DTC list), 5b (triggers), 5c (DTC
-   polling in the OBD-II Poller), then 5d if wanted. 5a and 5b can be built while the hardware checks happen.
+2. **Phase 5** in order: 5a (DTC list, built), 5b (triggers), 5c (DTC polling in the OBD-II Poller), 5d (UDS
+   polling), then 5e (J1939, KWP2000) and 5f (clearing). Trying 5a on a car with the OBD-II Poller or UDS Scanner
+   asking for codes would show how real replies look before 5c.
 3. **Phase 6**, the widget pack, after phase 5. Questions 5 and 11 trim it and set its order.
 4. **Decide on phase 7** (question 10). Nothing in it gets built without that decision.
 5. **Tidy up:** delete the merged branches `dashboard-phase1`, `dashboard-phase2-widgets`,

@@ -1,6 +1,7 @@
 #include "dashwidget.h"
 #include "dashgauges.h"
 #include "dashgraph.h"
+#include "dashdtc.h"
 #include "dashpanels.h"
 #include <QContextMenuEvent>
 #include <QHelpEvent>
@@ -279,6 +280,7 @@ QString DashWidget::titleText() const
     if (!cfg.title.isEmpty()) return cfg.title;
     QStringList names;
     for (const SignalRef &ref : cfg.signalRefs) names << ref.displayName();
+    if (names.isEmpty() && cfg.type == "dtclist") return tr("Trouble codes (DTCs)");
     return names.join(", ");
 }
 
@@ -294,7 +296,7 @@ bool DashWidget::isMissing() const
 
 QStringList DashWidget::types()
 {
-    return {"value", "gauge", "bar", "indicator", "graph", "stats", "table"};
+    return {"value", "gauge", "bar", "indicator", "graph", "stats", "table", "dtclist"};
 }
 
 QString DashWidget::typeName(const QString &type)
@@ -306,6 +308,7 @@ QString DashWidget::typeName(const QString &type)
     if (type == "graph") return tr("Graph");
     if (type == "stats") return tr("Statistic");
     if (type == "table") return tr("Table");
+    if (type == "dtclist") return tr("DTC List");
     return type;
 }
 
@@ -317,6 +320,7 @@ QSize DashWidget::defaultSize(const QString &type)
     if (type == "indicator") return QSize(2, 2);
     if (type == "stats") return QSize(3, 3);
     if (type == "table") return QSize(4, 4);
+    if (type == "dtclist") return QSize(8, 4);
     return QSize(3, 2);
 }
 
@@ -328,6 +332,7 @@ DashWidget *DashWidget::create(const DashWidgetConfig &config, SignalHub *hub, Q
     if (config.type == "graph") return new GraphWidget(config, hub, parent);
     if (config.type == "stats") return new StatsWidget(config, hub, parent);
     if (config.type == "table") return new TableWidget(config, hub, parent);
+    if (config.type == "dtclist") return new DtcListWidget(config, hub, parent);
     //value, and unknown types (from a newer version) so the file keeps them on save
     return new ValueWidget(config, hub, parent);
 }

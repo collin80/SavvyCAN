@@ -10,7 +10,7 @@ namespace {
 //fields read into named members; everything else stays in extra
 const QStringList widgetKeys = {"type", "x", "y", "w", "h", "title", "signals", "staleMs"};
 const QStringList pageKeys = {"name", "columns", "widgets"};
-const QStringList layoutKeys = {"format", "version", "dbcFiles", "pages", "derived"};
+const QStringList layoutKeys = {"format", "version", "dbcFiles", "pages", "derived", "dtc"};
 const QStringList derivedKeys = {"name", "expression", "unit", "inputs", "min", "max"};
 
 QJsonObject without(const QJsonObject &obj, const QStringList &keys)
@@ -238,6 +238,7 @@ QByteArray DashLayout::toJson() const
     QJsonArray list;
     for (const DashPage &page : pages) list.append(page.toJson());
     obj["pages"] = list;
+    if (!dtc.isEmpty()) obj["dtc"] = dtc;
     if (!derived.isEmpty())
     {
         QJsonArray formulas;
@@ -291,6 +292,7 @@ bool DashLayout::fromJson(const QByteArray &data, QString *error)
         for (const DerivedSignal &other : loaded.derived) taken = taken || other.name == d.name;
         if (!d.name.isEmpty() && !taken) loaded.derived.append(d); //names are what widgets refer to them by
     }
+    loaded.dtc = obj.value("dtc").toObject();
     loaded.extra = without(obj, layoutKeys);
     *this = loaded;
     return true;

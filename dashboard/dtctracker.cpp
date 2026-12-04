@@ -1,0 +1,267 @@
+#include "dtctracker.h"
+#include <QFile>
+#include <QJsonArray>
+#include <QObject>
+#include <QRegularExpression>
+#include <QStringList>
+#include <algorithm>
+
+// ---------- settings ----------
+
+bool DtcSettings::isReplyId(quint32 id, bool extendedFrame) const
+{
+    if (obd11Bit && !extendedFrame && id >= 0x7E8 && id <= 0x7EF) return true;
+    if (obd29Bit && extendedFrame && (id & 0x1FFFFF00U) == 0x18DAF100U) return true;
+    for (const auto &range : extraIds)
+        if (id >= range.first && id <= range.second) return true;
+    return false;
+}
+
+bool DtcSettings::usesExtendedAddressing(quint32 id, bool extendedFrame) const
+{
+    if (!extendedAddressing) return false;
+    //only the extra IDs: OBD-II replies never use it
+    if (obd11Bit && !extendedFrame && id >= 0x7E8 && id <= 0x7EF) return false;
+    if (obd29Bit && extendedFrame && (id & 0x1FFFFF00U) == 0x18DAF100U) return false;
+    return true;
+}
+
+QString DtcSettings::extraIdsText() const
+{
+    QStringList parts;
+    for (const auto &range : extraIds)
+    {
+        QString from = "0x" + QString::number(range.first, 16).toUpper();
+        parts << (range.first == range.second ? from : from + "-0x" + QString::number(range.second, 16).toUpper());
+    }
+    return parts.join(", ");
+}
+
+bool DtcSettings::parseExtraIds(const QString &text, QList<QPair<quint32, quint32>> *out, QString *error)
+{
+    QList<QPair<quint32, quint32>> ranges;
+    auto number = [](QString s, quint32 *v) {
+        s = s.trimmed();
+        bool ok = false;
+        if (s.startsWith("0x", Qt::CaseInsensitive)) *v = s.mid(2).toUInt(&ok, 16);
+        else *v = s.toUInt(&ok, 16); //IDs are written in hex
+        return ok && *v <= 0x1FFFFFFFU;
+    };
+    for (const QString &part : text.split(QRegularExpression("[,;\\s]+"), Qt::SkipEmptyParts))
+    {
+        const QStringList ends = part.split('-');
+        quint32 from = 0, to = 0;
+        if (ends.size() > 2 || !number(ends.first(), &from) || !number(ends.last(), &to))
+        {
+            if (error) *error = QObject::tr("\"%1\" isn't an ID or a range of IDs (write 0x7A8 or 0x7A8-0x7AF)").arg(part);
+            return false;
+        }
+        if (to < from) std::swap(from, to);
+        ranges.append({from, to});
+    }
+    *out = ranges;
+    return true;
+}
+
+QJsonObject DtcSettings::toJson() const
+{
+    QJsonObject obj;
+    obj["obd11Bit"] = obd11Bit;
+    obj["obd29Bit"] = obd29Bit;
+    if (!extraIds.isEmpty()) obj["extraIds"] = extraIdsText();
+    if (extendedAddressing) obj["extendedAddressing"] = true;
+    if (!descriptionsFile.isEmpty()) obj["descriptions"] = descriptionsFile;
+    return obj;
+}
+
+DtcSettings DtcSettings::fromJson(const QJsonObject &obj)
+{
+    DtcSettings s;
+    s.obd11Bit = obj.value("obd11Bit").toBool(true);
+    s.obd29Bit = obj.value("obd29Bit").toBool(true);
+    parseExtraIds(obj.value("extraIds").toString(), &s.extraIds, nullptr);
+    s.extendedAddressing = obj.value("extendedAddressing").toBool(false);
+    s.descriptionsFile = obj.value("descriptions").toString();
+    return s;
+}
+
+// ---------- descriptions ----------
+
+static QStringList csvFields(const QString &line)
+{
+    QStringList fields;
+    QString field;
+    bool quoted = false;
+    for (int i = 0; i < line.size(); i++)
+    {
+        const QChar c = line[i];
+        if (quoted)
+        {
+            if (c == '"' && i + 1 < line.size() && line[i + 1] == '"') { field += '"'; i++; }
+            else if (c == '"') quoted = false;
+            else field += c;
+        }
+        else if (c == '"') quoted = true;
+        else if (c == ',') { fields << field.trimmed(); field.clear(); }
+        else field += c;
+    }
+    fields << field.trimmed();
+    return fields;
+}
+
+bool DtcDescriptions::load(const QString &path, QString *error)
+{
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly | QIODevice::Text))
+    {
+        if (error) *error = file.errorString();
+        return false;
+    }
+    return parse(QString::fromUtf8(file.readAll()), error);
+}
+
+bool DtcDescriptions::parse(const QString &text, QString *error)
+{
+    QHash<QString, QList<Item>> loaded;
+    static const QRegularExpression codePattern("^[PCBU][0-3][0-9A-F]{3}(-[0-9A-F]{2})?$");
+    int lineNo = 0;
+    for (const QString &raw : text.split('\n'))
+    {
+        lineNo++;
+        const QString line = raw.trimmed();
+        if (line.isEmpty() || line.startsWith('#')) continue;
+        const QStringList f = csvFields(line);
+        const QString code = f.value(0).toUpper();
+        if (!codePattern.match(code).hasMatch())
+        {
+            if (loaded.isEmpty() && lineNo <= 1) continue; //a header line
+            if (error) *error = QObject::tr("Line %1: \"%2\" isn't a code like P0301 or P0301-1C").arg(lineNo).arg(f.value(0));
+            return false;
+        }
+        Item item;
+        item.text = f.value(1);
+        const QString ecu = f.value(2);
+        if (!ecu.isEmpty())
+        {
+            bool ok = false;
+            quint32 id = ecu.startsWith("0x", Qt::CaseInsensitive) ? ecu.mid(2).toUInt(&ok, 16) : ecu.toUInt(&ok, 16);
+            if (!ok)
+            {
+                if (error) *error = QObject::tr("Line %1: \"%2\" isn't an ECU reply ID").arg(lineNo).arg(ecu);
+                return false;
+            }
+            item.ecu = id;
+        }
+        loaded[code].append(item);
+    }
+    byCode = loaded;
+    return true;
+}
+
+int DtcDescriptions::count() const
+{
+    int n = 0;
+    for (const auto &items : byCode) n += items.size();
+    return n;
+}
+
+QString DtcDescriptions::find(const QString &code, quint32 ecu) const
+{
+    auto it = byCode.constFind(code);
+    if (it == byCode.constEnd()) return QString();
+    for (const Item &item : *it)
+        if (item.ecu == qint64(ecu)) return item.text;
+    for (const Item &item : *it)
+        if (item.ecu < 0) return item.text;
+    return QString();
+}
+
+QString DtcDescriptions::lookup(const DtcDecode::Dtc &dtc, quint32 ecu) const
+{
+    if (byCode.isEmpty()) return QString();
+    QString text = find(dtc.text(), ecu);
+    if (text.isEmpty() && dtc.baseText() != dtc.text()) text = find(dtc.baseText(), ecu);
+    return text;
+}
+
+// ---------- tracker ----------
+
+void DtcTracker::setSettings(const DtcSettings &s)
+{
+    config = s;
+    addressed.setExtendedAddressing(true);
+    clear();
+}
+
+void DtcTracker::clear()
+{
+    table.clear();
+    plain.reset();
+    addressed.reset();
+    replies = 0;
+}
+
+bool DtcTracker::feed(const CommFrame &frame, qint64 frameUs)
+{
+    const quint32 id = frame.frameId();
+    const bool ext = frame.hasExtendedFrameFormat();
+    if (!config.isReplyId(id, ext)) return false;
+    QByteArray message;
+    IsoTpListener &listener = config.usesExtendedAddressing(id, ext) ? addressed : plain;
+    if (!listener.feed(frame.getBus(), id, frame.payload(), &message)) return false;
+    DtcDecode::Reply reply;
+    if (!DtcDecode::decode(message, &reply)) return false;
+    apply(frame.getBus(), id, reply, frameUs);
+    return true;
+}
+
+void DtcTracker::apply(int bus, quint32 ecu, const DtcDecode::Reply &reply, qint64 frameUs)
+{
+    replies++;
+    //the latest reply of a kind from an ECU says what's present now
+    for (DtcEntry &e : table)
+        if (e.bus == bus && e.ecu == ecu && e.dtc.kind == reply.kind) e.present = false;
+    for (const DtcDecode::Dtc &dtc : reply.dtcs)
+    {
+        Key key{bus, ecu, dtc.kind, dtc.code};
+        auto it = table.find(key);
+        if (it == table.end())
+        {
+            DtcEntry entry;
+            entry.dtc = dtc;
+            entry.ecu = ecu;
+            entry.bus = bus;
+            entry.firstUs = frameUs;
+            it = table.insert(key, entry);
+        }
+        it->dtc.status = dtc.status;
+        it->lastUs = frameUs;
+        it->count++;
+        it->present = dtc.kind != DtcDecode::Kind::Uds || DtcDecode::udsIsActive(dtc.status);
+    }
+}
+
+QList<DtcEntry> DtcTracker::entries() const
+{
+    QList<DtcEntry> list;
+    list.reserve(table.size());
+    for (const DtcEntry &e : table)
+    {
+        DtcEntry copy = e;
+        copy.description = descriptions.lookup(e.dtc, e.ecu);
+        list.append(copy);
+    }
+    std::sort(list.begin(), list.end(), [](const DtcEntry &a, const DtcEntry &b) {
+        if (a.firstUs != b.firstUs) return a.firstUs < b.firstUs;
+        if (a.ecu != b.ecu) return a.ecu < b.ecu;
+        return a.dtc.code < b.dtc.code;
+    });
+    return list;
+}
+
+int DtcTracker::presentCount() const
+{
+    int n = 0;
+    for (const DtcEntry &e : table) n += e.present ? 1 : 0;
+    return n;
+}

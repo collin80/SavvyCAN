@@ -108,6 +108,9 @@ SOURCES += main.cpp\
     re/obd2window.cpp \
     dashboard/dashboardcanvas.cpp \
     dashboard/dashboardwindow.cpp \
+    dashboard/dashdtc.cpp \
+    dashboard/dtctracker.cpp \
+    bus_protocols/dtc_decode.cpp \
     dashboard/dashexpr.cpp \
     dashboard/dashgauges.cpp \
     dashboard/dashgraph.cpp \
@@ -244,6 +247,9 @@ HEADERS  += mainwindow.h \
     re/obd2window.h \
     dashboard/dashboardcanvas.h \
     dashboard/dashboardwindow.h \
+    dashboard/dashdtc.h \
+    dashboard/dtctracker.h \
+    bus_protocols/dtc_decode.h \
     dashboard/dashexpr.h \
     dashboard/dashgauges.h \
     dashboard/dashgraph.h \

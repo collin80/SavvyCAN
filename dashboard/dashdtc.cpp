@@ -1,0 +1,373 @@
+#include "dashdtc.h"
+#include <QCheckBox>
+#include <QDialogButtonBox>
+#include <QFileDialog>
+#include <QFileInfo>
+#include <QFormLayout>
+#include <QHBoxLayout>
+#include <QLabel>
+#include <QLineEdit>
+#include <QMouseEvent>
+#include <QPainter>
+#include <QPushButton>
+#include <QVBoxLayout>
+#include <algorithm>
+
+namespace {
+QString ecuText(quint32 ecu)
+{
+    return "0x" + QString::number(ecu, 16).toUpper();
+}
+
+QString statusText(const DtcEntry &e)
+{
+    if (!e.present) return QObject::tr("cleared");
+    if (e.dtc.kind == DtcDecode::Kind::Uds)
+    {
+        QString words = DtcDecode::udsStatusText(e.dtc.status);
+        return words.isEmpty() ? DtcDecode::kindName(e.dtc.kind) : words;
+    }
+    return DtcDecode::kindName(e.dtc.kind);
+}
+
+QString secondsText(qint64 us)
+{
+    return QString::number(double(us) / 1e6, 'f', 1) + " s";
+}
+}
+
+// ---------- widget ----------
+
+DtcListWidget::DtcListWidget(const DashWidgetConfig &config, SignalHub *hub, QWidget *parent)
+    : DashWidget(config, hub, parent)
+{
+    if (hub) hub->dtcTracker().addUser();
+}
+
+DtcListWidget::~DtcListWidget()
+{
+    if (hub) hub->dtcTracker().removeUser();
+}
+
+void DtcListWidget::aboutToDetach()
+{
+    if (hub) hub->dtcTracker().removeUser();
+}
+
+QList<DtcEntry> DtcListWidget::rows() const
+{
+    QList<DtcEntry> list;
+    if (!hub) return list;
+    const QString source = cfg.dtcSource();
+    for (const DtcEntry &e : hub->dtcTracker().entries())
+    {
+        if (cfg.presentOnly() && !e.present) continue;
+        const bool uds = e.dtc.kind == DtcDecode::Kind::Uds;
+        if ((source == "obd" && uds) || (source == "uds" && !uds)) continue;
+        list.append(e);
+    }
+    //present ones first, then the most recently seen
+    std::stable_sort(list.begin(), list.end(), [](const DtcEntry &a, const DtcEntry &b) {
+        if (a.present != b.present) return a.present;
+        return a.lastUs > b.lastUs;
+    });
+    return list;
+}
+
+int DtcListWidget::rowAt(const QPoint &pos) const
+{
+    if (pos.y() < firstRowTop || rowHeight <= 0) return -1;
+    int row = (pos.y() - firstRowTop) / rowHeight;
+    return row < shown ? row : -1;
+}
+
+void DtcListWidget::paintEvent(QPaintEvent *event)
+{
+    QFrame::paintEvent(event);
+    QPainter p(this);
+    p.setRenderHint(QPainter::TextAntialiasing);
+    QRect area = paintTitle(p, contentsRect().adjusted(8, 4, -8, -6));
+    shown = 0;
+    if (area.width() < 20 || area.height() < 10) return;
+
+    const QList<DtcEntry> list = rows();
+    QFontMetrics fm(font());
+    p.setFont(font());
+    rowHeight = fm.height() + 6;
+
+    if (list.isEmpty())
+    {
+        p.setPen(dimColour());
+        p.drawText(area, Qt::AlignCenter | Qt::TextWordWrap,
+                   hub && hub->dtcTracker().replyCount() > 0
+                       ? tr("No DTCs: the ECUs that replied have none")
+                       : tr("No DTC replies seen yet. Replies to OBD-II Mode 03, 07 and 0A and to UDS 19 02 requests "
+                            "(from the OBD-II Poller, the UDS Scanner or a tester) show here."));
+        return;
+    }
+
+    //columns, dropped from the right as the widget gets narrower
+    struct Column { QString header; int width; };
+    int codeW = fm.horizontalAdvance("P0000-00") + 12;
+    int ecuW = fm.horizontalAdvance("0x7E8") + 12, statusW = fm.horizontalAdvance(tr("Status")) + 12;
+    for (const DtcEntry &e : list)
+    {
+        codeW = std::max(codeW, fm.horizontalAdvance(e.dtc.text()) + 12);
+        ecuW = std::max(ecuW, fm.horizontalAdvance(ecuText(e.ecu)) + 12);
+        statusW = std::max(statusW, fm.horizontalAdvance(statusText(e)) + 12);
+    }
+    statusW = std::min(statusW, area.width() / 3);
+    const int timesW = fm.horizontalAdvance("×9999") + 12;
+    const int lastW = fm.horizontalAdvance("99999.9 s") + 12;
+    bool showDesc = true, showEcu = true, showTimes = true, showLast = true;
+    auto fixed = [&]() {
+        return codeW + statusW + (showEcu ? ecuW : 0) + (showTimes ? timesW : 0) + (showLast ? lastW : 0);
+    };
+    if (fixed() + 80 > area.width()) showLast = false;
+    if (fixed() + 80 > area.width()) showTimes = false;
+    if (fixed() + 60 > area.width()) showDesc = false;
+    if (fixed() > area.width()) showEcu = false;
+    const int markW = 5; //room for the "new" mark left of the code
+    const int descW = showDesc ? area.width() - fixed() - markW : 0;
+
+    //header
+    QColor headerColour = textColour();
+    headerColour.setAlphaF(0.5);
+    const int headerTop = area.top();
+    auto drawRow = [&](int top, const QStringList &texts, const QList<int> &widths, const QList<QColor> &colours) {
+        int cx = area.left() + markW;
+        for (int i = 0; i < texts.size(); i++)
+        {
+            p.setPen(colours[i]);
+            QRect r(cx + 3, top, widths[i] - 6, rowHeight);
+            p.drawText(r, Qt::AlignLeft | Qt::AlignVCenter, fm.elidedText(texts[i], Qt::ElideRight, r.width()));
+            cx += widths[i];
+        }
+    };
+    QStringList headers{tr("Code")};
+    QList<int> widths{codeW};
+    if (showDesc) { headers << tr("Description"); widths << descW; }
+    if (showEcu) { headers << tr("ECU"); widths << ecuW; }
+    headers << tr("Status");
+    widths << statusW;
+    if (showTimes) { headers << tr("Times"); widths << timesW; }
+    if (showLast) { headers << tr("Last seen"); widths << lastW; }
+    drawRow(headerTop, headers, widths, QList<QColor>(headers.size(), headerColour));
+    QColor rule = textColour();
+    rule.setAlphaF(0.15);
+    p.setPen(rule);
+    p.drawLine(area.left(), headerTop + rowHeight, area.right(), headerTop + rowHeight);
+
+    firstRowTop = headerTop + rowHeight + 1;
+    const int fit = std::max(0, (area.bottom() - firstRowTop) / rowHeight);
+    shown = std::min(int(list.size()), fit);
+    const bool more = shown < list.size() && shown > 0;
+    if (more) shown--;
+
+    const qint64 now = hub ? hub->newestFrameTimeUs() : 0;
+    const QColor accent = palette().color(QPalette::Active, QPalette::Highlight);
+    QColor stripe = textColour();
+    stripe.setAlphaF(0.04);
+    for (int i = 0; i < shown; i++)
+    {
+        const DtcEntry &e = list[i];
+        const int top = firstRowTop + i * rowHeight;
+        if (i % 2 == 1) p.fillRect(QRect(area.left(), top, area.width(), rowHeight), stripe);
+        const bool isNew = e.present && now - e.firstUs >= 0 && now - e.firstUs < NewUs;
+        if (isNew) p.fillRect(QRect(area.left(), top + 2, 3, rowHeight - 4), accent);
+
+        QColor main = e.present ? textColour() : dimColour();
+        QColor codeColour = main;
+        if (e.present && e.dtc.kind == DtcDecode::Kind::Uds && (e.dtc.status & DtcDecode::WarningLamp))
+            codeColour = QColor(0xd0, 0x40, 0x40);
+        QColor desc = main;
+        desc.setAlphaF(main.alphaF() * 0.8);
+
+        QStringList texts{e.dtc.text()};
+        QList<QColor> colours{codeColour};
+        if (showDesc) { texts << e.description; colours << desc; }
+        if (showEcu) { texts << ecuText(e.ecu); colours << main; }
+        texts << statusText(e);
+        colours << main;
+        if (showTimes) { texts << QString("×%1").arg(e.count); colours << main; }
+        if (showLast) { texts << secondsText(e.lastUs); colours << main; }
+        drawRow(top, texts, widths, colours);
+    }
+    if (more)
+    {
+        p.setPen(dimColour());
+        p.drawText(QRect(area.left() + 3, firstRowTop + shown * rowHeight, area.width() - 6, rowHeight),
+                   Qt::AlignLeft | Qt::AlignVCenter,
+                   tr("+%n more (make the list taller)", nullptr, int(list.size() - shown)));
+    }
+}
+
+void DtcListWidget::mousePressEvent(QMouseEvent *event)
+{
+    const int row = rowAt(event->position().toPoint());
+    if (!editMode() && event->button() == Qt::LeftButton && row >= 0)
+    {
+        const QList<DtcEntry> list = rows();
+        if (row < list.size())
+        {
+            emit timeClicked(double(list[row].firstUs) / 1e6, list[row].ecu);
+            event->accept();
+            return;
+        }
+    }
+    DashWidget::mousePressEvent(event);
+}
+
+QString DtcListWidget::tooltipText() const
+{
+    if (!hub) return QString();
+    const DtcTracker &t = hub->dtcTracker();
+    QStringList lines;
+    lines << "<b>" + tr("Diagnostic trouble codes").toHtmlEscaped() + "</b>";
+    lines << tr("%n code(s) seen, %1 present", nullptr, int(t.entries().size())).arg(t.presentCount());
+    lines << tr("%n DTC reply(ies) read", nullptr, t.replyCount());
+    QStringList where;
+    if (t.settings().obd11Bit) where << "0x7E8-0x7EF";
+    if (t.settings().obd29Bit) where << "0x18DAF1xx";
+    if (!t.settings().extraIds.isEmpty()) where << t.settings().extraIdsText();
+    lines << tr("Reply IDs: %1").arg(where.isEmpty() ? tr("none") : where.join(", ")).toHtmlEscaped();
+    if (t.descriptionTable().count() > 0) lines << tr("%n description(s) loaded", nullptr, t.descriptionTable().count());
+    lines << tr("Click a code to see the log where it was first seen.");
+    return lines.join("<br>");
+}
+
+// ---------- settings dialog ----------
+
+DtcSettingsDialog::DtcSettingsDialog(const DtcSettings &s, QWidget *parent) : QDialog(parent)
+{
+    setWindowTitle(tr("DTC Settings"));
+    auto *layout = new QVBoxLayout(this);
+    auto *intro = new QLabel(tr("Where the dashboard looks for diagnostic replies. It only listens: the requests "
+                                "come from the OBD-II Poller, the UDS Scanner or a tester."), this);
+    intro->setWordWrap(true);
+    layout->addWidget(intro);
+
+    auto *form = new QFormLayout();
+    layout->addLayout(form);
+    obd11 = new QCheckBox(tr("0x7E8 to 0x7EF (OBD-II and UDS, 11-bit)"), this);
+    obd11->setChecked(s.obd11Bit);
+    obd29 = new QCheckBox(tr("0x18DAF1xx (OBD-II and UDS, 29-bit)"), this);
+    obd29->setChecked(s.obd29Bit);
+    form->addRow(tr("Reply IDs:"), obd11);
+    form->addRow(QString(), obd29);
+    extraEdit = new QLineEdit(s.extraIdsText(), this);
+    extraEdit->setPlaceholderText(tr("0x7A8-0x7AF, 0x6F1"));
+    extraEdit->setToolTip(tr("Reply IDs of other ECUs, in hex, as single IDs or ranges"));
+    form->addRow(tr("More reply IDs:"), extraEdit);
+    extendedCheck = new QCheckBox(tr("Extended addressing on these (the first data byte is an address)"), this);
+    extendedCheck->setChecked(s.extendedAddressing);
+    form->addRow(QString(), extendedCheck);
+
+    auto *fileRow = new QWidget(this);
+    auto *fileLayout = new QHBoxLayout(fileRow);
+    fileLayout->setContentsMargins(0, 0, 0, 0);
+    fileEdit = new QLineEdit(s.descriptionsFile, fileRow);
+    fileEdit->setPlaceholderText(tr("none"));
+    auto *browse = new QPushButton(tr("Browse..."), fileRow);
+    auto *none = new QPushButton(tr("None"), fileRow);
+    fileLayout->addWidget(fileEdit, 1);
+    fileLayout->addWidget(browse);
+    fileLayout->addWidget(none);
+    form->addRow(tr("Descriptions:"), fileRow);
+    fileStatus = new QLabel(this);
+    fileStatus->setWordWrap(true);
+    form->addRow(QString(), fileStatus);
+    auto *csvHelp = new QLabel(tr("<small>A CSV file with lines of <b>code,description</b>, or "
+                                  "<b>code,description,ECU</b> for one ECU's own text (ECU as its reply ID, such as "
+                                  "0x7E8). Codes like P0301, or P0301-1C for one UDS failure type. A header line and "
+                                  "lines starting with # are skipped.</small>"), this);
+    csvHelp->setWordWrap(true);
+    form->addRow(QString(), csvHelp);
+
+    errorLabel = new QLabel(this);
+    errorLabel->setStyleSheet("color: #c03c3c;");
+    errorLabel->setWordWrap(true);
+    errorLabel->hide();
+    layout->addWidget(errorLabel);
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, this);
+    layout->addWidget(buttons);
+    connect(buttons, &QDialogButtonBox::accepted, this, &DtcSettingsDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
+    connect(browse, &QPushButton::clicked, this, [this]() {
+        QString start = fileEdit->text().isEmpty() ? QString() : QFileInfo(fileEdit->text()).absolutePath();
+        QString path = QFileDialog::getOpenFileName(this, tr("DTC Descriptions"), start,
+                                                    tr("CSV files (*.csv *.txt);;All files (*)"));
+        if (!path.isEmpty()) setDescriptionsFile(path);
+    });
+    connect(none, &QPushButton::clicked, this, [this]() { setDescriptionsFile(QString()); });
+    connect(fileEdit, &QLineEdit::editingFinished, this, &DtcSettingsDialog::updateDescriptionsStatus);
+    updateDescriptionsStatus();
+    resize(560, sizeHint().height());
+}
+
+void DtcSettingsDialog::setExtraIdsText(const QString &text)
+{
+    extraEdit->setText(text);
+}
+
+void DtcSettingsDialog::setDescriptionsFile(const QString &path)
+{
+    fileEdit->setText(path);
+    updateDescriptionsStatus();
+}
+
+QString DtcSettingsDialog::descriptionsStatus() const
+{
+    return fileStatus->text();
+}
+
+void DtcSettingsDialog::updateDescriptionsStatus()
+{
+    const QString path = fileEdit->text().trimmed();
+    if (path.isEmpty())
+    {
+        fileStatus->setText(tr("Codes are shown without descriptions."));
+        return;
+    }
+    DtcDescriptions d;
+    QString error;
+    if (d.load(path, &error)) fileStatus->setText(tr("%n description(s) in the file.", nullptr, d.count()));
+    else fileStatus->setText(tr("Can't read it: %1").arg(error));
+}
+
+DtcSettings DtcSettingsDialog::settings() const
+{
+    DtcSettings s;
+    s.obd11Bit = obd11->isChecked();
+    s.obd29Bit = obd29->isChecked();
+    DtcSettings::parseExtraIds(extraEdit->text(), &s.extraIds, nullptr);
+    s.extendedAddressing = extendedCheck->isChecked();
+    s.descriptionsFile = fileEdit->text().trimmed();
+    return s;
+}
+
+QString DtcSettingsDialog::errorText() const
+{
+    QList<QPair<quint32, quint32>> ranges;
+    QString error;
+    if (!DtcSettings::parseExtraIds(extraEdit->text(), &ranges, &error)) return error;
+    const QString path = fileEdit->text().trimmed();
+    if (!path.isEmpty())
+    {
+        DtcDescriptions d;
+        if (!d.load(path, &error)) return tr("Descriptions: %1").arg(error);
+    }
+    return QString();
+}
+
+void DtcSettingsDialog::accept()
+{
+    const QString error = errorText();
+    if (!error.isEmpty())
+    {
+        errorLabel->setText(error);
+        errorLabel->show();
+        return;
+    }
+    QDialog::accept();
+}

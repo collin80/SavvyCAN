@@ -12,6 +12,7 @@
 #include "can_structs.h"
 #include "dashexpr.h"
 #include "dashlayout.h"
+#include "dtctracker.h"
 #include "signalref.h"
 
 //What a widget needs to know about a signal's definition, copied from the DBC each time the signals are
@@ -100,6 +101,10 @@ public:
     //the newest frame's time; when reviewing, the moment reviewed
     qint64 newestFrameTimeUs() const { return newestFrameUs; }
 
+    //DTCs seen in diagnostic replies (it works only while a widget uses it: DtcTracker::addUser)
+    DtcTracker &dtcTracker() { return dtc; }
+    const DtcTracker &dtcTracker() const { return dtc; }
+
     void setClock(std::function<qint64()> clock) { msClock = std::move(clock); } //for tests
 
 signals:
@@ -171,6 +176,7 @@ private:
     bool reviewing = false; //showing a moment in the list (newestFrameUs is that moment)
     QElapsedTimer elapsed;
     std::function<qint64()> msClock;
+    DtcTracker dtc;
 };
 
 #endif // SIGNALHUB_H

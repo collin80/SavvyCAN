@@ -9,6 +9,7 @@
 #include <functional>
 #include "can_structs.h"
 #include "dashlayout.h"
+#include "dtctracker.h"
 
 class QAction;
 class QLabel;
@@ -67,6 +68,11 @@ public:
     void setDerivedSignals(const QList<DerivedSignal> &list, const QHash<QString, QString> &renames = {});
     QList<DerivedSignal> derivedSignals() const { return layout.derived; }
 
+    //DTC lists: which reply IDs they read and the descriptions file (Options > DTC Settings)
+    void setDtcSettings(const DtcSettings &settings);
+    DtcSettings dtcSettings() const;
+    DashWidget *addDtcList(); //what Add > DTC List does: no signal to pick
+
     //log review: the values at a moment in the frame list, until new frames come in or Live is clicked
     void reviewAt(double seconds);
     void endReview();
@@ -105,6 +111,7 @@ public slots:
     void newDashboard();
     void openDashboard();
     void editDerivedSignals();
+    void editDtcSettings();
     void updatedFrames(int numFrames); //MainWindow::framesUpdated
     //CANConManager::framesReceived, for fast updates. offsetUs: what the frame list takes off each timestamp.
     void receivedFrames(const QVector<CommFrame> &frames, qint64 offsetUs = 0);
@@ -143,6 +150,7 @@ private:
     void repaintWidgets();
     void valuesChanged();
     void updateReviewBanner();
+    void applyDtcSettings(const DtcSettings &settings); //to the tracker, loading the descriptions
 
     const QVector<CommFrame> *modelFrames;
     DBCHandler *dbcHandler;
@@ -160,6 +168,7 @@ private:
     bool fastUpdates = false;
     bool repaintPending = false; //fast updates: values changed, repainted with the next animation step
     QString openError;
+    QString dtcError; //the descriptions file couldn't be read
 
     QSplitter *splitter;
     QWidget *signalPanel;
