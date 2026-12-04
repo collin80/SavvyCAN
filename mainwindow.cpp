@@ -695,11 +695,6 @@ void MainWindow::readUpdateableSettings()
 
     CSVAbsTime = settings.value("Main/CSVAbsTime", false).toBool();
 
-    if (settings.value("Main/FilterLabeling", false).toBool())
-        ui->listFilters->setMaximumWidth(250);
-    else
-        ui->listFilters->setMaximumWidth(175);
-
     bool showSendPanel = settings.value("Main/ShowSendPanel", true).toBool();
     ui->tableSimpleSender->setVisible(showSendPanel);
 
