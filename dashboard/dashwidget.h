@@ -74,6 +74,10 @@ public:
     //edit mode: a dashed outline and a resize grip in the corner, drawn over whatever the widget shows
     void setEditMode(bool on);
     bool editMode() const { return editing; }
+    //a trigger acted on its signals: a coloured border blinks for FlashMs
+    void flash(const QColor &colour);
+    bool isFlashing() const { return flashTicks > 0; }
+    static constexpr int FlashMs = 3000;
     static constexpr int GripSize = 14;
 
     static DashWidget *create(const DashWidgetConfig &config, SignalHub *hub, QWidget *parent = nullptr);
@@ -121,6 +125,8 @@ private:
 
     bool editing = false;
     QWidget *editOverlay = nullptr;
+    QWidget *flashOverlay = nullptr;
+    int flashTicks = 0;
 };
 
 //One signal as a number (or its value-table name) and unit, as large as the widget allows

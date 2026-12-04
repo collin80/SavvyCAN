@@ -509,6 +509,7 @@
     <addaction name="actionDashboard_Open"/>
     <addaction name="separator"/>
     <addaction name="actionDashboard_Derived"/>
+    <addaction name="actionDashboard_Triggers"/>
    </widget>
    <widget class="QMenu" name="menuSend_Frames">
     <property name="title">
@@ -762,6 +763,11 @@
   <action name="actionDashboard_Open">
    <property name="text">
     <string>Open Dashboard...</string>
+   </property>
+  </action>
+  <action name="actionDashboard_Triggers">
+   <property name="text">
+    <string>Triggers...</string>
    </property>
   </action>
   <action name="actionDashboard_Derived">

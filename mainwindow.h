@@ -296,9 +296,13 @@ private:
     void loadNotesOfLog(const QString &filename, const QString &displayName, bool writable);
     void updateLogNotesPanel();
     bool anyBusConnected() const;
-    void finishContinuousLogNotes();
+    void finishContinuousLogNotes(bool ask = true);
     bool markerTime(qint64 &timeUs) const;
     void addMarkerAt(qint64 timeUs, const QString &text, bool byNextKey);
+    //dashboard triggers: start continuous logging to a file named in advance (a number added if it exists),
+    //or stop it without asking for notes. Neither does anything when logging is already so.
+    bool startContinuousLogging(const QString &path);
+    void stopContinuousLogging();
     void saveMarkersBack();
     void applyMarkerPresets();
     void reloadMarkerPresets();

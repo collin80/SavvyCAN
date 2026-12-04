@@ -20,8 +20,9 @@ playback graph fix.
 | 3: live graph widget, drag and resize edit mode, pages | Merged: #26 → `931cae0` (2026-12-04). 73/73, with the fix for graphs during playback that restarts (tried on Windows by the user) |
 | 4: Dashboard menu, log review, derived signals, faster updates, statistic and table widgets | Merged: #27 → `a3432ca` (2026-12-04). 84/84 under ASan/UBSan. Built with defaults for the section 8 questions, which hadn't been answered |
 | Hardware and Windows checks | Not done: no phase has been tried with a live bus, and phases 1, 2 and 4 haven't been tried on Windows by hand (section 7) |
-| 5a: DTC decoding, tracker and DTC list (OBD-II and UDS) | Built on `dashboard-phase5a-dtc` (2026-12-04, from `fork-ci` `b22e85e`): `TestDashboard` 91/91 under ASan/UBSan; not yet tried with real DTC replies or on Windows |
-| 5b-5f: triggers, DTC polling in the OBD-II Poller, UDS polling, J1939/KWP2000, clearing | Planned (2026-12-04), section 5 |
+| 5a: DTC decoding, tracker and DTC list (OBD-II and UDS) | Merged: #29 → `1a2cfa7` (2026-12-04). 91/91; Fork Build CI passed (Linux, Windows, unit tests). Not yet tried with real DTC replies |
+| 5b: triggers, alerts and the event log | Built on `dashboard-phase5b-triggers` (2026-12-04, from `fork-ci` `1a2cfa7`): `TestDashboard` 98/98 under ASan/UBSan; not yet tried on Windows or with a live bus |
+| 5c-5f: DTC polling in the OBD-II Poller, UDS polling, J1939/KWP2000, clearing | Planned (2026-12-04), section 5 |
 | 6: widget pack (6a raw message, message rate, bit flags; 6b cell grid, XY plot, state timeline, histogram; 6c label, sparkline, several needles, compass) | Planned (2026-12-04), section 5; after phase 5 |
 | 7: controls that send frames | Not planned: written up in section 5 for a decision after phase 5 (question 10) |
 
@@ -296,7 +297,7 @@ Planned as optional items depending on section 8; all were built.
   Signal, errors, renames); derived signals saved, reopened, renamed and deleted in the window. A fourth
   screenshot, `dashboard-phase4.png`.
 
-### Phase 5: DTCs and triggers (5a built, 2026-12-04; the rest planned)
+### Phase 5: DTCs and triggers (5a merged, 5b built, 2026-12-04; the rest planned)
 
 Two features that feed each other: the dashboard lists the diagnostic trouble codes (DTCs) it sees, and triggers
 react when a condition becomes true, "a new DTC" being one condition. Each part is its own branch and PR into
@@ -348,7 +349,7 @@ the dashboard picks them up with no link between the two.
   descriptions, a real click reviewing the right moment, save and reopen, a bad file, the settings dialog). A
   screenshot, `dashboard-dtc.png`.
 
-#### 5b: triggers, alerts and the event log (`dashboard-phase5b-triggers`)
+#### 5b: triggers, alerts and the event log (`dashboard-phase5b-triggers`, built 2026-12-04)
 
 - **A trigger** has a name, a condition and one or more actions, saved in the `.sdash` file (`triggers`).
   - Condition: a formula, as for derived signals (`Pack_Temp > 55 && Contactor == 1`), using the same parser
@@ -378,6 +379,34 @@ the dashboard picks them up with no link between the two.
   burst of alerts. Find in log is the way to apply them to a log.
 - Tests: edges, hold and cooldown with a test clock; DTC conditions and patterns; each action (marker callback,
   page switch, snapshot file); nothing fires on reload or review; find in log; the event log; `.sdash` round trip.
+- **Built 2026-12-04**, with these choices:
+  - The hub works triggers out (`SignalHub::setTriggers`), next to derived signals: a formula trigger's inputs are
+    decoded like a derived signal's, and it is checked once per frame that carries one of them. A DTC trigger
+    checks the codes the tracker reports as appearing in each reply (`DtcTracker::appeared()`). Any DTC trigger keeps
+    the tracker working, with or without a DTC widget. Hits (`TriggerHit`, the last 1000) go to the window
+    through `triggerFired()`. They are cleared with the frame list (`-1`), not by reloads.
+  - Hold and wait run on frame time, so playback at any speed and Find in Log behave the same. A playback starting
+    again resets them. "While true" acts at most once a second.
+  - **Flash** has no chosen widget (widgets have no names to choose by): it flashes every widget showing one of the
+    formula's signals, or the DTC lists and event logs for a DTC trigger.
+  - **Sound** is `QApplication::beep()`, so no multimedia module is needed.
+  - **Snapshot** writes one CSV line per signal (`time_s,trigger,signal,value,text,unit`), so files stay readable
+    as the dashboard changes.
+  - **Start or stop logging** goes through `MainWindow::startContinuousLogging(path)` and `stopContinuousLogging()`,
+    new for this. Starting never overwrites (`_2`, `_3`... are added), and stopping doesn't ask for log notes in the
+    middle of a capture. `FrameFileIO::openContinuousNative(path)` opens a log without the file dialog.
+  - **Find in Log** feeds the loaded frames to a hub of its own, so a trigger behaves there exactly as it would live,
+    without acting.
+  - The dialog is `DashTriggerDialog` (`dashboard/dashtriggerdialog.*`), since SavvyCAN already has a
+    `TriggerDialog` for frame-sending triggers. It is also under Dashboard > Triggers... in the main window.
+  - The DTC tracker now keeps events (codes appearing, with "new" for a first sighting, and going; the last 2000),
+    rebuilt on reload and review like the list.
+- Tests: 7 more in `TestDashboard` (98 in all): trigger round trip and defaults; formula triggers in the hub
+  (becoming true, staying true, reload and review not acting, hold, while true, wait, playback starting again,
+  problems, DTC patterns); DTC events and DTC triggers (new only, a reload not acting, the tracker resting); every
+  action in the window (alert text and banner, flash, marker, page, snapshot file, logging start and stop, an alert
+  going by itself, a broken trigger in the status line, save and reopen); Find in Log and the dialog (results, review,
+  every error); the event log (items, filters, Properties, a real click). A screenshot, `dashboard-triggers.png`.
 
 #### 5c: DTC polling in the OBD-II Poller (`obd2-dtc-polling`)
 
@@ -570,7 +599,7 @@ In order:
 
 1. **Try it on hardware and on Windows** (section 7). This is the one thing standing between "built and tested
    in Docker" and done. Anything found becomes a fix PR into `fork-ci`.
-2. **Phase 5** in order: 5a (DTC list, built), 5b (triggers), 5c (DTC polling in the OBD-II Poller), 5d (UDS
+2. **Phase 5** in order: 5a (DTC list, merged), 5b (triggers, built), 5c (DTC polling in the OBD-II Poller), 5d (UDS
    polling), then 5e (J1939, KWP2000) and 5f (clearing). Trying 5a on a car with the OBD-II Poller or UDS Scanner
    asking for codes would show how real replies look before 5c.
 3. **Phase 6**, the widget pack, after phase 5. Questions 5 and 11 trim it and set its order.

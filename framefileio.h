@@ -124,6 +124,7 @@ public:
     static bool savePCANFile(QString filename, const QVector<CommFrame>* frames);
 
     static bool openContinuousNative();
+    static bool openContinuousNative(const QString &path); //no dialog: for dashboard triggers
     static bool closeContinuousNative();
     static bool writeContinuousNative(const QVector<CommFrame>*, int);
     static bool flushContinuousNative();

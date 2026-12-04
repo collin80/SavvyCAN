@@ -2483,19 +2483,23 @@ bool FrameFileIO::openContinuousNative()
 
     if (dialog.exec() == QDialog::Accepted)
     {
-        QString filename = dialog.selectedFiles()[0];
-        continuousFile.setFileName(filename);
-
-        if (!continuousFile.open(QIODevice::WriteOnly | QIODevice::Text))
-        {
-            return false;
-        }
-        continuousFile.write("Time Stamp,ID,Extended,Dir,Bus,LEN,D1,D2,D3,D4,D5,D6,D7,D8");
-        continuousFile.write("\n");
+        if (!openContinuousNative(dialog.selectedFiles()[0])) return false;
         settings.setValue("FileIO/LoadSaveDirectory", dialog.directory().path());
         return true;
     }
     return false;
+}
+
+bool FrameFileIO::openContinuousNative(const QString &path)
+{
+    continuousFile.setFileName(path);
+    if (!continuousFile.open(QIODevice::WriteOnly | QIODevice::Text))
+    {
+        return false;
+    }
+    continuousFile.write("Time Stamp,ID,Extended,Dir,Bus,LEN,D1,D2,D3,D4,D5,D6,D7,D8");
+    continuousFile.write("\n");
+    return true;
 }
 
 bool FrameFileIO::closeContinuousNative()

@@ -21,7 +21,8 @@ README notice again (`e56f5a3`); they stay on `fork-ci` only.
 | Signal dashboard, phase 2: gauges, bars and indicator lamps, colour zones, needles that ease to new values, Duplicate, change a widget's type | `dashboard-phase2-widgets`, merged as `ee40d22` (#25) | not offered yet |
 | Signal dashboard, phase 3: live graphs, pages, drag-and-drop layout editing, a Signals panel to drag from, full screen | `dashboard-phase3-layout`, merged as `931cae0` (#26) | not offered yet |
 | Signal dashboard, phase 4: its own Dashboard menu, derived signals (formulas), log review at the time cursor, fast updates, statistic and table widgets | `dashboard-phase4`, merged as `a3432ca` (#27) | not offered yet |
-| Signal dashboard, phase 5a: a DTC list of the trouble codes in OBD-II (Mode 03/07/0A) and UDS (19 02) replies, with descriptions from a CSV | `dashboard-phase5a-dtc` | not offered yet |
+| Signal dashboard, phase 5a: a DTC list of the trouble codes in OBD-II (Mode 03/07/0A) and UDS (19 02) replies, with descriptions from a CSV | `dashboard-phase5a-dtc`, merged as `1a2cfa7` (#29) | not offered yet |
+| Signal dashboard, phase 5b: triggers (a formula or a DTC appearing) that alert, flash, mark the log, switch page, snapshot or start/stop logging; an event log; Find in Log | `dashboard-phase5b-triggers` | not offered yet |
 | This file and the README notice | `fork-ci` only | removed upstream (`e56f5a3`) |
 
 **Builds:** every push to `fork-ci` builds a Linux x64 AppImage and a Windows x64 package. Download them from the
@@ -159,6 +160,22 @@ LilyGO T-2CAN-FD hardware.
 ---
 
 ## Change log
+
+### 2026-12-04: signal dashboard, phase 5b (`dashboard-phase5b-triggers`)
+
+- **Triggers...** in the dashboard toolbar (and Dashboard > Triggers...): when a formula over DBC signals
+  becomes true (`Pack_Temp > 55`), or a DTC appears (`P03*`, optionally only new codes), after an optional hold
+  time and with an optional wait before acting again, the dashboard can show an alert banner (info, warning,
+  alarm; a sound if wanted; until acknowledged or for N seconds), flash the widgets showing those signals, add
+  a log marker, switch to a page, write a CSV snapshot of every signal, and start or stop continuous logging.
+  Triggers act only on frames as they arrive, never on loading or reviewing a log.
+- **Find in Log** in the Triggers dialog lists every time a trigger would have acted in the loaded frames;
+  double-click one to see that moment.
+- **Event Log** under Add: triggers acting and DTCs appearing and going, newest first; click one to review it.
+- MainWindow can start continuous logging to a given file (never overwriting) and stop it without the notes
+  dialog, for triggers; `FrameFileIO::openContinuousNative(path)` opens a log without the file dialog.
+- **Checked:** `TestDashboard` now has 98 tests, under AddressSanitizer and UBSan, in the
+  `savvycan-test:qt6.10` image. Help page updated. Not yet tried on Windows or with a live bus.
 
 ### 2026-12-04: signal dashboard, phase 5a (`dashboard-phase5a-dtc`)
 

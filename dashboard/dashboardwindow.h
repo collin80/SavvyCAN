@@ -9,6 +9,7 @@
 #include <functional>
 #include "can_structs.h"
 #include "dashlayout.h"
+#include "signalhub.h" //TriggerHit
 #include "dtctracker.h"
 
 class QAction;
@@ -72,6 +73,19 @@ public:
     void setDtcSettings(const DtcSettings &settings);
     DtcSettings dtcSettings() const;
     DashWidget *addDtcList(); //what Add > DTC List does: no signal to pick
+    DashWidget *addEventLog();
+    DashWidget *addWidgetOfType(const QString &type); //default size, first free space, no signal
+
+    //triggers (Triggers... in the toolbar): what the dashboard does when a condition becomes true or a DTC appears
+    void setTriggers(const QList<DashTrigger> &list);
+    QList<DashTrigger> triggers() const { return layout.triggers; }
+    //every time a trigger would have acted in the frames loaded now (frame times, µs), for Find in Log
+    QList<qint64> findInLog(const DashTrigger &trigger) const;
+    //what a trigger's log marker and continuous log actions call (MainWindow sets them)
+    void setMarkerCallback(std::function<void(qint64 timeUs, const QString &text)> callback) { markerCallback = std::move(callback); }
+    void setLoggingCallback(std::function<bool(bool start, const QString &path)> callback) { loggingCallback = std::move(callback); }
+    int alertCount() const { return openAlerts.size(); } //alerts shown and not acknowledged
+    QString alertText() const; //the banner's text
 
     //log review: the values at a moment in the frame list, until new frames come in or Live is clicked
     void reviewAt(double seconds);
@@ -111,6 +125,8 @@ public slots:
     void newDashboard();
     void openDashboard();
     void editDerivedSignals();
+    void editTriggers();
+    void acknowledgeAlerts();
     void editDtcSettings();
     void updatedFrames(int numFrames); //MainWindow::framesUpdated
     //CANConManager::framesReceived, for fast updates. offsetUs: what the frame list takes off each timestamp.
@@ -151,6 +167,9 @@ private:
     void valuesChanged();
     void updateReviewBanner();
     void applyDtcSettings(const DtcSettings &settings); //to the tracker, loading the descriptions
+    void triggerFired(const TriggerHit &hit);
+    void updateAlertBanner();
+    void writeSnapshot(const QString &path, const TriggerHit &hit);
 
     const QVector<CommFrame> *modelFrames;
     DBCHandler *dbcHandler;
@@ -169,6 +188,9 @@ private:
     bool repaintPending = false; //fast updates: values changed, repainted with the next animation step
     QString openError;
     QString dtcError; //the descriptions file couldn't be read
+    QList<TriggerHit> openAlerts;
+    std::function<void(qint64, const QString &)> markerCallback;
+    std::function<bool(bool, const QString &)> loggingCallback;
 
     QSplitter *splitter;
     QWidget *signalPanel;
@@ -177,6 +199,8 @@ private:
     QLabel *statusLabel;
     QWidget *reviewBanner;
     QLabel *reviewLabel;
+    QWidget *alertBanner;
+    QLabel *alertLabel;
     QAction *pauseAction;
     QAction *editAction;
     QAction *signalsAction;

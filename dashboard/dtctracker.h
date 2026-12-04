@@ -70,6 +70,15 @@ struct DtcEntry
     QString description;
 };
 
+//A code appearing in, or going from, an ECU's replies: for the event log and DTC triggers
+struct DtcEvent
+{
+    qint64 timeUs = 0;
+    DtcEntry entry;      //as it was then, with its description
+    bool appeared = true; //false: it went (cleared)
+    bool firstTime = false; //appeared, never seen before
+};
+
 //Every DTC seen in diagnostic replies on the bus, per ECU. It only listens: requests come from the OBD-II Poller,
 //the UDS Scanner or a tester. Fed frames in order by the SignalHub (live, reload and review), and does nothing
 //while no widget uses it.
@@ -92,6 +101,11 @@ public:
     QList<DtcEntry> entries() const; //first seen first, with descriptions
     int presentCount() const;
     int replyCount() const { return replies; } //DTC replies read since the last clear
+    //codes appearing and going, oldest first (the last MaxEvents of them)
+    const QVector<DtcEvent> &events() const { return eventList; }
+    //what the last reply read made appear
+    const QList<DtcEvent> &appeared() const { return appearedNow; }
+    static constexpr int MaxEvents = 2000;
 
 private:
     struct Key
@@ -105,6 +119,7 @@ private:
     friend size_t qHash(const Key &k, size_t seed) { return qHashMulti(seed, k.bus, k.ecu, int(k.kind), k.code); }
 
     void apply(int bus, quint32 ecu, const DtcDecode::Reply &reply, qint64 frameUs);
+    void addEvent(const DtcEvent &event);
 
     DtcSettings config;
     DtcDescriptions descriptions;
@@ -113,6 +128,8 @@ private:
     IsoTpListener addressed; //extended addressing
     QHash<Key, DtcEntry> table;
     int replies = 0;
+    QVector<DtcEvent> eventList;
+    QList<DtcEvent> appearedNow;
 };
 
 #endif // DTCTRACKER_H

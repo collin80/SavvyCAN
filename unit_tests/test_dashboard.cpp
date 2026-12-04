@@ -14,6 +14,8 @@
 #include "dashboard/dashpanels.h"
 #include "dashboard/deriveddialog.h"
 #include "dashboard/dashdtc.h"
+#include "dashboard/dashevents.h"
+#include "dashboard/dashtriggerdialog.h"
 #include "bus_protocols/dtc_decode.h"
 #include <QSignalSpy>
 #include <QMimeData>
@@ -149,6 +151,14 @@ private slots:
     void testDtcTracker();
     void testDtcListWidget();
     void testScreenshotDtc();
+
+    void testTriggerRoundTrip();
+    void testHubTriggers();
+    void testDtcEventsAndTriggers();
+    void testWindowTriggerActions();
+    void testFindInLogAndDialog();
+    void testEventLogWidget();
+    void testScreenshotTriggers();
 
 private:
     void loadTestDbc(int bus = -1);
@@ -3077,6 +3087,489 @@ void TestDashboard::testScreenshotDtc()
     QVERIFY(QTest::qWaitForWindowExposed(&window));
     const QString shots = qEnvironmentVariable("SAVVYCAN_SCREENSHOTS");
     if (!shots.isEmpty()) window.grab().save(shots + "/dashboard-dtc.png");
+}
+
+// ---------- phase 5b: triggers ----------
+
+static DashTrigger rpmTrigger(const SignalRef &rpm)
+{
+    DashTrigger t;
+    t.name = "High RPM";
+    t.expression = "RPM > 3000";
+    t.inputs = {{"RPM", rpm}};
+    return t;
+}
+
+static QStringList hitTimes(const QList<TriggerHit> &hits)
+{
+    QStringList list;
+    for (const TriggerHit &hit : hits) list << QString::number(double(hit.timeUs) / 1e6, 'f', 1);
+    return list;
+}
+
+void TestDashboard::testTriggerRoundTrip()
+{
+    DashTrigger t = rpmTrigger(ref("ENGINE", "RPM"));
+    t.holdMs = 500;
+    t.cooldownMs = 2000;
+    t.whileTrue = true;
+    t.severity = "alarm";
+    t.message = "Engine speed high";
+    t.alertSeconds = 10;
+    t.sound = true;
+    t.marker = true;
+    t.showPage = "Faults";
+    t.snapshotFile = "/tmp/snap.csv";
+    t.logging = "start";
+    t.logFile = "/tmp/fault.csv";
+    t.extra["fromTheFuture"] = 1;
+    QCOMPARE(DashTrigger::fromJson(t.toJson()), t);
+    QCOMPARE(DashTrigger::fromJson(t.toJson()).extra.value("fromTheFuture").toInt(), 1);
+    DashTrigger d;
+    d.name = "Misfire";
+    d.onDtc = true;
+    d.dtcPattern = "P03*";
+    d.dtcNewOnly = true;
+    QCOMPARE(DashTrigger::fromJson(d.toJson()), d);
+    QVERIFY(!d.toJson().contains("expression"));
+    //defaults, and nonsense settled
+    QJsonObject odd{{"name", "x"}, {"severity", "loud"}, {"logging", "maybe"}, {"holdMs", -5}};
+    DashTrigger fromOdd = DashTrigger::fromJson(odd);
+    QCOMPARE(fromOdd.severity, QString("warning"));
+    QVERIFY(fromOdd.logging.isEmpty());
+    QCOMPARE(fromOdd.holdMs, 0);
+    QVERIFY(fromOdd.enabled && fromOdd.alert && fromOdd.flash && !fromOdd.sound);
+
+    DashLayout layout = DashLayout::blank();
+    layout.triggers = {t, d};
+    DashLayout back;
+    QString error;
+    QVERIFY(back.fromJson(layout.toJson(), &error));
+    QCOMPARE(back.triggers, layout.triggers);
+    QCOMPARE(back.usedDbcFiles(), QStringList({dbcName})); //its input's DBC file is named
+}
+
+void TestDashboard::testHubTriggers()
+{
+    SignalHub hub(dbc);
+    DashTrigger t = rpmTrigger(ref("ENGINE", "RPM"));
+    hub.setTriggers({t});
+    QVERIFY(hub.triggerProblem(0).isEmpty());
+    QVERIFY(hub.signalRefs().isEmpty()); //its input is decoded, but no widget shows it
+    auto feed = [&](int rpm, qint64 us) {
+        frames << engine(quint16(rpm * 4), 0, us);
+        hub.framesUpdated(frames, 1);
+    };
+    feed(1000, 0);
+    QVERIFY(hub.triggerHits().isEmpty());
+    feed(3500, 100000);
+    QCOMPARE(hub.triggerHits().count(), 1);
+    TriggerHit hit = hub.triggerHits().first();
+    QCOMPARE(hit.index, 0);
+    QCOMPARE(hit.name, QString("High RPM"));
+    QCOMPARE(hit.text, QString("High RPM"));
+    QCOMPARE(hit.timeUs, qint64(100000));
+    QCOMPARE(hit.severity, QString("warning"));
+    QVERIFY(hit.detail.contains("RPM = 3500"));
+    feed(3600, 200000); //still true: once only
+    QCOMPARE(hub.triggerHits().count(), 1);
+    feed(1000, 300000);
+    feed(4000, 400000);
+    QCOMPARE(hitTimes(hub.triggerHits()), QStringList({"0.1", "0.4"}));
+
+    //nothing acts on a reload or a review
+    hub.framesUpdated(frames, -2);
+    hub.reviewFrames(frames, 150000);
+    hub.reloadFromFrames(frames);
+    QCOMPARE(hub.triggerHits().count(), 2);
+    //a new capture clears the hits
+    frames.clear();
+    hub.framesUpdated(frames, -1);
+    QVERIFY(hub.triggerHits().isEmpty());
+
+    //true for a while first
+    t.holdMs = 500;
+    hub.setTriggers({t});
+    feed(4000, 1000000);
+    feed(4000, 1200000);
+    QVERIFY(hub.triggerHits().isEmpty());
+    feed(4000, 1600000);
+    QCOMPARE(hitTimes(hub.triggerHits()), QStringList({"1.6"}));
+
+    //again and again while true, at most once a second
+    t.holdMs = 0;
+    t.whileTrue = true;
+    hub.setTriggers({t});
+    frames.clear();
+    hub.framesUpdated(frames, -1);
+    for (qint64 us : {1000000, 1200000, 1600000, 2100000, 2500000, 3200000}) feed(4000, us);
+    QCOMPARE(hitTimes(hub.triggerHits()), QStringList({"1.0", "2.1", "3.2"}));
+
+    //a wait after acting
+    t.whileTrue = false;
+    t.cooldownMs = 2000;
+    hub.setTriggers({t});
+    frames.clear();
+    hub.framesUpdated(frames, -1);
+    feed(4000, 0);
+    feed(1000, 100000);
+    feed(4000, 200000); //too soon
+    feed(1000, 300000);
+    feed(4000, 2500000);
+    QCOMPARE(hitTimes(hub.triggerHits()), QStringList({"0.0", "2.5"}));
+
+    //playback starting again: hold and wait start again too
+    frames.clear();
+    hub.framesUpdated(frames, -1);
+    t.cooldownMs = 60000;
+    hub.setTriggers({t});
+    feed(4000, 5000000);
+    feed(1000, 5100000);
+    feed(4000, 100000); //back to the start of the log
+    QCOMPARE(hitTimes(hub.triggerHits()), QStringList({"5.0", "0.1"}));
+
+    //what can be wrong
+    DashTrigger bad = t;
+    bad.name = "Bad";
+    bad.expression = "RPM >";
+    DashTrigger unbound = t;
+    unbound.name = "Unbound";
+    unbound.expression = "Speed > 3";
+    DashTrigger off = t;
+    off.name = "Off";
+    off.enabled = false;
+    DashTrigger missing = t;
+    missing.name = "Missing";
+    missing.expression = "NoSuch > 1";
+    missing.inputs = {{"NoSuch", ref("ENGINE", "NoSuch")}};
+    hub.setTriggers({bad, unbound, off, missing});
+    QVERIFY(!hub.triggerProblem(0).isEmpty());
+    QVERIFY(hub.triggerProblem(1).contains("Speed"));
+    QVERIFY(hub.triggerProblem(2).isEmpty()); //off: nothing to say
+    QVERIFY(hub.triggerProblem(3).contains("NoSuch"));
+    frames.clear();
+    hub.framesUpdated(frames, -1);
+    feed(1000, 0);
+    feed(5000, 100000);
+    QVERIFY(hub.triggerHits().isEmpty());
+
+    //DTC patterns
+    DtcEntry e;
+    e.dtc.kind = DtcDecode::Kind::Uds;
+    e.dtc.code = 0x03011C;
+    QVERIFY(SignalHub::dtcMatches("", e));
+    QVERIFY(SignalHub::dtcMatches("P03*", e));
+    QVERIFY(SignalHub::dtcMatches("p0301", e)); //the code without its failure type, any case
+    QVERIFY(SignalHub::dtcMatches("P0301-1C", e));
+    QVERIFY(SignalHub::dtcMatches("P04*, P03??", e));
+    QVERIFY(!SignalHub::dtcMatches("U*", e));
+    QVERIFY(!SignalHub::dtcMatches("P0301-2?", e));
+}
+
+void TestDashboard::testDtcEventsAndTriggers()
+{
+    SignalHub hub(dbc);
+    DashTrigger t;
+    t.name = "Misfire";
+    t.onDtc = true;
+    t.dtcPattern = "P03*";
+    t.severity = "alarm";
+    hub.setTriggers({t});
+    QVERIFY(hub.dtcTracker().isActive()); //a DTC trigger keeps the tracker working
+    const QVector<CommFrame> session = dtcFrames();
+    for (const CommFrame &f : session)
+    {
+        frames << f;
+        hub.framesUpdated(frames, 1);
+    }
+    QStringList events;
+    for (const DtcEvent &e : hub.dtcTracker().events())
+        events << QString("%1 %2 %3%4").arg(double(e.timeUs) / 1e6, 0, 'f', 3).arg(e.entry.dtc.text())
+                      .arg(e.appeared ? "appeared" : "cleared").arg(e.firstTime ? " new" : "");
+    QCOMPARE(events, QStringList({"1.000 P0301 appeared new", "1.000 P0171 appeared new", "1.101 P0301-1C appeared new",
+                                  "1.101 U0123-45 appeared new", "2.000 P0301 cleared", "3.000 P0420 appeared new",
+                                  "4.000 P0171 cleared"}));
+    QCOMPARE(hub.triggerHits().count(), 2);
+    QCOMPARE(hub.triggerHits()[0].timeUs, qint64(1000000));
+    QVERIFY(hub.triggerHits()[0].detail.startsWith("P0301 from 0x7E8"));
+    QVERIFY(hub.triggerHits()[1].detail.startsWith("P0301-1C from 0x7E9"));
+    QCOMPARE(hub.triggerHits()[1].severity, QString("alarm"));
+
+    //P0301 coming back: a hit, unless only new codes count
+    frames << frame(0x7E8, "0443010301AAAAAA", 5000000);
+    hub.framesUpdated(frames, 1);
+    QCOMPARE(hub.triggerHits().count(), 3);
+    QVERIFY(!hub.dtcTracker().events().last().firstTime);
+    t.dtcNewOnly = true;
+    hub.setTriggers({t});
+    frames << frame(0x7E8, "024300AAAAAAAAAA", 6000000) << frame(0x7E8, "0443010301AAAAAA", 7000000);
+    hub.framesUpdated(frames, 2);
+    QCOMPARE(hub.triggerHits().count(), 3);
+
+    //a reload rebuilds the events, and doesn't act
+    hub.framesUpdated(frames, -2);
+    QCOMPARE(hub.dtcTracker().events().count(), 10); //the 7, then P0301 back, gone, back
+    QCOMPARE(hub.triggerHits().count(), 3);
+
+    //no DTC triggers: the tracker rests (no widget uses it here)
+    hub.setTriggers({});
+    QVERIFY(!hub.dtcTracker().isActive());
+}
+
+void TestDashboard::testWindowTriggerActions()
+{
+    DashboardWindow window(&frames, dbc, 1);
+    window.resize(900, 600);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    window.renamePage(0, "Main");
+    window.addPage("Faults");
+    window.setCurrentPage(0);
+    auto *value = window.addValueForSignal(ref("ENGINE", "RPM"));
+    QList<QPair<qint64, QString>> markers;
+    window.setMarkerCallback([&](qint64 us, const QString &text) { markers.append({us, text}); });
+    QList<QPair<bool, QString>> logging;
+    window.setLoggingCallback([&](bool start, const QString &path) {
+        logging.append({start, path});
+        return true;
+    });
+
+    DashTrigger t = rpmTrigger(ref("ENGINE", "RPM"));
+    t.message = "Engine speed high";
+    t.severity = "alarm";
+    t.sound = true;
+    t.marker = true;
+    t.showPage = "Faults";
+    t.snapshotFile = dir.filePath("snapshot.csv");
+    QFile::remove(t.snapshotFile);
+    t.logging = "start";
+    t.logFile = dir.filePath("fault.csv");
+    window.setTriggers({t});
+    QVERIFY(window.isDirty());
+    QCOMPARE(window.triggers(), QList<DashTrigger>({t}));
+
+    frames << engine(4000, 0, 0);
+    window.updatedFrames(1);
+    QCOMPARE(window.alertCount(), 0);
+    frames << engine(14000, 0, 100000); //3500 rpm
+    window.updatedFrames(1);
+    QCOMPARE(window.alertCount(), 1);
+    QVERIFY(window.alertText().contains("Engine speed high"));
+    QVERIFY(window.alertText().contains("0.100 s"));
+    QVERIFY(value->isFlashing());
+    QCOMPARE(markers.count(), 1);
+    QCOMPARE(markers[0].first, qint64(100000));
+    QVERIFY(markers[0].second.contains("Engine speed high"));
+    QCOMPARE(window.currentPage(), 1);
+    QCOMPARE(logging, (QList<QPair<bool, QString>>{{true, t.logFile}}));
+    QFile snapshot(t.snapshotFile);
+    QVERIFY(snapshot.open(QIODevice::ReadOnly));
+    const QStringList lines = QString::fromUtf8(snapshot.readAll()).split('\n', Qt::SkipEmptyParts);
+    snapshot.close();
+    QCOMPARE(lines.count(), 2);
+    QCOMPARE(lines[0], QString("time_s,trigger,signal,value,text,unit"));
+    QVERIFY(lines[1].startsWith("0.100000,High RPM,"));
+    QVERIFY(lines[1].contains("ENGINE / RPM,3500,,rpm"));
+    window.acknowledgeAlerts();
+    QCOMPARE(window.alertCount(), 0);
+
+    //an alert that goes by itself, and logging stopped
+    t.alertSeconds = 1;
+    t.marker = false;
+    t.showPage.clear();
+    t.snapshotFile.clear();
+    t.logging = "stop";
+    window.setTriggers({t});
+    frames << engine(4000, 0, 200000) << engine(14000, 0, 300000);
+    window.updatedFrames(2);
+    QCOMPARE(window.alertCount(), 1);
+    QCOMPARE(logging.last(), qMakePair(false, QString()));
+    QTRY_COMPARE_WITH_TIMEOUT(window.alertCount(), 0, 3000);
+
+    //a broken trigger is named in the status line
+    DashTrigger bad = t;
+    bad.name = "Broken";
+    bad.expression = "RPM +";
+    window.setTriggers({bad});
+    QVERIFY(window.statusText().contains("Broken"));
+
+    //saved with the dashboard
+    window.setTriggers({t});
+    QString path = dir.filePath("triggers.sdash");
+    QString error;
+    QVERIFY(window.saveFile(path, &error));
+    DashboardWindow again(&frames, dbc, 1);
+    QVERIFY(again.openFile(path, &error));
+    QCOMPARE(again.triggers(), QList<DashTrigger>({t}));
+}
+
+void TestDashboard::testFindInLogAndDialog()
+{
+    for (int i = 0; i <= 100; i++)
+    {
+        const bool high = (i >= 10 && i <= 12) || (i >= 50 && i <= 55);
+        frames << engine(quint16((high ? 4000 : 1000) * 4), 0, qint64(i) * 100000);
+    }
+    DashboardWindow window(&frames, dbc, 1);
+    const DashTrigger t = rpmTrigger(ref("ENGINE", "RPM"));
+    QCOMPARE(window.findInLog(t), QList<qint64>({1000000, 5000000}));
+    QVERIFY(window.signalHub()->triggerHits().isEmpty()); //finding doesn't act
+
+    DashTriggerDialog dialog({}, dbc, {"Main", "Faults"});
+    QCOMPARE(dialog.count(), 0);
+    dialog.addTrigger();
+    QCOMPARE(dialog.count(), 1);
+    dialog.setFormula("RPM > 3000");
+    QVERIFY(dialog.statusText().contains("Uses"));
+    QCOMPARE(dialog.current().inputs.count(), 1);
+    QCOMPARE(dialog.current().inputs.first().ref, ref("ENGINE", "RPM"));
+    dialog.setFindFunction([&](const DashTrigger &x) { return window.findInLog(x); });
+    double reviewed = -1.0;
+    dialog.setReviewFunction([&](double s) { reviewed = s; });
+    QCOMPARE(dialog.findInLog(), 2);
+    QCOMPARE(dialog.findResults(), QStringList({"1.000 s", "5.000 s"}));
+    dialog.reviewResult(1);
+    QCOMPARE(reviewed, 5.0);
+    QVERIFY(dialog.errorText().isEmpty());
+
+    DashTrigger c = dialog.current();
+    c.alert = false;
+    c.flash = false;
+    dialog.setCurrent(c);
+    QVERIFY(dialog.errorText().contains("does nothing"));
+    c.logging = "start";
+    dialog.setCurrent(c);
+    QVERIFY(dialog.errorText().contains("file"));
+    c.logFile = dir.filePath("log.csv");
+    dialog.setCurrent(c);
+    QVERIFY(dialog.errorText().isEmpty());
+    dialog.setFormula("RPM +");
+    QVERIFY(!dialog.statusText().contains("Uses"));
+    QVERIFY(dialog.errorText().contains(c.name));
+    dialog.setFormula("RPM > 4000");
+    dialog.addTrigger();
+    DashTrigger twin = dialog.current();
+    twin.name = c.name;
+    twin.onDtc = true;
+    dialog.setCurrent(twin);
+    QVERIFY(dialog.errorText().contains("Two"));
+    dialog.removeCurrent();
+    QCOMPARE(dialog.count(), 1);
+    QCOMPARE(dialog.triggers().first().expression, QString("RPM > 4000"));
+
+    //a DTC trigger over a diagnostic session
+    frames = dtcFrames();
+    DashboardWindow dtcWindow(&frames, dbc, 1);
+    DashTrigger misfire;
+    misfire.name = "Misfire";
+    misfire.onDtc = true;
+    misfire.dtcPattern = "P03*";
+    QCOMPARE(dtcWindow.findInLog(misfire), QList<qint64>({1000000, 1101000}));
+}
+
+void TestDashboard::testEventLogWidget()
+{
+    DashboardWindow window(&frames, dbc, 1);
+    window.resize(1000, 600);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    auto *log = qobject_cast<EventLogWidget *>(window.addEventLog());
+    QVERIFY(log);
+    QCOMPARE(log->titleText(), QString("Events"));
+    QVERIFY(window.signalHub()->dtcTracker().isActive());
+    DashTrigger misfire;
+    misfire.name = "Misfire";
+    misfire.onDtc = true;
+    misfire.dtcPattern = "P03*";
+    misfire.severity = "alarm";
+    window.setTriggers({misfire});
+    for (const CommFrame &f : dtcFrames())
+    {
+        frames << f;
+        window.updatedFrames(1);
+    }
+    QList<EventLogWidget::Item> items = log->items();
+    QCOMPARE(items.count(), 9); //7 DTC events, 2 trigger hits
+    QCOMPARE(items[0].timeUs, qint64(4000000));
+    QVERIFY(items[0].text.contains("P0171") && items[0].text.contains("cleared"));
+    QCOMPARE(items[0].severity, QString("cleared"));
+    int hits = 0;
+    for (const auto &item : items)
+        if (item.severity == "alarm") hits++;
+    QCOMPARE(hits, 2);
+
+    //Properties: no signal, what to list
+    DashWidgetDialog dialog(log->config(), dbc, window.signalHub(), 1, 12);
+    QVERIFY(dialog.isRowShown("triggerEvents"));
+    QVERIFY(dialog.isRowShown("dtcEvents"));
+    QVERIFY(!dialog.isRowShown("signal"));
+    QVERIFY(!dialog.isRowShown("presentOnly"));
+    DashWidgetConfig cfg = log->config();
+    cfg.setShowDtcEvents(false);
+    window.applyConfig(log, cfg);
+    QCOMPARE(log->items().count(), 2);
+    cfg.setShowDtcEvents(true);
+    cfg.setShowTriggerEvents(false);
+    window.applyConfig(log, cfg);
+    QCOMPARE(log->items().count(), 7);
+
+    //a click shows that moment
+    log->resize(800, 300);
+    log->grab();
+    int rowY = -1;
+    for (int y = 0; y < log->height() && rowY < 0; y++)
+        if (log->rowAt(QPoint(30, y)) == 2) rowY = y + 3;
+    QVERIFY(rowY > 0);
+    const double clicked = double(log->items()[2].timeUs) / 1e6;
+    QTest::mouseClick(log, Qt::LeftButton, {}, QPoint(30, rowY));
+    QVERIFY(window.isReviewing());
+    QCOMPARE(window.reviewTime(), clicked);
+    window.endReview();
+
+    //the tracker rests once nothing needs it
+    window.setTriggers({});
+    QVERIFY(window.signalHub()->dtcTracker().isActive()); //the event log still lists DTCs
+    window.removeWidget(log);
+    QVERIFY(!window.signalHub()->dtcTracker().isActive());
+}
+
+void TestDashboard::testScreenshotTriggers()
+{
+    DashboardWindow window(&frames, dbc, 1);
+    window.resize(1100, 560);
+    window.renamePage(0, "Faults");
+    DashWidgetConfig list;
+    list.type = "dtclist";
+    list.setRect(QRect(0, 0, 7, 4));
+    window.addWidget(list);
+    DashWidgetConfig events;
+    events.type = "eventlog";
+    events.setRect(QRect(7, 0, 5, 4));
+    window.addWidget(events);
+    DashTrigger misfire;
+    misfire.name = "Misfire";
+    misfire.onDtc = true;
+    misfire.dtcPattern = "P03*";
+    misfire.severity = "alarm";
+    misfire.message = "Misfire code reported";
+    DashTrigger high = rpmTrigger(ref("ENGINE", "RPM"));
+    high.message = "Engine speed over 3000 rpm";
+    window.setTriggers({misfire, high});
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    QVector<CommFrame> session = dtcFrames();
+    session << engine(4000, 3, 500000) << engine(14000, 3, 2500000);
+    std::stable_sort(session.begin(), session.end(), [](const CommFrame &a, const CommFrame &b) {
+        return a.timeStamp().microSeconds() < b.timeStamp().microSeconds();
+    });
+    for (const CommFrame &f : session)
+    {
+        frames << f;
+        window.updatedFrames(1);
+    }
+    QTest::qWait(50);
+    const QString shots = qEnvironmentVariable("SAVVYCAN_SCREENSHOTS");
+    if (!shots.isEmpty()) window.grab().save(shots + "/dashboard-triggers.png");
 }
 
 QTEST_MAIN(TestDashboard)

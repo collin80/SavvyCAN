@@ -196,6 +196,8 @@ void DtcTracker::setSettings(const DtcSettings &s)
 void DtcTracker::clear()
 {
     table.clear();
+    eventList.clear();
+    appearedNow.clear();
     plain.reset();
     addressed.reset();
     replies = 0;
@@ -218,14 +220,22 @@ bool DtcTracker::feed(const CommFrame &frame, qint64 frameUs)
 void DtcTracker::apply(int bus, quint32 ecu, const DtcDecode::Reply &reply, qint64 frameUs)
 {
     replies++;
+    appearedNow.clear();
     //the latest reply of a kind from an ECU says what's present now
+    QSet<quint32> wasPresent;
     for (DtcEntry &e : table)
-        if (e.bus == bus && e.ecu == ecu && e.dtc.kind == reply.kind) e.present = false;
+    {
+        if (e.bus != bus || e.ecu != ecu || e.dtc.kind != reply.kind) continue;
+        if (e.present) wasPresent.insert(e.dtc.code);
+        e.present = false;
+    }
+    QSet<quint32> isPresent;
     for (const DtcDecode::Dtc &dtc : reply.dtcs)
     {
         Key key{bus, ecu, dtc.kind, dtc.code};
         auto it = table.find(key);
-        if (it == table.end())
+        const bool firstTime = it == table.end();
+        if (firstTime)
         {
             DtcEntry entry;
             entry.dtc = dtc;
@@ -238,7 +248,32 @@ void DtcTracker::apply(int bus, quint32 ecu, const DtcDecode::Reply &reply, qint
         it->lastUs = frameUs;
         it->count++;
         it->present = dtc.kind != DtcDecode::Kind::Uds || DtcDecode::udsIsActive(dtc.status);
+        if (it->present) isPresent.insert(dtc.code);
+        if (it->present && !wasPresent.contains(dtc.code))
+        {
+            DtcEvent event{frameUs, *it, true, firstTime};
+            event.entry.description = descriptions.lookup(it->dtc, ecu);
+            appearedNow.append(event);
+            addEvent(event);
+        }
     }
+    //and what's gone since the last one
+    for (const DtcEntry &e : table)
+    {
+        if (e.bus != bus || e.ecu != ecu || e.dtc.kind != reply.kind) continue;
+        if (wasPresent.contains(e.dtc.code) && !isPresent.contains(e.dtc.code))
+        {
+            DtcEvent event{frameUs, e, false, false};
+            event.entry.description = descriptions.lookup(e.dtc, ecu);
+            addEvent(event);
+        }
+    }
+}
+
+void DtcTracker::addEvent(const DtcEvent &event)
+{
+    eventList.append(event);
+    if (eventList.size() > MaxEvents) eventList.remove(0, eventList.size() - MaxEvents);
 }
 
 QList<DtcEntry> DtcTracker::entries() const

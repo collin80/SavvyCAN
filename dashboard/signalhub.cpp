@@ -1,5 +1,6 @@
 #include "signalhub.h"
 #include "dbc/dbchandler.h"
+#include <QRegularExpression>
 #include <algorithm>
 #include <cmath>
 
@@ -117,6 +118,21 @@ void SignalHub::syncInputs()
             count[in]++;
             historyNeeded[in] = std::max(historyNeeded.value(in), it->historyMs);
             dependents.insert(in, it.key().signal);
+        }
+    }
+    //and every working formula trigger's inputs
+    triggerDeps.clear();
+    for (int t = 0; t < triggers.size(); t++)
+    {
+        const TriggerState &s = triggers[t];
+        if (!s.def.enabled || s.def.onDtc || !s.error.isEmpty()) continue;
+        QSet<SignalRef> seen;
+        for (const SignalRef &in : s.inputs)
+        {
+            if (seen.contains(in)) continue;
+            seen.insert(in);
+            count[in]++;
+            triggerDeps.insert(in, t);
         }
     }
     for (auto c = count.constBegin(); c != count.constEnd(); ++c)
@@ -541,26 +557,39 @@ void SignalHub::processFrames(const QVector<CommFrame> &frames, int from, int to
 
     bool any = false;
     QVector<QString> changedDerived;
+    QVector<int> changedTriggers;
     for (int i = from; i < to; i++)
     {
         const CommFrame &frame = frames.at(i);
         const qint64 us = frameTimeUs(frame) - offsetUs;
-        if (advanceClock(newestFrameUs, us)) clearHistories(); //playback started again: so do the graphs
-        if (dtc.isActive() && dtc.feed(frame, us)) any = true; //DTC replies, whatever signals there are
+        if (advanceClock(newestFrameUs, us))
+        {
+            clearHistories(); //playback started again: so do the graphs
+            resetTriggerStates(); //and the triggers' hold and cooldown times
+        }
+        if (dtc.isActive() && dtc.feed(frame, us)) //DTC replies, whatever signals there are
+        {
+            any = true;
+            if (!dtc.appeared().isEmpty()) checkDtcTriggers(us);
+        }
         if (routes.isEmpty()) continue;
         changedDerived.clear();
+        changedTriggers.clear();
         decode(frame, [&](const Route &route, double value, const QString &text) {
             auto it = entries.find(route.ref);
             if (it == entries.end()) return;
             store(*it, value, text, us);
             appendHistory(*it, value, us);
             any = true;
+            for (auto dep = triggerDeps.constFind(route.ref); dep != triggerDeps.constEnd() && dep.key() == route.ref; ++dep)
+                if (!changedTriggers.contains(dep.value())) changedTriggers.append(dep.value());
             if (dependents.isEmpty()) return;
             for (auto dep = dependents.constFind(route.ref); dep != dependents.constEnd() && dep.key() == route.ref; ++dep)
                 if (!changedDerived.contains(dep.value())) changedDerived.append(dep.value());
         });
         //once per frame, after all of its signals: two inputs in the same frame give one new value, not two
         for (const QString &name : changedDerived) evaluateDerived(name, us, true);
+        for (int t : changedTriggers) evaluateTrigger(t, us);
     }
     live = true;
     if (any) emit valuesChanged();
@@ -700,7 +729,181 @@ void SignalHub::clearValues()
 
 void SignalHub::framesUpdated(const QVector<CommFrame> &frames, int numFrames)
 {
-    if (numFrames == -1) clearValues();
+    if (numFrames == -1) //a new capture: the old one's trigger hits and states go too
+    {
+        clearValues();
+        hits.clear();
+        resetTriggerStates();
+    }
     else if (numFrames == -2 || numFrames > frames.count()) reloadFromFrames(frames);
     else if (numFrames > 0) processFrames(frames, frames.count() - numFrames, frames.count());
+}
+
+// ---------- triggers ----------
+
+void SignalHub::setTriggers(const QList<DashTrigger> &list)
+{
+    triggers.clear();
+    for (const DashTrigger &def : list)
+    {
+        TriggerState s;
+        s.def = def;
+        if (!def.onDtc)
+        {
+            QString error;
+            if (!s.expr.parse(def.expression, &error)) s.error = error;
+            else
+            {
+                for (const QString &name : s.expr.variables())
+                {
+                    auto input = std::find_if(def.inputs.cbegin(), def.inputs.cend(),
+                                              [&](const DerivedInput &in) { return in.name == name; });
+                    if (input == def.inputs.cend())
+                    {
+                        s.error = tr("\"%1\" isn't tied to a signal").arg(name);
+                        s.inputs.clear();
+                        break;
+                    }
+                    s.inputs.append(input->ref);
+                }
+                if (s.error.isEmpty() && s.inputs.isEmpty()) s.error = tr("the formula uses no signals");
+            }
+        }
+        triggers.append(s);
+    }
+    //DTC triggers need the tracker working, whether or not a widget shows DTCs
+    bool needsTracker = false;
+    for (const TriggerState &s : triggers) needsTracker = needsTracker || (s.def.enabled && s.def.onDtc);
+    if (needsTracker != dtcForTriggers)
+    {
+        dtcForTriggers = needsTracker;
+        if (needsTracker) dtc.addUser();
+        else dtc.removeUser();
+    }
+    syncInputs();
+    resolve();
+}
+
+QList<DashTrigger> SignalHub::triggerList() const
+{
+    QList<DashTrigger> list;
+    for (const TriggerState &s : triggers) list.append(s.def);
+    return list;
+}
+
+QString SignalHub::triggerProblem(int index) const
+{
+    if (index < 0 || index >= triggers.size()) return QString();
+    const TriggerState &s = triggers[index];
+    if (!s.def.enabled || s.def.onDtc) return QString();
+    if (!s.error.isEmpty()) return s.error;
+    for (int k = 0; k < s.inputs.size(); k++)
+    {
+        auto in = entries.constFind(s.inputs[k]);
+        if (in == entries.constEnd() || !in->value.found)
+            return tr("%1 isn't in the loaded DBC files (%2)").arg(s.expr.variables().value(k), s.inputs[k].fullName());
+        if (in->value.info.isString) return tr("%1 is a text signal, not a number").arg(s.expr.variables().value(k));
+    }
+    return QString();
+}
+
+bool SignalHub::dtcMatches(const QString &patterns, const DtcEntry &entry)
+{
+    const QStringList list = patterns.split(QRegularExpression("[,;\\s]+"), Qt::SkipEmptyParts);
+    if (list.isEmpty()) return true;
+    for (const QString &p : list)
+    {
+        const QRegularExpression re(QRegularExpression::wildcardToRegularExpression(p.trimmed()),
+                                    QRegularExpression::CaseInsensitiveOption);
+        if (re.match(entry.dtc.text()).hasMatch() || re.match(entry.dtc.baseText()).hasMatch()) return true;
+    }
+    return false;
+}
+
+void SignalHub::resetTriggerStates()
+{
+    for (TriggerState &s : triggers)
+    {
+        s.wasTrue = false;
+        s.trueSinceUs = 0;
+        s.actedThisTime = false;
+        s.hasActed = false;
+        s.lastActedUs = 0;
+    }
+}
+
+void SignalHub::evaluateTrigger(int index, qint64 frameUs)
+{
+    if (index < 0 || index >= triggers.size()) return;
+    TriggerState &s = triggers[index];
+    if (!s.def.enabled || s.def.onDtc || !s.error.isEmpty()) return;
+    QVector<double> values;
+    values.reserve(s.inputs.size());
+    QStringList parts;
+    for (int k = 0; k < s.inputs.size(); k++)
+    {
+        auto input = entries.constFind(s.inputs[k]);
+        if (input == entries.constEnd() || !input->value.hasValue || input->value.info.isString) return; //not yet
+        values.append(input->value.value);
+        parts << QString("%1 = %2").arg(s.expr.variables().value(k)).arg(input->value.value);
+    }
+    const double result = s.expr.evaluate(values);
+    stepTrigger(index, std::isfinite(result) && result != 0.0, frameUs, parts.join(", "));
+}
+
+void SignalHub::stepTrigger(int index, bool isTrue, qint64 frameUs, const QString &detail)
+{
+    TriggerState &s = triggers[index];
+    if (!isTrue)
+    {
+        s.wasTrue = false;
+        s.actedThisTime = false;
+        return;
+    }
+    if (!s.wasTrue)
+    {
+        s.wasTrue = true;
+        s.trueSinceUs = frameUs;
+        s.actedThisTime = false;
+    }
+    if (frameUs - s.trueSinceUs < qint64(s.def.holdMs) * 1000) return; //not true for long enough yet
+    if (!s.def.whileTrue && s.actedThisTime) return;                   //once each time it becomes true
+    //while true: at most once a second, however often its signals come
+    const qint64 cooldownUs = qint64(s.def.whileTrue ? std::max(s.def.cooldownMs, 1000) : s.def.cooldownMs) * 1000;
+    if (s.hasActed && frameUs - s.lastActedUs < cooldownUs) return;
+
+    s.actedThisTime = true;
+    s.hasActed = true;
+    s.lastActedUs = frameUs;
+    TriggerHit hit;
+    hit.index = index;
+    hit.name = s.def.name;
+    hit.timeUs = frameUs;
+    hit.text = s.def.alertText();
+    hit.severity = s.def.severity;
+    hit.detail = detail;
+    hits.append(hit);
+    if (hits.size() > MaxHits) hits.removeFirst();
+    emit triggerFired(hit);
+}
+
+void SignalHub::checkDtcTriggers(qint64 frameUs)
+{
+    for (int t = 0; t < triggers.size(); t++)
+    {
+        TriggerState &s = triggers[t];
+        if (!s.def.enabled || !s.def.onDtc) continue;
+        for (const DtcEvent &event : dtc.appeared())
+        {
+            if (s.def.dtcNewOnly && !event.firstTime) continue;
+            if (!dtcMatches(s.def.dtcPattern, event.entry)) continue;
+            //each code appearing is an event of its own: it acts once, cooldown allowing
+            s.wasTrue = false;
+            s.actedThisTime = false;
+            const QString detail = QString("%1 from 0x%2%3").arg(event.entry.dtc.text())
+                                       .arg(QString::number(event.entry.ecu, 16).toUpper())
+                                       .arg(event.entry.description.isEmpty() ? QString() : ": " + event.entry.description);
+            stepTrigger(t, true, frameUs, detail);
+        }
+    }
 }

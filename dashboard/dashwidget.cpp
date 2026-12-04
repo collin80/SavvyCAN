@@ -2,11 +2,13 @@
 #include "dashgauges.h"
 #include "dashgraph.h"
 #include "dashdtc.h"
+#include "dashevents.h"
 #include "dashpanels.h"
 #include <QContextMenuEvent>
 #include <QHelpEvent>
 #include <QMenu>
 #include <QPainter>
+#include <QTimer>
 #include <QToolTip>
 #include <cmath>
 
@@ -238,6 +240,59 @@ protected:
 };
 }
 
+namespace {
+//the border a trigger's flash blinks; lets every mouse event through
+class FlashOverlay : public QWidget
+{
+public:
+    explicit FlashOverlay(QWidget *parent) : QWidget(parent)
+    {
+        setAttribute(Qt::WA_TransparentForMouseEvents);
+        setAttribute(Qt::WA_NoSystemBackground);
+    }
+    QColor colour;
+
+protected:
+    void paintEvent(QPaintEvent *) override
+    {
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing);
+        p.setPen(QPen(colour, 4));
+        p.setBrush(Qt::NoBrush);
+        p.drawRect(QRectF(rect()).adjusted(2, 2, -2, -2));
+    }
+};
+}
+
+void DashWidget::flash(const QColor &colour)
+{
+    auto *overlay = static_cast<FlashOverlay *>(flashOverlay);
+    if (!overlay)
+    {
+        overlay = new FlashOverlay(this);
+        flashOverlay = overlay;
+        auto *timer = new QTimer(this);
+        timer->setInterval(FlashMs / 12);
+        connect(timer, &QTimer::timeout, this, [this, timer]() {
+            if (--flashTicks <= 0)
+            {
+                flashTicks = 0;
+                timer->stop();
+                flashOverlay->hide();
+                return;
+            }
+            flashOverlay->setVisible(flashTicks % 2 == 0);
+        });
+        overlay->setProperty("timer", QVariant::fromValue<QObject *>(timer));
+    }
+    overlay->colour = colour;
+    overlay->setGeometry(rect());
+    overlay->raise();
+    overlay->show();
+    flashTicks = 12;
+    if (auto *timer = qobject_cast<QTimer *>(overlay->property("timer").value<QObject *>())) timer->start();
+}
+
 void DashWidget::setEditMode(bool on)
 {
     editing = on;
@@ -255,6 +310,7 @@ void DashWidget::resizeEvent(QResizeEvent *event)
 {
     QFrame::resizeEvent(event);
     if (editOverlay) editOverlay->setGeometry(rect());
+    if (flashOverlay) flashOverlay->setGeometry(rect());
 }
 
 void DashWidget::setConfig(const DashWidgetConfig &config)
@@ -281,6 +337,7 @@ QString DashWidget::titleText() const
     QStringList names;
     for (const SignalRef &ref : cfg.signalRefs) names << ref.displayName();
     if (names.isEmpty() && cfg.type == "dtclist") return tr("Trouble codes (DTCs)");
+    if (names.isEmpty() && cfg.type == "eventlog") return tr("Events");
     return names.join(", ");
 }
 
@@ -296,7 +353,7 @@ bool DashWidget::isMissing() const
 
 QStringList DashWidget::types()
 {
-    return {"value", "gauge", "bar", "indicator", "graph", "stats", "table", "dtclist"};
+    return {"value", "gauge", "bar", "indicator", "graph", "stats", "table", "dtclist", "eventlog"};
 }
 
 QString DashWidget::typeName(const QString &type)
@@ -309,6 +366,7 @@ QString DashWidget::typeName(const QString &type)
     if (type == "stats") return tr("Statistic");
     if (type == "table") return tr("Table");
     if (type == "dtclist") return tr("DTC List");
+    if (type == "eventlog") return tr("Event Log");
     return type;
 }
 
@@ -321,6 +379,7 @@ QSize DashWidget::defaultSize(const QString &type)
     if (type == "stats") return QSize(3, 3);
     if (type == "table") return QSize(4, 4);
     if (type == "dtclist") return QSize(8, 4);
+    if (type == "eventlog") return QSize(6, 4);
     return QSize(3, 2);
 }
 
@@ -333,6 +392,7 @@ DashWidget *DashWidget::create(const DashWidgetConfig &config, SignalHub *hub, Q
     if (config.type == "stats") return new StatsWidget(config, hub, parent);
     if (config.type == "table") return new TableWidget(config, hub, parent);
     if (config.type == "dtclist") return new DtcListWidget(config, hub, parent);
+    if (config.type == "eventlog") return new EventLogWidget(config, hub, parent);
     //value, and unknown types (from a newer version) so the file keeps them on save
     return new ValueWidget(config, hub, parent);
 }

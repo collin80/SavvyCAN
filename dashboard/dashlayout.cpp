@@ -10,8 +10,11 @@ namespace {
 //fields read into named members; everything else stays in extra
 const QStringList widgetKeys = {"type", "x", "y", "w", "h", "title", "signals", "staleMs"};
 const QStringList pageKeys = {"name", "columns", "widgets"};
-const QStringList layoutKeys = {"format", "version", "dbcFiles", "pages", "derived", "dtc"};
+const QStringList layoutKeys = {"format", "version", "dbcFiles", "pages", "derived", "dtc", "triggers"};
 const QStringList derivedKeys = {"name", "expression", "unit", "inputs", "min", "max"};
+const QStringList triggerKeys = {"name", "enabled", "condition", "expression", "inputs", "dtcPattern", "dtcNewOnly",
+                                  "when", "holdMs", "cooldownMs", "alert", "severity", "message", "alertSeconds",
+                                  "sound", "flash", "marker", "showPage", "snapshotFile", "logging", "logFile"};
 
 QJsonObject without(const QJsonObject &obj, const QStringList &keys)
 {
@@ -165,6 +168,84 @@ DerivedSignal DerivedSignal::fromJson(const QJsonObject &obj)
     return d;
 }
 
+QJsonObject DashTrigger::toJson() const
+{
+    QJsonObject obj;
+    obj["name"] = name;
+    obj["enabled"] = enabled;
+    obj["condition"] = onDtc ? "dtc" : "formula";
+    if (onDtc)
+    {
+        obj["dtcPattern"] = dtcPattern;
+        obj["dtcNewOnly"] = dtcNewOnly;
+    }
+    else
+    {
+        obj["expression"] = expression;
+        QJsonArray list;
+        for (const DerivedInput &input : inputs)
+        {
+            QJsonObject in = input.ref.toJson();
+            in["name"] = input.name;
+            list.append(in);
+        }
+        obj["inputs"] = list;
+    }
+    obj["when"] = whileTrue ? "while" : "becomes";
+    obj["holdMs"] = holdMs;
+    obj["cooldownMs"] = cooldownMs;
+    obj["alert"] = alert;
+    obj["severity"] = severity;
+    if (!message.isEmpty()) obj["message"] = message;
+    obj["alertSeconds"] = alertSeconds;
+    obj["sound"] = sound;
+    obj["flash"] = flash;
+    obj["marker"] = marker;
+    if (!showPage.isEmpty()) obj["showPage"] = showPage;
+    if (!snapshotFile.isEmpty()) obj["snapshotFile"] = snapshotFile;
+    if (!logging.isEmpty()) obj["logging"] = logging;
+    if (!logFile.isEmpty()) obj["logFile"] = logFile;
+    mergeInto(obj, extra);
+    return obj;
+}
+
+DashTrigger DashTrigger::fromJson(const QJsonObject &obj)
+{
+    DashTrigger t;
+    t.name = obj.value("name").toString().trimmed();
+    t.enabled = obj.value("enabled").toBool(true);
+    t.onDtc = obj.value("condition").toString() == "dtc";
+    t.expression = obj.value("expression").toString();
+    for (const QJsonValue &v : obj.value("inputs").toArray())
+    {
+        QJsonObject in = v.toObject();
+        DerivedInput input;
+        input.name = in.value("name").toString();
+        input.ref = SignalRef::fromJson(in);
+        if (!input.name.isEmpty() && input.ref.isValid() && !input.ref.derived) t.inputs.append(input);
+    }
+    t.dtcPattern = obj.value("dtcPattern").toString();
+    t.dtcNewOnly = obj.value("dtcNewOnly").toBool(false);
+    t.whileTrue = obj.value("when").toString() == "while";
+    t.holdMs = std::clamp(obj.value("holdMs").toInt(0), 0, 3600000);
+    t.cooldownMs = std::clamp(obj.value("cooldownMs").toInt(0), 0, 86400000);
+    t.alert = obj.value("alert").toBool(true);
+    t.severity = obj.value("severity").toString("warning");
+    if (t.severity != "info" && t.severity != "alarm") t.severity = "warning";
+    t.message = obj.value("message").toString();
+    t.alertSeconds = std::clamp(obj.value("alertSeconds").toInt(0), 0, 86400);
+    t.sound = obj.value("sound").toBool(false);
+    t.flash = obj.value("flash").toBool(true);
+    t.marker = obj.value("marker").toBool(false);
+    t.showPage = obj.value("showPage").toString();
+    t.snapshotFile = obj.value("snapshotFile").toString();
+    t.logging = obj.value("logging").toString();
+    if (t.logging != "start" && t.logging != "stop") t.logging.clear();
+    t.logFile = obj.value("logFile").toString();
+    t.extra = without(obj, triggerKeys);
+    return t;
+}
+
 QJsonObject DashPage::toJson() const
 {
     QJsonObject obj;
@@ -218,6 +299,8 @@ QStringList DashLayout::usedDbcFiles() const
     QList<SignalRef> refs = allSignals();
     for (const DerivedSignal &d : derived)
         for (const DerivedInput &input : d.inputs) refs.append(input.ref);
+    for (const DashTrigger &t : triggers)
+        for (const DerivedInput &input : t.inputs) refs.append(input.ref);
     for (const SignalRef &ref : refs)
     {
         if (ref.derived) continue;
@@ -239,6 +322,12 @@ QByteArray DashLayout::toJson() const
     for (const DashPage &page : pages) list.append(page.toJson());
     obj["pages"] = list;
     if (!dtc.isEmpty()) obj["dtc"] = dtc;
+    if (!triggers.isEmpty())
+    {
+        QJsonArray list;
+        for (const DashTrigger &t : triggers) list.append(t.toJson());
+        obj["triggers"] = list;
+    }
     if (!derived.isEmpty())
     {
         QJsonArray formulas;
@@ -293,6 +382,8 @@ bool DashLayout::fromJson(const QByteArray &data, QString *error)
         if (!d.name.isEmpty() && !taken) loaded.derived.append(d); //names are what widgets refer to them by
     }
     loaded.dtc = obj.value("dtc").toObject();
+    for (const QJsonValue &v : obj.value("triggers").toArray())
+        if (v.isObject()) loaded.triggers.append(DashTrigger::fromJson(v.toObject()));
     loaded.extra = without(obj, layoutKeys);
     *this = loaded;
     return true;

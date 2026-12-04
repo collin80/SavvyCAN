@@ -10,6 +10,7 @@ The Dashboard menu has:
 - **Show Dashboard**: opens the window, or brings it to the front.
 - **New Dashboard** and **Open Dashboard...**: the same as New and Open in the window's toolbar.
 - **Derived Signals...**: the formulas described under Derived Signals below.
+- **Triggers...**: what the dashboard does when something happens, described under Triggers and Alerts below.
 
 The dashboard reads the same frames as the main frame list: live capture, a loaded log, and playback all work. When
 "Use filtered frames in sub-windows" is on in the preferences, it reads only the frames the filters let through.
@@ -36,6 +37,7 @@ Adding Widgets
      long you set).
    - **Table**: many signals as rows of name and value, for a compact overview.
    - **DTC List**: the diagnostic trouble codes the ECUs report (see Trouble Codes below). It needs no signal.
+   - **Event Log**: triggers acting, and DTCs appearing and going (see Triggers and Alerts below). It needs no signal.
 2. Find the signal. The search box matches signal names, message names and comments, so typing part of a name is
    usually enough. Double-click the signal, or select it and click OK.
 3. The widget goes into the first free space on the page.
@@ -216,6 +218,54 @@ file.
       P0301,Cylinder 1 misfire
       P0420,"Catalyst efficiency below threshold, bank 1"
       P0301,Misfire in cylinder 1 (engine ECU),0x7E8
+
+
+Triggers and Alerts
+===================
+
+A trigger watches for something and acts when it happens. Click **Triggers...** in the toolbar (or Dashboard >
+Triggers... in the main window), then **New**.
+
+**When** it acts:
+
+- **A formula is true**: written like a derived signal's, and true whenever it isn't 0, for example
+  `Pack_Temp > 55`, or `Contactor == 1 && abs(Pack_I) > 5`. Insert Signal writes a signal in for you, and the line
+  under the formula says which signal each name stands for.
+- **A DTC appears**: a code turning up in the replies the DTC list reads (see Trouble Codes). **Codes** narrows it
+  down, for example `P03*, U0100` (`*` and `?` are wildcards; empty means any code). **Only codes not seen before**
+  leaves out codes coming back after being cleared.
+- **Act**: **once, as it becomes true** (the default), or **again and again while true**, at most once a second.
+- **True for**: the condition has to stay true this long first, so a single odd value doesn't set it off.
+- **Then wait**: after acting, not again for this long.
+
+**Then** what it does, as many of these as you like:
+
+- **Alert**: a banner across the top of the dashboard with the text (the trigger's name if you leave it empty), the
+  time and what set it off. Info is blue, warning amber, alarm red; with several alerts the banner takes the most
+  serious one's colour and says how many more there are. Tick **with a sound** for a beep. **Show it** sets how long
+  the alert stays; by default it stays until you click **Acknowledge**.
+- **Flash**: the widgets showing the formula's signals (or, for a DTC trigger, the DTC lists and event logs) blink
+  a coloured border for a few seconds.
+- **Marker**: a marker in the log notes at that moment (see the Log Notes help).
+- **Show page**: switch to a page, for example a Faults page.
+- **Snapshot to**: add every signal on the dashboard, with its value and the time, to a CSV file: one line per
+  signal (`time_s,trigger,signal,value,text,unit`). The file grows with each snapshot.
+- **Continuous log**: start continuous logging to a file you choose here, or stop it, for example to record only
+  while a fault is present. If the file exists, a number is added to the new one's name, so nothing is written over.
+  Stopping it this way doesn't ask for log notes.
+
+Untick **On** to keep a trigger without it doing anything.
+
+Triggers only act on frames as they arrive: live capture, playback, and fast updates. Loading or reloading a log,
+or reviewing a moment in it, never sets them off. To see where a trigger would have acted in a loaded log, use
+**Find in Log** in the Triggers dialog: it lists every time, and double-clicking one shows the dashboard at that
+moment.
+
+Event Log
+---------
+
+**Add > Event Log** lists what happened, newest first: triggers acting (with the alert's colour) and DTCs appearing
+and going. Click an entry to show the log at that moment. In Properties you can list only one of the two.
 
 
 Derived Signals

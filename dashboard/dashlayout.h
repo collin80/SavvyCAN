@@ -69,6 +69,11 @@ struct DashWidgetConfig
     void setPresentOnly(bool on) { extra["presentOnly"] = on; }
     QString dtcSource() const { return extra.value("dtcSource").toString("all"); }
     void setDtcSource(const QString &source) { extra["dtcSource"] = source; }
+    //event log: what it lists
+    bool showTriggerEvents() const { return extra.value("triggerEvents").toBool(true); }
+    void setShowTriggerEvents(bool on) { extra["triggerEvents"] = on; }
+    bool showDtcEvents() const { return extra.value("dtcEvents").toBool(true); }
+    void setShowDtcEvents(bool on) { extra["dtcEvents"] = on; }
     int windowSeconds() const
     {
         return std::clamp(extra.value("seconds").toInt(type == "stats" ? 60 : 30), 1, 3600);
@@ -108,6 +113,40 @@ struct DerivedSignal
     }
 };
 
+//A trigger: when its condition becomes true, it acts. The condition is a formula over DBC signals (true when not 0),
+//or a DTC appearing in the dashboard's DTC list. Saved in the .sdash file ("triggers").
+struct DashTrigger
+{
+    QString name;
+    bool enabled = true;
+    bool onDtc = false;            //the condition is a DTC appearing, not a formula
+    QString expression;            //formula: true while it isn't 0
+    QList<DerivedInput> inputs;    //the formula's names tied to signals, as for derived signals
+    QString dtcPattern;            //codes to watch: empty for any, or "P03*, U0100" (* and ? wildcards)
+    bool dtcNewOnly = false;       //only codes not seen before (otherwise also ones that come back)
+    bool whileTrue = false;        //act on every check while true (at most once a second), not once as it becomes true
+    int holdMs = 0;                //true for this long before it acts
+    int cooldownMs = 0;            //not again for this long after acting
+
+    bool alert = true;             //a banner, an entry in the event log
+    QString severity = "warning";  //info, warning, alarm
+    QString message;               //empty: the name
+    int alertSeconds = 0;          //the banner goes after this long; 0: until acknowledged
+    bool sound = false;
+    bool flash = true;             //flash the widgets showing the condition's signals (or the DTC lists)
+    bool marker = false;           //a marker in the log notes
+    QString showPage;              //switch to this page; empty: stay
+    QString snapshotFile;          //append every dashboard signal's value to this CSV; empty: none
+    QString logging;               //"start" or "stop" continuous logging; empty: neither
+    QString logFile;               //where "start" logs to
+    QJsonObject extra;
+
+    QString alertText() const { return message.isEmpty() ? name : message; }
+    QJsonObject toJson() const;
+    static DashTrigger fromJson(const QJsonObject &obj);
+    bool operator==(const DashTrigger &o) const { return toJson() == o.toJson(); }
+};
+
 struct DashPage
 {
     QString name;
@@ -130,6 +169,7 @@ struct DashLayout
     QList<DashPage> pages;
     QList<DerivedSignal> derived;
     QJsonObject dtc; //DTC settings (DtcSettings::toJson); empty for the defaults
+    QList<DashTrigger> triggers;
     QJsonObject extra;
 
     static DashLayout blank(); //one empty page

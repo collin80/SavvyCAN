@@ -99,6 +99,8 @@ private:
     QCheckBox *showValueCheck;
     QCheckBox *presentOnlyCheck;
     QComboBox *dtcSourceBox;
+    QCheckBox *triggerEventsCheck;
+    QCheckBox *dtcEventsCheck;
     DashZoneEditor *zoneEdit;
     QLabel *zoneHint;
     QSpinBox *staleSpin;

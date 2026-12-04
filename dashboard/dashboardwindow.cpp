@@ -4,6 +4,8 @@
 #include "dashdtc.h"
 #include "dashwidgetdialog.h"
 #include "deriveddialog.h"
+#include "dashevents.h"
+#include "dashtriggerdialog.h"
 #include "signalhub.h"
 #include "signalpickerdialog.h"
 #include "dbc/dbchandler.h"
@@ -11,7 +13,9 @@
 #include <QFileInfo>
 #include <QHBoxLayout>
 #include <QHideEvent>
+#include <QApplication>
 #include <QPushButton>
+#include <QTextStream>
 #include <QInputDialog>
 #include <QKeyEvent>
 #include <QLabel>
@@ -75,6 +79,9 @@ DashboardWindow::DashboardWindow(const QVector<CommFrame> *frames, DBCHandler *h
     connect(signalsAction, &QAction::toggled, this, &DashboardWindow::setSignalsPanelVisible);
     QAction *derivedAction = toolbar->addAction(tr("Derived..."), this, &DashboardWindow::editDerivedSignals);
     derivedAction->setToolTip(tr("Signals worked out from others with a formula, such as power from voltage and current"));
+    QAction *triggersAction = toolbar->addAction(tr("Triggers..."), this, &DashboardWindow::editTriggers);
+    triggersAction->setToolTip(tr("Act when a condition becomes true or a DTC appears: an alert, a flash, a log "
+                                     "marker, another page, a snapshot or logging"));
     toolbar->addSeparator();
     pauseAction = toolbar->addAction(tr("Pause"));
     pauseAction->setCheckable(true);
@@ -127,6 +134,20 @@ DashboardWindow::DashboardWindow(const QVector<CommFrame> *frames, DBCHandler *h
     reviewBanner->hide();
     vbox->addWidget(reviewBanner);
 
+    alertBanner = new QFrame(this);
+    alertBanner->setAutoFillBackground(true);
+    auto *alertLayout = new QHBoxLayout(alertBanner);
+    alertLayout->setContentsMargins(8, 3, 4, 3);
+    alertLabel = new QLabel(alertBanner);
+    alertLabel->setWordWrap(true);
+    auto *acknowledge = new QPushButton(tr("Acknowledge"), alertBanner);
+    acknowledge->setToolTip(tr("Clear the alerts shown; the event log keeps them"));
+    alertLayout->addWidget(alertLabel, 1);
+    alertLayout->addWidget(acknowledge);
+    connect(acknowledge, &QPushButton::clicked, this, &DashboardWindow::acknowledgeAlerts);
+    alertBanner->hide();
+    vbox->addWidget(alertBanner);
+
     splitter = new QSplitter(Qt::Horizontal, this);
     signalPanel = new QWidget(splitter);
     auto *panelLayout = new QVBoxLayout(signalPanel);
@@ -170,6 +191,7 @@ DashboardWindow::DashboardWindow(const QVector<CommFrame> *frames, DBCHandler *h
 
     connect(hub, &SignalHub::valuesChanged, this, &DashboardWindow::valuesChanged);
     connect(hub, &SignalHub::signalsResolved, this, [this]() { repaintWidgets(); updateStatus(); });
+    connect(hub, &SignalHub::triggerFired, this, &DashboardWindow::triggerFired);
     connect(&refreshTimer, &QTimer::timeout, this, &DashboardWindow::refresh);
     refreshTimer.setInterval(RefreshMs);
     connect(&animationTimer, &QTimer::timeout, this, [this]() { stepAnimations(animationClock.restart()); });
@@ -391,6 +413,9 @@ void DashboardWindow::setDashLayout(const DashLayout &newLayout)
     //the formulas first, so widgets showing derived signals find them
     hub->setDerivedSignals(layout.derived);
     applyDtcSettings(DtcSettings::fromJson(layout.dtc));
+    hub->setTriggers(layout.triggers);
+    openAlerts.clear();
+    updateAlertBanner();
     signalTree->setDerivedSignals(layout.derived);
     reviewing = false;
     updateReviewBanner();
@@ -543,8 +568,18 @@ void DashboardWindow::editDtcSettings()
 
 DashWidget *DashboardWindow::addDtcList()
 {
+    return addWidgetOfType("dtclist");
+}
+
+DashWidget *DashboardWindow::addEventLog()
+{
+    return addWidgetOfType("eventlog");
+}
+
+DashWidget *DashboardWindow::addWidgetOfType(const QString &type)
+{
     DashWidgetConfig cfg;
-    cfg.type = "dtclist";
+    cfg.type = type;
     QSize size = DashWidget::defaultSize(cfg.type);
     QPoint spot = DashGrid::findFreeSpot(canvas()->configs(), size.width(), size.height(), canvas()->columns());
     cfg.setRect(QRect(spot, size));
@@ -553,9 +588,9 @@ DashWidget *DashboardWindow::addDtcList()
 
 void DashboardWindow::addOfType(const QString &type)
 {
-    if (type == "dtclist")
+    if (type == "dtclist" || type == "eventlog")
     {
-        addDtcList(); //no signal to pick
+        addWidgetOfType(type); //no signal to pick
         return;
     }
     SignalPickerDialog picker(dbcHandler, this);
@@ -884,6 +919,11 @@ QString DashboardWindow::statusText() const
     if (paused) parts << tr("Paused: values are frozen while capture carries on.");
     if (!openError.isEmpty()) parts << openError;
     if (!dtcError.isEmpty()) parts << dtcError;
+    for (int t = 0; t < layout.triggers.size(); t++)
+    {
+        const QString problem = hub->triggerProblem(t);
+        if (!problem.isEmpty()) parts << tr("Trigger %1: %2.").arg(layout.triggers[t].name, problem);
+    }
 
     QStringList notLoaded;
     for (const QString &file : currentLayout().usedDbcFiles())
@@ -959,4 +999,179 @@ void DashboardWindow::keyPressEvent(QKeyEvent *event)
         return;
     }
     QDialog::keyPressEvent(event);
+}
+
+// ---------- triggers ----------
+
+void DashboardWindow::setTriggers(const QList<DashTrigger> &list)
+{
+    layout.triggers = list;
+    hub->setTriggers(list);
+    reloadValues(); //a DTC trigger may have just started the DTC tracker: fill it from the frames (nothing acts on a reload)
+    openAlerts.clear();
+    updateAlertBanner();
+    setDirty(true);
+    updateStatus();
+}
+
+void DashboardWindow::editTriggers()
+{
+    QStringList pages;
+    for (int i = 0; i < pageCount(); i++) pages << canvasAt(i)->pageName;
+    DashTriggerDialog dialog(layout.triggers, dbcHandler, pages, this);
+    dialog.setFindFunction([this](const DashTrigger &t) { return findInLog(t); });
+    dialog.setReviewFunction([this](double seconds) { reviewAt(seconds); });
+    if (dialog.exec() != QDialog::Accepted) return;
+    if (dialog.triggers() == layout.triggers) return;
+    setTriggers(dialog.triggers());
+}
+
+QList<qint64> DashboardWindow::findInLog(const DashTrigger &trigger) const
+{
+    QList<qint64> times;
+    if (!modelFrames) return times;
+    //a hub of its own, fed the whole list as if it came in live, so the trigger works exactly as it would
+    SignalHub scan(dbcHandler);
+    DashTrigger t = trigger;
+    t.enabled = true;
+    if (t.onDtc)
+    {
+        scan.dtcTracker().setSettings(hub->dtcTracker().settings());
+        scan.dtcTracker().addUser();
+    }
+    scan.setTriggers({t});
+    scan.processFrames(*modelFrames, 0, int(modelFrames->count()));
+    for (const TriggerHit &hit : scan.triggerHits()) times.append(hit.timeUs);
+    return times;
+}
+
+void DashboardWindow::triggerFired(const TriggerHit &hit)
+{
+    if (hit.index < 0 || hit.index >= layout.triggers.size()) return;
+    const DashTrigger &t = layout.triggers[hit.index];
+    if (t.alert)
+    {
+        openAlerts.append(hit);
+        if (openAlerts.size() > 100) openAlerts.removeFirst();
+        updateAlertBanner();
+        if (t.sound) QApplication::beep();
+        if (t.alertSeconds > 0)
+        {
+            QTimer::singleShot(t.alertSeconds * 1000, this, [this, hit]() {
+                for (int i = 0; i < openAlerts.size(); i++)
+                {
+                    if (openAlerts[i].index == hit.index && openAlerts[i].timeUs == hit.timeUs)
+                    {
+                        openAlerts.removeAt(i);
+                        break;
+                    }
+                }
+                updateAlertBanner();
+            });
+        }
+    }
+    if (t.flash)
+    {
+        const QColor colour = dashSeverityColour(t.severity);
+        for (DashWidget *w : allWidgets())
+        {
+            bool shows = false;
+            if (t.onDtc) shows = w->config().type == "dtclist" || w->config().type == "eventlog";
+            for (const SignalRef &ref : w->config().signalRefs)
+            {
+                for (const DerivedInput &in : t.inputs)
+                {
+                    SignalRef plain = ref;
+                    plain.bus = -1;
+                    shows = shows || plain == in.ref;
+                }
+            }
+            if (shows) w->flash(colour);
+        }
+    }
+    if (t.marker && markerCallback) markerCallback(hit.timeUs, tr("Trigger: %1").arg(hit.text));
+    if (!t.showPage.isEmpty())
+    {
+        for (int i = 0; i < pageCount(); i++)
+        {
+            if (canvasAt(i)->pageName != t.showPage) continue;
+            setCurrentPage(i);
+            break;
+        }
+    }
+    if (!t.snapshotFile.isEmpty()) writeSnapshot(t.snapshotFile, hit);
+    if (t.logging == "start" && loggingCallback) loggingCallback(true, t.logFile);
+    else if (t.logging == "stop" && loggingCallback) loggingCallback(false, QString());
+}
+
+QString DashboardWindow::alertText() const
+{
+    if (openAlerts.isEmpty()) return QString();
+    const TriggerHit &last = openAlerts.last();
+    QString text = tr("%1 at %2 s").arg(last.text.toHtmlEscaped()).arg(double(last.timeUs) / 1e6, 0, 'f', 3);
+    text = "<b>" + text + "</b>";
+    if (!last.detail.isEmpty()) text += " &nbsp;(" + last.detail.toHtmlEscaped() + ")";
+    if (openAlerts.size() > 1) text += " &nbsp;" + tr("and %n more", nullptr, int(openAlerts.size() - 1));
+    return text;
+}
+
+void DashboardWindow::updateAlertBanner()
+{
+    if (openAlerts.isEmpty())
+    {
+        alertBanner->hide();
+        return;
+    }
+    //the most serious of the open alerts sets the colour
+    QString severity = "info";
+    for (const TriggerHit &hit : openAlerts)
+    {
+        if (hit.severity == "alarm") severity = "alarm";
+        else if (hit.severity == "warning" && severity == "info") severity = "warning";
+    }
+    QPalette banner = alertBanner->palette();
+    QColor colour = dashSeverityColour(severity);
+    colour.setAlphaF(0.28);
+    banner.setColor(QPalette::Window, colour);
+    alertBanner->setPalette(banner);
+    alertLabel->setText(alertText());
+    alertBanner->show();
+}
+
+void DashboardWindow::acknowledgeAlerts()
+{
+    openAlerts.clear();
+    updateAlertBanner();
+}
+
+static QString csvField(const QString &text)
+{
+    if (!text.contains(',') && !text.contains('"') && !text.contains('\n')) return text;
+    QString quoted = text;
+    return "\"" + quoted.replace("\"", "\"\"") + "\"";
+}
+
+void DashboardWindow::writeSnapshot(const QString &path, const TriggerHit &hit)
+{
+    QFile file(path);
+    const bool fresh = !file.exists() || file.size() == 0;
+    if (!file.open(QIODevice::Append | QIODevice::Text))
+    {
+        openError = tr("Couldn't write the snapshot to %1: %2").arg(QFileInfo(path).fileName(), file.errorString());
+        updateStatus();
+        return;
+    }
+    QTextStream out(&file);
+    if (fresh) out << "time_s,trigger,signal,value,text,unit\n";
+    const QString time = QString::number(double(hit.timeUs) / 1e6, 'f', 6);
+    QList<SignalRef> refs = hub->signalRefs();
+    std::sort(refs.begin(), refs.end(), [](const SignalRef &a, const SignalRef &b) { return a.fullName() < b.fullName(); });
+    for (const SignalRef &ref : refs)
+    {
+        const SignalValue v = hub->value(ref);
+        if (!v.found || !v.hasValue) continue;
+        out << time << ',' << csvField(hit.name) << ',' << csvField(ref.fullName()) << ','
+            << (v.info.isString ? QString() : QString::number(v.value, 'g', 12)) << ',' << csvField(v.text) << ','
+            << csvField(v.info.unit) << '\n';
+    }
 }

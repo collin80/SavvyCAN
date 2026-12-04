@@ -47,6 +47,17 @@ struct SignalValue
     SignalInfo info;
 };
 
+//A trigger acting: what the window shows and does
+struct TriggerHit
+{
+    int index = -1;     //in the trigger list
+    QString name;
+    qint64 timeUs = 0;  //frame time
+    QString text;       //the alert's text
+    QString severity;   //info, warning, alarm
+    QString detail;     //what made it act: the DTC, or the formula's values
+};
+
 //Decodes frames for the signals a dashboard shows and keeps each one's latest value. One per Dashboard
 //window. Signals are looked up by name at the start of every batch of frames, so a DBC that was removed,
 //reloaded or edited in between can never leave a stale pointer behind.
@@ -68,6 +79,15 @@ public:
     //the dashboard's derived signals; widgets show them by SignalRef::derivedSignal(name)
     void setDerivedSignals(const QList<DerivedSignal> &list);
     QList<DerivedSignal> derivedSignals() const;
+
+    //triggers: worked out on frames as they arrive (never on a reload or review), each acting through triggerFired()
+    void setTriggers(const QList<DashTrigger> &list);
+    QList<DashTrigger> triggerList() const;
+    QString triggerProblem(int index) const; //why it can't work (bad formula, signal not found); empty if fine
+    const QList<TriggerHit> &triggerHits() const { return hits; } //the last MaxHits, oldest first
+    void clearTriggerHits() { hits.clear(); }
+    static constexpr int MaxHits = 1000;
+    static bool dtcMatches(const QString &patterns, const DtcEntry &entry); //"P03*, U0100": empty matches all
 
     SignalValue value(const SignalRef &ref) const;
     bool isStale(const SignalRef &ref, int staleMs) const;
@@ -110,6 +130,7 @@ public:
 signals:
     void valuesChanged();
     void signalsResolved();
+    void triggerFired(const TriggerHit &hit);
 
 private:
     struct Entry
@@ -158,6 +179,22 @@ private:
     void syncInputs(); //derived signals' inputs into entries, counted, with the history they need
     bool evaluateDerived(const QString &name, qint64 frameUs, bool withHistory);
     void rebuildDerived(); //after a reload: latest values and history from the inputs'
+    struct TriggerState
+    {
+        DashTrigger def;
+        DashExpression expr;
+        QString error;
+        QVector<SignalRef> inputs; //in the order of expr.variables()
+        bool wasTrue = false;      //at the last check
+        qint64 trueSinceUs = 0;
+        bool actedThisTime = false; //since it last became true
+        bool hasActed = false;
+        qint64 lastActedUs = 0;
+    };
+    void evaluateTrigger(int index, qint64 frameUs);
+    void stepTrigger(int index, bool isTrue, qint64 frameUs, const QString &detail);
+    void checkDtcTriggers(qint64 frameUs);
+    void resetTriggerStates();
     qint64 historyFromUs(int ms) const; //the oldest a history of ms keeps
     qint64 historyToUs(int ms) const;   //the newest
 
@@ -165,6 +202,10 @@ private:
     QHash<SignalRef, Entry> entries;
     QHash<QString, Derived> derived;
     QMultiHash<SignalRef, QString> dependents; //input -> the derived signals shown that use it
+    QVector<TriggerState> triggers;
+    QMultiHash<SignalRef, int> triggerDeps; //input -> triggers using it
+    QList<TriggerHit> hits;
+    bool dtcForTriggers = false; //a DTC trigger keeps the tracker working
 
     //rebuilt by resolve(); the pointers in it are only used inside one call
     QVector<Route> routes;

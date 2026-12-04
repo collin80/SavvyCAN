@@ -161,6 +161,8 @@ qt_add_executable(SavvyCAN WIN32 MACOSX_BUNDLE
     dashboard/dashboardcanvas.cpp dashboard/dashboardcanvas.h
     dashboard/dashboardwindow.cpp dashboard/dashboardwindow.h
     dashboard/dashdtc.cpp dashboard/dashdtc.h
+    dashboard/dashevents.cpp dashboard/dashevents.h
+    dashboard/dashtriggerdialog.cpp dashboard/dashtriggerdialog.h
     dashboard/dtctracker.cpp dashboard/dtctracker.h
     bus_protocols/dtc_decode.cpp bus_protocols/dtc_decode.h
     dashboard/dashexpr.cpp dashboard/dashexpr.h

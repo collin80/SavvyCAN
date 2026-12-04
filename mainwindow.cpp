@@ -4,6 +4,7 @@
 #include "can_structs.h"
 #include <QDateTime>
 #include <QFileDialog>
+#include <QDir>
 #include <QFileInfo>
 #include <QtSerialPort/QSerialPortInfo>
 #include "connections/canconmanager.h"
@@ -175,6 +176,7 @@ MainWindow::MainWindow(QWidget *parent) :
     connect(ui->actionDashboard_New, &QAction::triggered, this, [this]() { showDashboard(); dashboardWindow->newDashboard(); });
     connect(ui->actionDashboard_Open, &QAction::triggered, this, [this]() { showDashboard(); dashboardWindow->openDashboard(); });
     connect(ui->actionDashboard_Derived, &QAction::triggered, this, [this]() { showDashboard(); dashboardWindow->editDerivedSignals(); });
+    connect(ui->actionDashboard_Triggers, &QAction::triggered, this, [this]() { showDashboard(); dashboardWindow->editTriggers(); });
     connect(ui->actionSave_Continuous_Logfile, &QAction::triggered, this, &MainWindow::handleContinousLogging);
     connect(ui->actionSave_Continuous_Filtered_Logfile, &QAction::triggered, this, &MainWindow::handleContinousLoggingFiltered);
     connect(ui->actionTemporal_Graph, &QAction::triggered, this, &MainWindow::showTemporalGraphWindow);
@@ -2272,7 +2274,7 @@ void MainWindow::handleContinousLoggingFiltered()
 }
 
 //Continuous logging stopped: the notes go at the end of the log it wrote, after asking for what was seen
-void MainWindow::finishContinuousLogNotes()
+void MainWindow::finishContinuousLogNotes(bool ask)
 {
     const QString path = FrameFileIO::continuousFileName();
     LogNotes notes = notesForSaving(model->getListReference(), false);
@@ -2284,7 +2286,7 @@ void MainWindow::finishContinuousLogNotes()
     notes.logFile = QFileInfo(path).fileName();
 
     bool withNotes = notes.hasUserFields() || !notes.markers.isEmpty();
-    if (LogNotesDialog::askOnSave())
+    if (ask && LogNotesDialog::askOnSave())
     {
         LogNotesDialog dialog(LogNotesDialog::Finishing, this);
         dialog.setNotes(notes);
@@ -2302,6 +2304,34 @@ void MainWindow::finishContinuousLogNotes()
     logNotes = notes;
     logNotes.logFile.clear();
     updateLogNotesPanel();
+}
+
+bool MainWindow::startContinuousLogging(const QString &path)
+{
+    if (continuousLogging || path.isEmpty()) return false;
+    //never over an earlier log: a trigger can start logging many times in one session
+    QString target = path;
+    const QFileInfo info(path);
+    for (int n = 2; QFileInfo::exists(target); n++)
+        target = info.dir().filePath(QString("%1_%2.%3").arg(info.completeBaseName()).arg(n)
+                                         .arg(info.suffix().isEmpty() ? QString("csv") : info.suffix()));
+    if (!FrameFileIO::openContinuousNative(target)) return false;
+    continuousFrameCount = 0;
+    continuousLoggingUseFilter = false;
+    continuousLogging = true;
+    ui->actionSave_Continuous_Logfile->setText(tr("Cease Continuous Logging"));
+    return true;
+}
+
+void MainWindow::stopContinuousLogging()
+{
+    if (!continuousLogging) return;
+    continuousLogging = false;
+    ui->actionSave_Continuous_Logfile->setText(tr("Start Continuous Logging"));
+    ui->actionSave_Continuous_Filtered_Logfile->setText(tr("Start Continuous Logging (Filtered)"));
+    ui->lblContMsg->setText("");
+    FrameFileIO::closeContinuousNative();
+    finishContinuousLogNotes(false); //a trigger stopped it: no dialog in the middle of a capture
 }
 
 void MainWindow::handleSaveFilteredFile()
@@ -3199,6 +3229,16 @@ void MainWindow::showDashboard()
         //log review: the frame list's double-click shows that moment, and a click on a dashboard graph picks the frame
         connect(this, &MainWindow::sendCenterTimeID, dashboardWindow, &DashboardWindow::gotCenterTimeID);
         connect(dashboardWindow, &DashboardWindow::sendCenterTimeID, this, &MainWindow::gotCenterTimeID);
+        //trigger actions: a log marker, and starting or stopping the continuous log
+        dashboardWindow->setMarkerCallback([this](qint64 timeUs, const QString &text) { addMarkerAt(timeUs, text, false); });
+        dashboardWindow->setLoggingCallback([this](bool start, const QString &path) {
+            if (!start)
+            {
+                stopContinuousLogging();
+                return true;
+            }
+            return startContinuousLogging(path);
+        });
     }
     raiseChildWindow(dashboardWindow);
 }

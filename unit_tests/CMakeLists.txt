@@ -245,6 +245,8 @@ set(TEST_SOURCES_DASHBOARD
     ../dashboard/dashboardcanvas.cpp  # the code under test
     ../dashboard/dashboardwindow.cpp
     ../dashboard/dashdtc.cpp
+    ../dashboard/dashevents.cpp
+    ../dashboard/dashtriggerdialog.cpp
     ../dashboard/dtctracker.cpp
     ../bus_protocols/dtc_decode.cpp
     ../dashboard/dashexpr.cpp

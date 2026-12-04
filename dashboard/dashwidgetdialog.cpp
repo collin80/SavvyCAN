@@ -305,6 +305,15 @@ DashWidgetDialog::DashWidgetDialog(const DashWidgetConfig &config, DBCHandler *h
     form->addRow(tr("Codes from:"), dtcSourceBox);
     rows["dtcSource"] = dtcSourceBox;
 
+    triggerEventsCheck = new QCheckBox(tr("Triggers acting"), this);
+    triggerEventsCheck->setChecked(config.showTriggerEvents());
+    form->addRow(tr("List:"), triggerEventsCheck);
+    rows["triggerEvents"] = triggerEventsCheck;
+    dtcEventsCheck = new QCheckBox(tr("DTCs appearing and going"), this);
+    dtcEventsCheck->setChecked(config.showDtcEvents());
+    form->addRow(QString(), dtcEventsCheck);
+    rows["dtcEvents"] = dtcEventsCheck;
+
     auto *zoneBox = new QWidget(this);
     auto *zoneLayout = new QVBoxLayout(zoneBox);
     zoneLayout->setContentsMargins(0, 0, 0, 0);
@@ -409,7 +418,7 @@ void DashWidgetDialog::updateRows()
         updateSignalList();
     }
     if (!multi && !signal.isValid() && !graphSignals.isEmpty()) signal = graphSignals.first();
-    const bool dtc = type == "dtclist"; //no signal: the DTCs seen
+    const bool dtc = type == "dtclist" || type == "eventlog"; //no signal
     form->setRowVisible(rows["signal"], !multi && !dtc);
     form->setRowVisible(rows["signals"], multi);
     form->setRowVisible(rows["bus"], !dtc);
@@ -419,8 +428,10 @@ void DashWidgetDialog::updateRows()
     form->setRowVisible(rows["unit"], !graph && !dtc);
     form->setRowVisible(rows["zones"], !graph && !dtc);
     form->setRowVisible(rows["stale"], !dtc);
-    form->setRowVisible(rows["presentOnly"], dtc);
-    form->setRowVisible(rows["dtcSource"], dtc);
+    form->setRowVisible(rows["presentOnly"], type == "dtclist");
+    form->setRowVisible(rows["dtcSource"], type == "dtclist");
+    form->setRowVisible(rows["triggerEvents"], type == "eventlog");
+    form->setRowVisible(rows["dtcEvents"], type == "eventlog");
     form->setRowVisible(rows["range"], dial || graph);
     form->setRowVisible(rows["sweep"], type == "gauge");
     form->setRowVisible(rows["orientation"], type == "bar");
@@ -514,7 +525,7 @@ void DashWidgetDialog::updateSignal()
     }
     zoneEdit->setRangeHint(lo, hi);
     const bool multi = graph || currentType() == "table";
-    const bool needsNone = currentType() == "dtclist";
+    const bool needsNone = currentType() == "dtclist" || currentType() == "eventlog";
     buttons->button(QDialogButtonBox::Ok)->setEnabled(needsNone || (multi ? !graphSignals.isEmpty() : signal.isValid()));
 }
 
@@ -525,7 +536,12 @@ DashWidgetConfig DashWidgetDialog::config() const
     cfg.type = type;
     const int bus = busBox->currentData().toInt();
     cfg.signalRefs.clear();
-    if (type == "dtclist")
+    if (type == "eventlog")
+    {
+        cfg.setShowTriggerEvents(triggerEventsCheck->isChecked());
+        cfg.setShowDtcEvents(dtcEventsCheck->isChecked());
+    }
+    else if (type == "dtclist")
     {
         cfg.setPresentOnly(presentOnlyCheck->isChecked());
         cfg.setDtcSource(dtcSourceBox->currentData().toString());
