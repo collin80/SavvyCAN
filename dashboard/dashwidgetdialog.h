@@ -12,6 +12,7 @@ class QDoubleSpinBox;
 class QFormLayout;
 class QLabel;
 class QLineEdit;
+class QListWidget;
 class QPushButton;
 class QSpinBox;
 class QTableWidget;
@@ -54,6 +55,7 @@ public:
     QString errorText() const;
     bool isRowShown(const QString &setting) const; //for tests: "range", "sweep", "orientation", "lit", ...
     DashZoneEditor *zoneEditor() const { return zoneEdit; }
+    QList<SignalRef> graphSignalList() const;
 
 public slots:
     void accept() override;
@@ -63,10 +65,12 @@ private:
     void updateSignal();
     void updateRows();
     void chooseLitColour();
+    void updateSignalList();
     QString currentType() const;
 
     DashWidgetConfig original;
     SignalRef signal;
+    QList<SignalRef> graphSignals; //bus -1; the bus box sets it
     DBCHandler *dbcHandler;
     SignalHub *hub;
     QList<QRect> occupied;
@@ -77,6 +81,8 @@ private:
     QHash<QString, QWidget *> rows; //setting -> the field whose row is shown or hidden
     QComboBox *typeBox;
     QLabel *signalLabel;
+    QListWidget *signalList;
+    QSpinBox *secondsSpin;
     QComboBox *busBox;
     QLineEdit *titleEdit;
     QSpinBox *decimalsSpin;

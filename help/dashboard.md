@@ -1,8 +1,8 @@
 Dashboard
 =========
 
-RE Tools > Dashboard shows the live values of DBC signals as numbers, gauges, bars and indicator lamps laid out on
-a page. Pick the signals you want to watch, arrange them, and save the layout to a `.sdash` file so the same
+RE Tools > Dashboard shows the live values of DBC signals as numbers, gauges, bars, indicator lamps and graphs laid
+out on pages. Pick the signals you want to watch, arrange them, and save the layout to a `.sdash` file so the same
 dashboard opens again next time.
 
 The dashboard reads the same frames as the main frame list: live capture, a loaded log, and playback all work. When
@@ -24,9 +24,20 @@ Adding Widgets
    - **Gauge**: a round dial with a needle, ticks and the number underneath.
    - **Bar**: a bar filled up to the value, horizontal or vertical, with the number beside it.
    - **Indicator**: a lamp that lights up, for switches, states and warnings.
+   - **Graph**: one or more signals over the last 30 seconds (or however long you set), with each signal's current
+     value in the legend.
 2. Find the signal. The search box matches signal names, message names and comments, so typing part of a name is
    usually enough. Double-click the signal, or select it and click OK.
 3. The widget goes into the first free space on the page.
+
+Or drag signals straight onto the page from the **Signals** panel (the Signals button in the toolbar shows and
+hides it). Select several with Ctrl or Shift to drag them together:
+
+- dropped on an empty part of the page, each becomes a value there, side by side;
+- dropped on a graph, they're added to it as more lines;
+- dropped on any other widget, they go into the first free space.
+
+Double-clicking a signal in the panel adds it as a value. The panel keeps up when DBC files are loaded or removed.
 
 A signal with a value table (`VAL_` in the DBC) shows the name of the value, for example `Drive` or `Park`, rather
 than the number. Until the first frame with the signal arrives, the widget shows **—**.
@@ -39,8 +50,11 @@ Changing a Widget
 
 Double-click a widget, or right-click it and pick **Properties...**. Only the settings for its type are shown:
 
-- **Type**: turn a value into a gauge, bar or indicator, or back. Its signal, zones and place are kept.
+- **Type**: turn a value into a gauge, bar, indicator or graph, or back. Its signal, zones and place are kept;
+  a graph turned into anything else keeps its first signal.
 - **Signal**: click Change... to pick another one.
+- **Signals** (graph): Add... and Remove the lines on the graph.
+- **Time shown** (graph): how many seconds the graph spans, ending at the newest frame.
 - **Bus**: "Same as its DBC file" decodes frames from whatever bus the DBC file is attached to in the DBC File
   Manager. Pick one bus to show the signal from that bus only, for example when the same DBC is used for two buses.
 - **Title**: shown at the top. Left empty, it's the signal's name.
@@ -49,7 +63,7 @@ Double-click a widget, or right-click it and pick **Properties...**. Only the se
 - **Unit**: untick Show to hide it, or type another unit to show instead of the DBC's.
 - **Range** (gauge, bar): the ends of the dial or bar. "From the DBC" uses the signal's minimum and maximum from the
   DBC; when the DBC leaves both at 0, it uses everything the signal's bits can hold. Untick it to set your own,
-  for example 0 to 8000 for engine speed.
+  for example 0 to 8000 for engine speed. For a graph, "Auto" fits the vertical axis to the lines on show.
 - **Dial sweep** (gauge): how far round the dial goes, from 90° to 330°. 240° is a typical gauge; 180° is a half
   circle.
 - **Orientation** (bar): horizontal or vertical. A bar whose range runs from below zero to above it fills from zero.
@@ -64,6 +78,40 @@ Double-click a widget, or right-click it and pick **Properties...**. Only the se
 
 Right-click a widget and pick **Duplicate** to add a copy in the first free space, for example to show the same
 kind of gauge for another signal, or **Delete** to take it off the page.
+
+
+Arranging Widgets
+=================
+
+Click **Edit Layout** (Ctrl+E) to arrange the page with the mouse. The grid shows, and every widget gets a dashed
+outline and a grip in its bottom right corner:
+
+- drag a widget to move it;
+- drag its corner grip to make it bigger or smaller.
+
+Widgets snap to the grid and can't be moved onto each other: a widget stays where it last fitted. Two more empty
+rows show at the bottom so you can drag widgets further down. Click Edit Layout again when you're done; outside
+edit mode, clicks and drags never move anything.
+
+
+Pages
+=====
+
+A dashboard can have several pages, shown as tabs, for example one for the engine and one for the battery.
+
+- Click **+** next to the tabs, or pick Add > Page, to add one.
+- Double-click a tab, or right-click it and pick Rename..., to rename it.
+- Drag tabs to put the pages in another order.
+- Right-click a tab and pick Delete Page to delete it and its widgets. The last page can't be deleted.
+
+New widgets go onto the page on show.
+
+
+Full Screen
+===========
+
+**Full Screen** (F11) fills the screen with the dashboard, for a display on a bench or in a car. Press F11 or Esc
+to leave it.
 
 Hover over a widget for the full signal name, its message ID, the time of the last frame it came from and how many
 frames it was read from.

@@ -106,6 +106,7 @@ SOURCES += main.cpp\
     dashboard/dashboardcanvas.cpp \
     dashboard/dashboardwindow.cpp \
     dashboard/dashgauges.cpp \
+    dashboard/dashgraph.cpp \
     dashboard/dashlayout.cpp \
     dashboard/dashwidget.cpp \
     dashboard/dashwidgetdialog.cpp \
@@ -235,6 +236,7 @@ HEADERS  += mainwindow.h \
     dashboard/dashboardcanvas.h \
     dashboard/dashboardwindow.h \
     dashboard/dashgauges.h \
+    dashboard/dashgraph.h \
     dashboard/dashlayout.h \
     dashboard/dashwidget.h \
     dashboard/dashwidgetdialog.h \

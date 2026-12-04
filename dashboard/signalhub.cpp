@@ -1,5 +1,6 @@
 #include "signalhub.h"
 #include "dbc/dbchandler.h"
+#include <algorithm>
 #include <cmath>
 
 SignalHub::SignalHub(DBCHandler *handler, QObject *parent)
@@ -128,60 +129,139 @@ void SignalHub::resolve()
     if (changed) emit signalsResolved();
 }
 
-bool SignalHub::decodeRoute(const Route &route, const CommFrame &frame)
+
+bool SignalHub::decodeRoute(const Route &route, const CommFrame &frame, double *value, QString *text)
 {
     if (route.bus >= 0 && frame.getBus() != route.bus) return false;
     DBC_SIGNAL *sig = route.resolved.signal;
     if (!sig->isSignalInMessage(frame)) return false; //a multiplexed signal this frame doesn't carry
 
-    double value = 0.0;
-    QString text;
+    *value = 0.0;
+    text->clear();
     if (sig->valType == STRING)
     {
         const QByteArray payload = frame.flexRayDecodePayload();
         int startByte = sig->startBit / 8;
         int bytes = sig->signalSize / 8;
         if (startByte < 0 || bytes <= 0 || startByte + bytes > payload.size()) return false;
-        text = QString::fromLatin1(payload.mid(startByte, bytes));
+        *text = QString::fromLatin1(payload.mid(startByte, bytes));
+        return true;
     }
-    else
-    {
-        if (!sig->processAsDouble(frame, value)) return false;
-        if (!sig->valList.isEmpty()) sig->getValueString(int64_t(value), text);
-    }
-
-    auto it = entries.find(route.ref);
-    if (it == entries.end()) return false;
-    SignalValue &v = it->value;
-    v.hasValue = true;
-    v.value = value;
-    v.text = text;
-    v.frameTimeUs = frameTimeUs(frame);
-    v.updatedMs = now();
-    v.updates++;
+    if (!sig->processAsDouble(frame, *value)) return false;
+    if (!sig->valList.isEmpty()) sig->getValueString(int64_t(*value), *text);
     return true;
 }
 
-bool SignalHub::decode(const CommFrame &frame, const QSet<SignalRef> *onlyThese)
+void SignalHub::decode(const CommFrame &frame, const std::function<void(const Route &, double, const QString &)> &found)
 {
-    bool any = false;
-    auto tryRoute = [&](int idx) {
-        const Route &route = routes[idx];
-        if (onlyThese && !onlyThese->contains(route.ref)) return;
-        if (decodeRoute(route, frame)) any = true;
-    };
-
+    double value;
+    QString text;
     for (auto it = exactRoutes.constFind(frame.frameId()); it != exactRoutes.constEnd() && it.key() == frame.frameId(); ++it)
-        tryRoute(it.value());
-
+    {
+        const Route &route = routes[it.value()];
+        if (decodeRoute(route, frame, &value, &text)) found(route, value, text);
+    }
     for (int idx : otherRoutes)
     {
         //the file's own J1939 / GMLAN matching decides whether this frame is the message
         const Route &route = routes[idx];
         if (route.resolved.file->messageHandler->findMsgByID(frame.frameId()) != route.resolved.message) continue;
-        tryRoute(idx);
+        if (decodeRoute(route, frame, &value, &text)) found(route, value, text);
     }
-    return any;
+}
+
+void SignalHub::store(Entry &entry, double value, const QString &text, qint64 frameUs)
+{
+    SignalValue &v = entry.value;
+    v.hasValue = true;
+    v.value = value;
+    v.text = text;
+    v.frameTimeUs = frameUs;
+    v.updatedMs = now();
+    v.updates++;
+}
+
+void SignalHub::appendHistory(Entry &entry, double value, qint64 frameUs)
+{
+    if (entry.historyMs <= 0 || entry.value.info.isString) return;
+    entry.history.append(QPointF(double(frameUs) / 1e6, value));
+    //drop what's older than the window, measured from the newest frame of any signal
+    const double oldest = double(newestFrameUs) / 1e6 - entry.historyMs / 1000.0;
+    while (entry.historyStart < entry.history.size() && entry.history[entry.historyStart].x() < oldest)
+        entry.historyStart++;
+    if (entry.historyStart > 1024 && entry.historyStart * 2 > entry.history.size())
+    {
+        entry.history.remove(0, entry.historyStart);
+        entry.historyStart = 0;
+    }
+}
+
+bool SignalHub::advanceClock(qint64 &now, qint64 frameUs)
+{
+    if (frameUs > now)
+    {
+        now = frameUs;
+        return false;
+    }
+    if (frameUs < now - BackJumpUs)
+    {
+        now = frameUs; //time went backwards: a playback started again, or one was played into a loaded log
+        return true;
+    }
+    return false; //a little behind, as frames from another bus can be: "now" stays where it is
+}
+
+void SignalHub::clearHistories()
+{
+    for (Entry &e : entries)
+    {
+        e.history.clear();
+        e.historyStart = 0;
+    }
+}
+
+void SignalHub::requestHistory(const SignalRef &ref, int ms)
+{
+    auto it = entries.find(ref);
+    if (it == entries.end() || ms <= 0) return;
+    it->historyRequests.append(ms);
+    it->historyMs = *std::max_element(it->historyRequests.cbegin(), it->historyRequests.cend());
+}
+
+void SignalHub::releaseHistory(const SignalRef &ref, int ms)
+{
+    auto it = entries.find(ref);
+    if (it == entries.end()) return;
+    it->historyRequests.removeOne(ms);
+    it->historyMs = it->historyRequests.isEmpty()
+                        ? 0 : *std::max_element(it->historyRequests.cbegin(), it->historyRequests.cend());
+    if (it->historyMs == 0)
+    {
+        it->history.clear();
+        it->historyStart = 0;
+    }
+}
+
+int SignalHub::historyMs(const SignalRef &ref) const
+{
+    return entries.value(ref).historyMs;
+}
+
+int SignalHub::maxHistoryMs() const
+{
+    int longest = 0;
+    for (const Entry &e : entries) longest = std::max(longest, e.historyMs);
+    return longest;
+}
+
+QVector<QPointF> SignalHub::history(const SignalRef &ref) const
+{
+    auto it = entries.constFind(ref);
+    if (it == entries.constEnd() || it->historyMs <= 0) return {};
+    const double oldest = double(newestFrameUs) / 1e6 - it->historyMs / 1000.0;
+    int start = it->historyStart;
+    while (start < it->history.size() && it->history[start].x() < oldest) start++;
+    return it->history.mid(start);
 }
 
 void SignalHub::processFrames(const QVector<CommFrame> &frames, int from, int to)
@@ -195,9 +275,16 @@ void SignalHub::processFrames(const QVector<CommFrame> &frames, int from, int to
     for (int i = from; i < to; i++)
     {
         const CommFrame &frame = frames.at(i);
-        newestFrameUs = std::max(newestFrameUs, frameTimeUs(frame));
+        const qint64 us = frameTimeUs(frame);
+        if (advanceClock(newestFrameUs, us)) clearHistories(); //playback started again: so do the graphs
         if (routes.isEmpty()) continue;
-        if (decode(frame, nullptr)) any = true;
+        decode(frame, [&](const Route &route, double value, const QString &text) {
+            auto it = entries.find(route.ref);
+            if (it == entries.end()) return;
+            store(*it, value, text, us);
+            appendHistory(*it, value, us);
+            any = true;
+        });
     }
     live = true;
     if (any) emit valuesChanged();
@@ -210,23 +297,48 @@ void SignalHub::reloadFromFrames(const QVector<CommFrame> &frames)
     live = false;
     if (frames.isEmpty()) return;
 
-    for (const CommFrame &frame : frames) newestFrameUs = std::max(newestFrameUs, frameTimeUs(frame));
+    //"now" is where the list ends, followed in list order as if the frames came in live: the last frame's time,
+    //and graphs only go back as far as the last time the clock jumped backwards (a playback started again)
+    int sinceJump = 0;
+    for (int i = 0; i < frames.count(); i++)
+        if (advanceClock(newestFrameUs, frameTimeUs(frames.at(i)))) sinceJump = i;
 
+    //walk back from the newest frame until every signal has its latest value and graphs have their history
     QSet<SignalRef> needed;
     for (const Route &route : routes) needed.insert(route.ref);
+    const qint64 historyFromUs = newestFrameUs - qint64(maxHistoryMs()) * 1000;
+    const bool wantHistory = maxHistoryMs() > 0;
+    QHash<SignalRef, QVector<QPointF>> backwards;
 
     bool any = false;
-    for (int i = frames.count() - 1; i >= 0 && !needed.isEmpty(); i--)
+    for (int i = frames.count() - 1; i >= 0; i--)
     {
         const CommFrame &frame = frames.at(i);
-        if (!decode(frame, &needed)) continue;
-        any = true;
-        //drop the signals that now have a value, so an older frame can't overwrite them
-        for (auto it = needed.begin(); it != needed.end();)
-        {
-            if (entries.value(*it).value.hasValue) it = needed.erase(it);
-            else ++it;
-        }
+        const qint64 us = frameTimeUs(frame);
+        const bool inHistory = wantHistory && i >= sinceJump && us >= historyFromUs && us <= newestFrameUs;
+        if (needed.isEmpty() && !inHistory) break;
+        decode(frame, [&](const Route &route, double value, const QString &text) {
+            auto it = entries.find(route.ref);
+            if (it == entries.end()) return;
+            if (needed.remove(route.ref))
+            {
+                store(*it, value, text, us);
+                it->value.updates = 1;
+                any = true;
+            }
+            if (inHistory && it->historyMs > 0 && !it->value.info.isString
+                && us >= newestFrameUs - qint64(it->historyMs) * 1000)
+                backwards[route.ref].append(QPointF(double(us) / 1e6, value));
+        });
+    }
+    for (auto it = backwards.begin(); it != backwards.end(); ++it)
+    {
+        auto entry = entries.find(it.key());
+        if (entry == entries.end()) continue;
+        QVector<QPointF> points = it.value();
+        std::reverse(points.begin(), points.end());
+        entry->history = points;
+        entry->historyStart = 0;
     }
     if (any) emit valuesChanged();
 }
@@ -242,6 +354,8 @@ void SignalHub::clearValues()
         v.frameTimeUs = 0;
         v.updatedMs = 0;
         v.updates = 0;
+        it->history.clear();
+        it->historyStart = 0;
     }
     newestFrameUs = 0;
     live = false;

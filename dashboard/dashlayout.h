@@ -63,6 +63,8 @@ struct DashWidgetConfig
     void setLitColour(const QColor &colour);
     bool showValue() const { return extra.value("showValue").toBool(true); } //indicator text under the lamp
     void setShowValue(bool show) { extra["showValue"] = show; }
+    int windowSeconds() const { return std::clamp(extra.value("seconds").toInt(30), 1, 3600); } //graph time span
+    void setWindowSeconds(int s) { extra["seconds"] = std::clamp(s, 1, 3600); }
 
     QJsonObject toJson() const;
     static DashWidgetConfig fromJson(const QJsonObject &obj);

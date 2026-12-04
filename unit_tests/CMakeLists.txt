@@ -232,6 +232,7 @@ set(TEST_SOURCES_DASHBOARD
     ../dashboard/dashboardcanvas.cpp  # the code under test
     ../dashboard/dashboardwindow.cpp
     ../dashboard/dashgauges.cpp
+    ../dashboard/dashgraph.cpp
     ../dashboard/dashlayout.cpp
     ../dashboard/dashwidget.cpp
     ../dashboard/dashwidgetdialog.cpp
@@ -241,8 +242,10 @@ set(TEST_SOURCES_DASHBOARD
     ../dbc/dbchandler.cpp
     ../dbc/dbc_classes.cpp
     ../utility.cpp
+    ../qcustomplot.cpp  # the graph widget draws with it
 )
 
+find_package(Qt6 ${QT_MIN_VERSION} CONFIG REQUIRED COMPONENTS PrintSupport)
 add_executable(TestDashboard ${TEST_SOURCES_DASHBOARD})
 
 target_include_directories(TestDashboard PRIVATE ${SAVVYCAN_INCLUDE_DIRS} ${CMAKE_CURRENT_SOURCE_DIR}/../dbc)
@@ -252,6 +255,7 @@ target_link_libraries(TestDashboard
     Qt6::Test
     Qt6::SerialBus
     Qt6::Widgets
+    Qt6::PrintSupport
 )
 
 # Enable ctest integration

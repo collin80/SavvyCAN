@@ -12,7 +12,7 @@ each showing one or more DBC signals, and saves the layout to a file so it can b
 |---|---|
 | 1: window, signal hub, value widget, save and load | Built on `dashboard-phase1` (2026-11-29): `TestDashboard` 37/37 under ASan/UBSan in the `savvycan-test:qt6.10` image; not yet tried on Windows or with a live bus |
 | 2: gauge, bar and indicator widgets, properties dialog, colour zones | Built on `dashboard-phase2-widgets` (2026-11-29, stacked on phase 1): `TestDashboard` 56/56 under ASan/UBSan; not yet tried on Windows or with a live bus |
-| 3: live graph widget, drag and resize edit mode, pages | Planned |
+| 3: live graph widget, drag and resize edit mode, pages | Built on `dashboard-phase3-layout` (2026-11-29, stacked on phase 2): `TestDashboard` 70/70 under ASan/UBSan; not yet tried on Windows or with a live bus |
 | 4: log review (values at the graph cursor), derived signals, faster updates | Planned, depends on answers in section 8 |
 
 ---
@@ -105,7 +105,7 @@ Both `CMakeLists.txt` and `SavvyCAN.pro` get the new files.
 | Gauge | Round dial with needle, ticks and the number underneath | Min, max (defaults from the DBC), sweep angle, zones (green, amber, red), needle easing |
 | Bar | Horizontal or vertical bar with the number | Min, max, orientation, zones |
 | Indicator | A lamp: on/off, or one colour per value-table entry | Threshold or value-to-colour map, label |
-| Graph | Live strip chart of one or more signals, legend, optional second Y axis | Time window, Y range auto or fixed, line colours |
+| Graph | Live strip chart of one or more signals, legend with current values (one Y axis) | Time window, Y range auto or fixed; line colours from a fixed palette |
 
 Every widget:
 
@@ -212,6 +212,29 @@ says which, and offers to open the DBC Manager. It does not load DBCs by itself.
 - Edit mode: drag to move, corner drag to resize, snapping, no overlaps; drag a signal from the picker.
 - Page tabs (add, rename, delete, reorder); full screen.
 - Tests: grid placement and collision rules, ring buffer trimming, layout of several pages round trip.
+- Built with these choices:
+  - **History** lives in the hub: graphs ask for N ms of a signal (`requestHistory`, counted; the longest wins) and
+    get `(frame time, value)` points within N ms of the newest frame of any signal. A loaded log's history comes
+    from the same backwards walk, which now goes on until every graph's window is covered.
+  - **Graph** (`dashboard/dashgraph.*`): QCustomPlot with mouse input switched off, so the widget's menu,
+    double-click and edit mode work on it. X is seconds before the newest frame (−N to 0), so live capture and a
+    loaded log look the same. Legend shows each line's current value; a stale line is faded; one Y axis (a second
+    one was left out: different units on one axis are better as two graphs). Line colours from a fixed palette.
+  - **Edit mode** (toolbar Edit Layout, Ctrl+E): the canvas filters the widgets' mouse events, moves or resizes in
+    whole cells as the mouse goes, and keeps the last free place; an overlay draws the outline and grip over any
+    widget, the graph's plot included.
+  - **Signals panel** instead of dragging from the picker dialog: the picker's tree became `SignalTree`, used by
+    both. Drop on empty space = values side by side; on a graph = more lines; on another widget = free space.
+    It repopulates when the loaded DBCs' files, messages or signals change.
+  - **Pages** are tabs (each a scroll area with its own canvas). Widgets on hidden pages keep their signals but
+    aren't repainted. Page names with `&` are shown literally.
+  - **Full screen**: F11 or the toolbar; Esc leaves full screen instead of closing the window.
+- Tests: 14 more in `TestDashboard` (70 in all): history window, longest request, release, reload backfill,
+  trimming at 1 kHz; graph lines, legend, auto and fixed Y range, history released on delete and detach; pages
+  (add, rename, move, delete, never the last, save and reopen, widgets on hidden pages); edit mode with real mouse
+  events (move, corner resize, refusing overlaps, nothing outside edit mode); drag maths; drops (values, lines on a
+  graph, free space, wrong data); the Signals panel (drag data, new DBC, double-click); graph Properties; a live
+  graph and a type change and back; full screen and Esc. A third screenshot, `dashboard-pages.png`.
 
 ### Phase 4: log review, derived signals, faster updates (`dashboard-phase4`)
 

@@ -5,6 +5,7 @@
 #include <QHash>
 #include <QMultiHash>
 #include <QObject>
+#include <QPointF>
 #include <QSet>
 #include <QVector>
 #include <functional>
@@ -72,6 +73,15 @@ public:
     //look every signal up again; emits signalsResolved() when which ones are missing changed
     void resolve();
 
+    //graphs ask for the last ms milliseconds of a signal's values (counted, like addSignal; the longest wins).
+    //The history only fills from frames that arrive afterwards or from the next reloadFromFrames().
+    void requestHistory(const SignalRef &ref, int ms);
+    void releaseHistory(const SignalRef &ref, int ms);
+    //(frame time in seconds, value), oldest first, within the requested time of the newest frame
+    QVector<QPointF> history(const SignalRef &ref) const;
+    int historyMs(const SignalRef &ref) const;
+    qint64 newestFrameTimeUs() const { return newestFrameUs; }
+
     void setClock(std::function<qint64()> clock) { msClock = std::move(clock); } //for tests
 
 signals:
@@ -83,6 +93,10 @@ private:
     {
         int users = 0;
         SignalValue value;
+        QList<int> historyRequests;
+        int historyMs = 0;            //the longest request
+        QVector<QPointF> history;     //points before historyStart are old and waiting to be dropped
+        int historyStart = 0;
     };
     struct Route
     {
@@ -91,8 +105,16 @@ private:
         int bus = -1; //-1: any bus
     };
 
-    bool decode(const CommFrame &frame, const QSet<SignalRef> *onlyThese);
-    bool decodeRoute(const Route &route, const CommFrame &frame);
+    //calls found(route, value, text) for every subscribed signal the frame carries
+    void decode(const CommFrame &frame, const std::function<void(const Route &, double, const QString &)> &found);
+    static bool decodeRoute(const Route &route, const CommFrame &frame, double *value, QString *text);
+    void store(Entry &entry, double value, const QString &text, qint64 frameUs);
+    void appendHistory(Entry &entry, double value, qint64 frameUs);
+    //moves "now" on to a frame's time; true when time jumped back by more than BackJumpUs
+    static bool advanceClock(qint64 &now, qint64 frameUs);
+    void clearHistories();
+    static constexpr qint64 BackJumpUs = 1000000;
+    int maxHistoryMs() const;
     qint64 now() const;
     static qint64 frameTimeUs(const CommFrame &frame);
 

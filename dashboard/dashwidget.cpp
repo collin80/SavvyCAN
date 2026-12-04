@@ -1,5 +1,6 @@
 #include "dashwidget.h"
 #include "dashgauges.h"
+#include "dashgraph.h"
 #include <QContextMenuEvent>
 #include <QHelpEvent>
 #include <QMenu>
@@ -180,8 +181,59 @@ void DashWidget::unsubscribe()
 
 void DashWidget::detachFromHub()
 {
+    aboutToDetach();
     unsubscribe();
     hub = nullptr;
+}
+
+namespace {
+//drawn over the widget (and any child, such as a graph's plot) in edit mode; lets every mouse event through
+class EditOverlay : public QWidget
+{
+public:
+    explicit EditOverlay(QWidget *parent) : QWidget(parent)
+    {
+        setAttribute(Qt::WA_TransparentForMouseEvents);
+        setAttribute(Qt::WA_NoSystemBackground);
+    }
+
+protected:
+    void paintEvent(QPaintEvent *) override
+    {
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing);
+        QColor accent = palette().color(QPalette::Active, QPalette::Highlight);
+        p.setPen(QPen(accent, 1.5, Qt::DashLine));
+        p.setBrush(Qt::NoBrush);
+        p.drawRect(QRectF(rect()).adjusted(1, 1, -1, -1));
+        //resize grip: a triangle in the bottom right corner
+        const int g = DashWidget::GripSize;
+        QPolygonF grip;
+        grip << QPointF(width() - 2, height() - g) << QPointF(width() - 2, height() - 2) << QPointF(width() - g, height() - 2);
+        p.setPen(Qt::NoPen);
+        p.setBrush(accent);
+        p.drawPolygon(grip);
+    }
+};
+}
+
+void DashWidget::setEditMode(bool on)
+{
+    editing = on;
+    if (on && !editOverlay) editOverlay = new EditOverlay(this);
+    if (editOverlay)
+    {
+        editOverlay->setGeometry(rect());
+        editOverlay->setVisible(on);
+        if (on) editOverlay->raise();
+    }
+    setMouseTracking(on); //for the move and resize cursors
+}
+
+void DashWidget::resizeEvent(QResizeEvent *event)
+{
+    QFrame::resizeEvent(event);
+    if (editOverlay) editOverlay->setGeometry(rect());
 }
 
 void DashWidget::setConfig(const DashWidgetConfig &config)
@@ -205,7 +257,9 @@ SignalValue DashWidget::primaryValue() const
 QString DashWidget::titleText() const
 {
     if (!cfg.title.isEmpty()) return cfg.title;
-    return primarySignal().displayName();
+    QStringList names;
+    for (const SignalRef &ref : cfg.signalRefs) names << ref.displayName();
+    return names.join(", ");
 }
 
 bool DashWidget::isStale() const
@@ -220,7 +274,7 @@ bool DashWidget::isMissing() const
 
 QStringList DashWidget::types()
 {
-    return {"value", "gauge", "bar", "indicator"};
+    return {"value", "gauge", "bar", "indicator", "graph"};
 }
 
 QString DashWidget::typeName(const QString &type)
@@ -229,11 +283,13 @@ QString DashWidget::typeName(const QString &type)
     if (type == "gauge") return tr("Gauge");
     if (type == "bar") return tr("Bar");
     if (type == "indicator") return tr("Indicator");
+    if (type == "graph") return tr("Graph");
     return type;
 }
 
 QSize DashWidget::defaultSize(const QString &type)
 {
+    if (type == "graph") return QSize(6, 3);
     if (type == "gauge") return QSize(3, 3);
     if (type == "bar") return QSize(4, 2);
     if (type == "indicator") return QSize(2, 2);
@@ -245,6 +301,7 @@ DashWidget *DashWidget::create(const DashWidgetConfig &config, SignalHub *hub, Q
     if (config.type == "gauge") return new GaugeWidget(config, hub, parent);
     if (config.type == "bar") return new BarWidget(config, hub, parent);
     if (config.type == "indicator") return new IndicatorWidget(config, hub, parent);
+    if (config.type == "graph") return new GraphWidget(config, hub, parent);
     //value, and unknown types (from a newer version) so the file keeps them on save
     return new ValueWidget(config, hub, parent);
 }

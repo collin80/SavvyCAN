@@ -58,6 +58,7 @@ public:
     const DashWidgetConfig &config() const { return cfg; }
     void setConfig(const DashWidgetConfig &config); //swaps its signals in the hub
     void detachFromHub(); //takes its signals out of the hub now, ahead of a deleteLater()
+    void setCellRect(const QRect &cells) { cfg.setRect(cells); } //moved or resized on the grid; nothing else changes
 
     //the signal it shows first (a value widget has only one)
     SignalRef primarySignal() const { return cfg.signalRefs.isEmpty() ? SignalRef() : cfg.signalRefs.first(); }
@@ -68,6 +69,12 @@ public:
 
     //called about 30 times a second while the window is shown; true when it needs repainting
     virtual bool advanceAnimation(qint64 ms) { Q_UNUSED(ms); return false; }
+    //new values in the hub, or time has passed (stale state); a repaint unless the widget needs more
+    virtual void refreshValues() { update(); }
+    //edit mode: a dashed outline and a resize grip in the corner, drawn over whatever the widget shows
+    void setEditMode(bool on);
+    bool editMode() const { return editing; }
+    static constexpr int GripSize = 14;
 
     static DashWidget *create(const DashWidgetConfig &config, SignalHub *hub, QWidget *parent = nullptr);
     static QStringList types();
@@ -85,6 +92,8 @@ protected:
     bool event(QEvent *event) override;
     QString tooltipText() const;
     virtual void configChanged() {}
+    virtual void aboutToDetach() {} //before its signals leave the hub
+    void resizeEvent(QResizeEvent *event) override;
 
     //painting helpers shared by the widget types
     QColor textColour() const;
@@ -100,6 +109,9 @@ protected:
 private:
     void subscribe();
     void unsubscribe();
+
+    bool editing = false;
+    QWidget *editOverlay = nullptr;
 };
 
 //One signal as a number (or its value-table name) and unit, as large as the widget allows

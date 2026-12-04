@@ -19,6 +19,7 @@ README notice again (`e56f5a3`); they stay on `fork-ci` only.
 | qmake build (`SavvyCAN.pro`) links on Linux again: no stray Windows OpenGL library, and the handler factory, crop log and search window sources it was missing | `fix-qmake-link` | not offered yet |
 | Signal dashboard, phase 1: RE Tools > Dashboard shows DBC signals as large values on a grid, saved to `.sdash` files | `dashboard-phase1` | not offered yet |
 | Signal dashboard, phase 2: gauges, bars and indicator lamps, colour zones, needles that ease to new values, Duplicate, change a widget's type | `dashboard-phase2-widgets` | not offered yet |
+| Signal dashboard, phase 3: live graphs, pages, drag-and-drop layout editing, a Signals panel to drag from, full screen | `dashboard-phase3-layout` | not offered yet |
 | This file and the README notice | `fork-ci` only | removed upstream (`e56f5a3`) |
 
 **Builds:** every push to `fork-ci` builds a Linux x64 AppImage and a Windows x64 package. Download them from the
@@ -156,6 +157,22 @@ LilyGO T-2CAN-FD hardware.
 ---
 
 ## Change log
+
+### 2026-11-29: signal dashboard, phase 3 (`dashboard-phase3-layout`)
+
+- **Graph** widget under Add: one or more signals over the last N seconds (30 by default), ending at the newest
+  frame, with each signal's current value in the legend and an auto-fitting or fixed vertical axis. Works the same
+  live and on a loaded log, whose history is filled in from the frame list.
+- **Pages** as tabs: add (+), rename (double-click), reorder (drag), delete (right-click; never the last). All pages
+  are saved in the `.sdash` file.
+- **Edit Layout** (Ctrl+E): drag widgets to move them and drag their corner grip to resize them, snapping to the
+  grid and never overlapping. Outside edit mode nothing moves.
+- **Signals panel** (toolbar Signals): the loaded DBCs' signals with search; drag one or more onto the page for
+  values, or onto a graph to add lines. Double-click adds a value.
+- **Full Screen** (F11; Esc leaves it).
+- **Checked:** `TestDashboard` now has 70 tests, under AddressSanitizer and UBSan, including real mouse drags in
+  edit mode; the CMake app builds, in the `savvycan-test:qt6.10` image. The unit tests now build QCustomPlot.
+  Help page updated.
 
 ### 2026-11-29: signal dashboard, phase 2 (`dashboard-phase2-widgets`)
 

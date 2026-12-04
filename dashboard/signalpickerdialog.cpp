@@ -1,11 +1,10 @@
 #include "signalpickerdialog.h"
+#include "dashboardcanvas.h"
 #include "dbc/dbchandler.h"
 #include <QDialogButtonBox>
 #include <QHeaderView>
-#include <QLabel>
 #include <QLineEdit>
 #include <QPushButton>
-#include <QTreeWidget>
 #include <QTreeWidgetItemIterator>
 #include <QVBoxLayout>
 #include <algorithm>
@@ -14,82 +13,133 @@ namespace {
 enum { RoleFile = Qt::UserRole, RoleMessage, RoleSignal };
 }
 
-SignalPickerDialog::SignalPickerDialog(DBCHandler *handler, QWidget *parent)
-    : QDialog(parent), dbcHandler(handler)
+// ---------- tree view ----------
+
+SignalRef SignalTreeView::refFromItem(const QTreeWidgetItem *item)
 {
-    setWindowTitle(tr("Choose a Signal"));
+    SignalRef ref;
+    if (!item) return ref;
+    ref.file = item->data(0, RoleFile).toString();
+    ref.message = item->data(0, RoleMessage).toString();
+    ref.signal = item->data(0, RoleSignal).toString();
+    return ref;
+}
+
+QStringList SignalTreeView::mimeTypes() const
+{
+    return {DashboardCanvas::SignalMimeType};
+}
+
+QMimeData *SignalTreeView::mimeData(const QList<QTreeWidgetItem *> &items) const
+{
+    QList<SignalRef> refs;
+    for (const QTreeWidgetItem *item : items)
+    {
+        SignalRef ref = refFromItem(item);
+        if (ref.isValid() && !refs.contains(ref)) refs.append(ref);
+    }
+    if (refs.isEmpty()) return nullptr;
+    return DashboardCanvas::signalMime(refs);
+}
+
+// ---------- tree with search ----------
+
+SignalTree::SignalTree(DBCHandler *handler, QWidget *parent) : QWidget(parent), dbcHandler(handler)
+{
     auto *layout = new QVBoxLayout(this);
+    layout->setContentsMargins(0, 0, 0, 0);
 
     search = new QLineEdit(this);
     search->setPlaceholderText(tr("Search signals, messages and comments"));
     search->setClearButtonEnabled(true);
     layout->addWidget(search);
 
-    tree = new QTreeWidget(this);
+    tree = new SignalTreeView(this);
     tree->setColumnCount(3);
     tree->setHeaderLabels({tr("Name"), tr("Unit / ID"), tr("Comment")});
     tree->header()->setSectionResizeMode(0, QHeaderView::Interactive);
-    tree->setColumnWidth(0, 260);
-    tree->setColumnWidth(1, 90);
+    tree->setColumnWidth(0, 240);
+    tree->setColumnWidth(1, 80);
     tree->setUniformRowHeights(true);
     layout->addWidget(tree, 1);
 
-    buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, this);
-    layout->addWidget(buttons);
-
-    connect(search, &QLineEdit::textChanged, this, &SignalPickerDialog::applyFilter);
-    connect(tree, &QTreeWidget::currentItemChanged, this, &SignalPickerDialog::updateButtons);
+    connect(search, &QLineEdit::textChanged, this, &SignalTree::applyFilter);
+    connect(tree, &QTreeWidget::currentItemChanged, this, &SignalTree::currentChanged);
     connect(tree, &QTreeWidget::itemDoubleClicked, this, [this](QTreeWidgetItem *item) {
-        if (refFromItem(item).isValid()) accept();
+        SignalRef ref = SignalTreeView::refFromItem(item);
+        if (ref.isValid()) emit activated(ref);
     });
-    connect(buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);
-    connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
 
     populate();
-    updateButtons();
-    resize(640, 520);
-    search->setFocus();
 }
 
-void SignalPickerDialog::populate()
+QString SignalTree::dbcSignature(DBCHandler *handler)
 {
-    tree->clear();
-    if (!dbcHandler) return;
-    for (int f = 0; f < dbcHandler->getFileCount(); f++)
+    if (!handler) return QString();
+    QStringList parts;
+    for (int f = 0; f < handler->getFileCount(); f++)
     {
-        DBCFile *file = dbcHandler->getFileByIdx(f);
+        DBCFile *file = handler->getFileByIdx(f);
         if (!file || !file->messageHandler) continue;
-        auto *fileItem = new QTreeWidgetItem(tree);
-        int bus = file->getAssocBus();
-        fileItem->setText(0, file->getFilename());
-        fileItem->setText(1, bus < 0 ? tr("all buses") : tr("bus %1").arg(bus));
-
+        int sigs = 0;
         QList<DBC_MESSAGE *> msgs = file->messageHandler->getMsgsAsList();
-        std::sort(msgs.begin(), msgs.end(), [](DBC_MESSAGE *a, DBC_MESSAGE *b) {
-            return a->name.compare(b->name, Qt::CaseInsensitive) < 0;
-        });
-        for (DBC_MESSAGE *msg : msgs)
-        {
-            if (!msg->sigHandler || msg->sigHandler->getCount() == 0) continue;
-            auto *msgItem = new QTreeWidgetItem(fileItem);
-            msgItem->setText(0, msg->name);
-            msgItem->setText(1, "0x" + QString::number(msg->ID, 16).toUpper());
-            msgItem->setText(2, msg->comment);
+        for (DBC_MESSAGE *msg : msgs) sigs += msg->sigHandler ? msg->sigHandler->getCount() : 0;
+        parts << QString("%1:%2:%3:%4").arg(file->getFilename()).arg(file->getAssocBus()).arg(msgs.count()).arg(sigs);
+    }
+    return parts.join("|");
+}
 
-            QList<DBC_SIGNAL *> sigs = msg->sigHandler->getSignalsAsList();
-            std::sort(sigs.begin(), sigs.end(), [](DBC_SIGNAL *a, DBC_SIGNAL *b) {
+void SignalTree::populateIfChanged()
+{
+    if (dbcSignature(dbcHandler) != signature) populate();
+}
+
+void SignalTree::populate()
+{
+    signature = dbcSignature(dbcHandler);
+    SignalRef current = selected();
+    tree->clear();
+    if (dbcHandler)
+    {
+        for (int f = 0; f < dbcHandler->getFileCount(); f++)
+        {
+            DBCFile *file = dbcHandler->getFileByIdx(f);
+            if (!file || !file->messageHandler) continue;
+            auto *fileItem = new QTreeWidgetItem(tree);
+            int bus = file->getAssocBus();
+            fileItem->setText(0, file->getFilename());
+            fileItem->setText(1, bus < 0 ? tr("all buses") : tr("bus %1").arg(bus));
+            fileItem->setFlags(Qt::ItemIsEnabled);
+
+            QList<DBC_MESSAGE *> msgs = file->messageHandler->getMsgsAsList();
+            std::sort(msgs.begin(), msgs.end(), [](DBC_MESSAGE *a, DBC_MESSAGE *b) {
                 return a->name.compare(b->name, Qt::CaseInsensitive) < 0;
             });
-            for (DBC_SIGNAL *sig : sigs)
+            for (DBC_MESSAGE *msg : msgs)
             {
-                auto *sigItem = new QTreeWidgetItem(msgItem);
-                sigItem->setText(0, sig->name);
-                sigItem->setText(1, sig->unitName);
-                sigItem->setText(2, sig->comment);
-                sigItem->setToolTip(2, sig->comment);
-                sigItem->setData(0, RoleFile, file->getFilename());
-                sigItem->setData(0, RoleMessage, msg->name);
-                sigItem->setData(0, RoleSignal, sig->name);
+                if (!msg->sigHandler || msg->sigHandler->getCount() == 0) continue;
+                auto *msgItem = new QTreeWidgetItem(fileItem);
+                msgItem->setText(0, msg->name);
+                msgItem->setText(1, "0x" + QString::number(msg->ID, 16).toUpper());
+                msgItem->setText(2, msg->comment);
+                msgItem->setFlags(Qt::ItemIsEnabled);
+
+                QList<DBC_SIGNAL *> sigs = msg->sigHandler->getSignalsAsList();
+                std::sort(sigs.begin(), sigs.end(), [](DBC_SIGNAL *a, DBC_SIGNAL *b) {
+                    return a->name.compare(b->name, Qt::CaseInsensitive) < 0;
+                });
+                for (DBC_SIGNAL *sig : sigs)
+                {
+                    auto *sigItem = new QTreeWidgetItem(msgItem);
+                    sigItem->setText(0, sig->name);
+                    sigItem->setText(1, sig->unitName);
+                    sigItem->setText(2, sig->comment);
+                    sigItem->setToolTip(2, sig->comment);
+                    sigItem->setData(0, RoleFile, file->getFilename());
+                    sigItem->setData(0, RoleMessage, msg->name);
+                    sigItem->setData(0, RoleSignal, sig->name);
+                    sigItem->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable | Qt::ItemIsDragEnabled);
+                }
             }
         }
     }
@@ -101,9 +151,11 @@ void SignalPickerDialog::populate()
         none->setFlags(Qt::ItemIsEnabled);
         tree->setFirstColumnSpanned(0, QModelIndex(), true);
     }
+    applyFilter(search->text());
+    if (current.isValid()) setCurrent(current);
 }
 
-void SignalPickerDialog::applyFilter(const QString &text)
+void SignalTree::applyFilter(const QString &text)
 {
     const QString needle = text.trimmed();
     for (int f = 0; f < tree->topLevelItemCount(); f++)
@@ -130,21 +182,21 @@ void SignalPickerDialog::applyFilter(const QString &text)
         fileItem->setHidden(!fileShown);
         if (!needle.isEmpty()) fileItem->setExpanded(fileShown);
     }
-    updateButtons();
+    emit currentChanged();
 }
 
-void SignalPickerDialog::setFilterText(const QString &text)
+void SignalTree::setFilterText(const QString &text)
 {
     search->setText(text);
 }
 
-int SignalPickerDialog::visibleSignalCount() const
+int SignalTree::visibleSignalCount() const
 {
     int count = 0;
     for (QTreeWidgetItemIterator it(tree); *it; ++it)
     {
         QTreeWidgetItem *item = *it;
-        if (!refFromItem(item).isValid()) continue;
+        if (!SignalTreeView::refFromItem(item).isValid()) continue;
         bool visible = true;
         for (QTreeWidgetItem *p = item; p; p = p->parent()) visible = visible && !p->isHidden();
         if (visible) count++;
@@ -152,11 +204,11 @@ int SignalPickerDialog::visibleSignalCount() const
     return count;
 }
 
-void SignalPickerDialog::setCurrent(const SignalRef &ref)
+void SignalTree::setCurrent(const SignalRef &ref)
 {
     for (QTreeWidgetItemIterator it(tree); *it; ++it)
     {
-        SignalRef itemRef = refFromItem(*it);
+        SignalRef itemRef = SignalTreeView::refFromItem(*it);
         if (!itemRef.isValid()) continue;
         itemRef.bus = ref.bus;
         if (itemRef == ref)
@@ -169,24 +221,56 @@ void SignalPickerDialog::setCurrent(const SignalRef &ref)
     }
 }
 
-SignalRef SignalPickerDialog::selected() const
+SignalRef SignalTree::selected() const
 {
-    return refFromItem(tree->currentItem());
+    QTreeWidgetItem *item = tree->currentItem();
+    if (!item || item->isHidden()) return SignalRef();
+    return SignalTreeView::refFromItem(item);
 }
 
-SignalRef SignalPickerDialog::refFromItem(const QTreeWidgetItem *item)
+QList<SignalRef> SignalTree::selectedSignals() const
 {
-    SignalRef ref;
-    if (!item) return ref;
-    ref.file = item->data(0, RoleFile).toString();
-    ref.message = item->data(0, RoleMessage).toString();
-    ref.signal = item->data(0, RoleSignal).toString();
-    return ref;
+    QList<SignalRef> refs;
+    for (QTreeWidgetItem *item : tree->selectedItems())
+    {
+        SignalRef ref = SignalTreeView::refFromItem(item);
+        if (ref.isValid() && !item->isHidden()) refs.append(ref);
+    }
+    return refs;
+}
+
+void SignalTree::setDragEnabled(bool on)
+{
+    tree->setDragEnabled(on);
+    tree->setDragDropMode(on ? QAbstractItemView::DragOnly : QAbstractItemView::NoDragDrop);
+}
+
+void SignalTree::setMultiSelect(bool on)
+{
+    tree->setSelectionMode(on ? QAbstractItemView::ExtendedSelection : QAbstractItemView::SingleSelection);
+}
+
+// ---------- dialog ----------
+
+SignalPickerDialog::SignalPickerDialog(DBCHandler *handler, QWidget *parent) : QDialog(parent)
+{
+    setWindowTitle(tr("Choose a Signal"));
+    auto *layout = new QVBoxLayout(this);
+    tree = new SignalTree(handler, this);
+    layout->addWidget(tree, 1);
+    buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, this);
+    layout->addWidget(buttons);
+
+    connect(tree, &SignalTree::currentChanged, this, &SignalPickerDialog::updateButtons);
+    connect(tree, &SignalTree::activated, this, [this]() { accept(); });
+    connect(buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
+
+    updateButtons();
+    resize(640, 520);
 }
 
 void SignalPickerDialog::updateButtons()
 {
-    QTreeWidgetItem *item = tree->currentItem();
-    bool ok = item && !item->isHidden() && refFromItem(item).isValid();
-    buttons->button(QDialogButtonBox::Ok)->setEnabled(ok);
+    buttons->button(QDialogButtonBox::Ok)->setEnabled(tree->selected().isValid());
 }

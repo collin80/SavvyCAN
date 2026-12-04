@@ -8,6 +8,10 @@
 #include "dashboard/dashboardwindow.h"
 #include "dashboard/dashlayout.h"
 #include "dashboard/dashgauges.h"
+#include "dashboard/dashgraph.h"
+#include <QMimeData>
+#include <QTreeWidgetItemIterator>
+#include <cmath>
 #include "dashboard/dashwidget.h"
 #include "dashboard/dashwidgetdialog.h"
 #include "dashboard/signalhub.h"
@@ -99,6 +103,25 @@ private slots:
     void testWindowChangeType();
     void testWindowAnimation();
     void testScreenshotWidgets();
+
+    void testHubHistory();
+    void testHubHistoryReload();
+    void testHubHistoryTrim();
+    void testGraphWidget();
+    void testGraphReleasesHistory();
+    void testWindowPages();
+    void testEditModeDrag();
+    void testDragTarget();
+    void testDropSignals();
+    void testSignalsPanel();
+    void testDialogGraph();
+    void testWindowGraphLive();
+    void testFullScreen();
+    void testScreenshotPages();
+
+    void testHubTimeGoesBack();
+    void testPlaybackIntoLoadedLog();
+    void testReloadAfterTimeWentBack();
 
 private:
     void loadTestDbc(int bus = -1);
@@ -1424,6 +1447,581 @@ void TestDashboard::testScreenshotWidgets()
     QVERIFY(QTest::qWaitForWindowExposed(&window));
     const QString shots = qEnvironmentVariable("SAVVYCAN_SCREENSHOTS");
     if (!shots.isEmpty()) window.grab().save(shots + "/dashboard-widgets.png");
+}
+
+// ---------- phase 3: history, graphs, pages, edit mode, signals panel ----------
+
+void TestDashboard::testHubHistory()
+{
+    SignalHub hub(dbc);
+    hub.addSignal(ref("ENGINE", "RPM"));
+    hub.requestHistory(ref("ENGINE", "RPM"), 2000);
+    QCOMPARE(hub.historyMs(ref("ENGINE", "RPM")), 2000);
+    for (int i = 0; i <= 10; i++)
+    {
+        frames << engine(quint16(i * 4), 0, i * 500000); //every half second, i rpm
+        hub.framesUpdated(frames, 1);
+    }
+    QVector<QPointF> points = hub.history(ref("ENGINE", "RPM"));
+    QCOMPARE(points.count(), 5); //3.0 to 5.0 s: the last two seconds
+    QCOMPARE(points.first(), QPointF(3.0, 6.0));
+    QCOMPARE(points.last(), QPointF(5.0, 10.0));
+
+    //the longest request wins, and the history goes when the last one is released
+    hub.requestHistory(ref("ENGINE", "RPM"), 4000);
+    QCOMPARE(hub.historyMs(ref("ENGINE", "RPM")), 4000);
+    hub.releaseHistory(ref("ENGINE", "RPM"), 4000);
+    QCOMPARE(hub.historyMs(ref("ENGINE", "RPM")), 2000);
+    hub.releaseHistory(ref("ENGINE", "RPM"), 2000);
+    QCOMPARE(hub.historyMs(ref("ENGINE", "RPM")), 0);
+    QVERIFY(hub.history(ref("ENGINE", "RPM")).isEmpty());
+
+    //no history for signals nobody asked for, or that aren't in the hub
+    hub.addSignal(ref("ENGINE", "Gear"));
+    frames << engine(0, 3, 6000000);
+    hub.framesUpdated(frames, 1);
+    QVERIFY(hub.history(ref("ENGINE", "Gear")).isEmpty());
+    hub.requestHistory(ref("ENGINE", "Nope"), 1000);
+    QCOMPARE(hub.historyMs(ref("ENGINE", "Nope")), 0);
+}
+
+void TestDashboard::testHubHistoryReload()
+{
+    SignalHub hub(dbc);
+    hub.addSignal(ref("ENGINE", "RPM"));
+    hub.addSignal(ref("ENGINE", "Gear"));
+    hub.requestHistory(ref("ENGINE", "RPM"), 1500);
+    for (int i = 0; i <= 10; i++) frames << engine(quint16(i * 4), quint8(i % 4), i * 500000);
+    frames << frame(0x300, "00", 5200000);
+    hub.framesUpdated(frames, -2);
+    QVector<QPointF> points = hub.history(ref("ENGINE", "RPM"));
+    QCOMPARE(points.count(), 3); //3.7 s onwards: 4.0, 4.5, 5.0
+    QCOMPARE(points.first(), QPointF(4.0, 8.0));
+    QCOMPARE(points.last(), QPointF(5.0, 10.0));
+    QCOMPARE(hub.value(ref("ENGINE", "RPM")).value, 10.0);
+    QCOMPARE(hub.value(ref("ENGINE", "Gear")).value, 2.0); //10 % 4
+    QCOMPARE(hub.newestFrameTimeUs(), qint64(5200000));
+
+    //the window slides as frames keep coming
+    frames << engine(44, 0, 6000000);
+    hub.framesUpdated(frames, 1);
+    points = hub.history(ref("ENGINE", "RPM"));
+    QCOMPARE(points.first().x(), 4.5); //6.0 - 1.5
+    QCOMPARE(points.last(), QPointF(6.0, 11.0));
+
+    frames.clear();
+    hub.framesUpdated(frames, -1);
+    QVERIFY(hub.history(ref("ENGINE", "RPM")).isEmpty());
+}
+
+void TestDashboard::testHubHistoryTrim()
+{
+    SignalHub hub(dbc);
+    hub.addSignal(ref("ENGINE", "RPM"));
+    hub.requestHistory(ref("ENGINE", "RPM"), 1000);
+    for (int i = 0; i < 20000; i++)
+    {
+        frames << engine(quint16(i), 0, qint64(i) * 1000); //1 kHz for 20 s
+        if (i % 50 == 49) hub.framesUpdated(frames, 50);
+    }
+    QVector<QPointF> points = hub.history(ref("ENGINE", "RPM"));
+    QVERIFY(points.count() >= 1000 && points.count() <= 1001);
+    QVERIFY(points.first().x() >= 18.999 - 1e-9);
+}
+
+void TestDashboard::testGraphWidget()
+{
+    SignalHub hub(dbc);
+    DashWidgetConfig cfg;
+    cfg.type = "graph";
+    cfg.signalRefs = {ref("ENGINE", "RPM"), ref("ENGINE", "Coolant"), ref("ENGINE", "Nope")};
+    cfg.setWindowSeconds(10);
+    GraphWidget graph(cfg, &hub);
+    graph.resize(500, 300);
+    QCOMPARE(graph.lineCount(), 3);
+    QCOMPARE(hub.historyMs(ref("ENGINE", "RPM")), 10000);
+    QCOMPARE(graph.titleText(), QString("RPM, Coolant, Nope"));
+
+    for (int i = 0; i < 30; i++) frames << engine(quint16(i * 400), 0, i * 1000000); //0..29 s
+    hub.framesUpdated(frames, -2);
+    graph.refreshValues();
+    QVector<QPointF> line = graph.lineData(0);
+    QCOMPARE(line.count(), 11); //19 to 29 s
+    QCOMPARE(line.first(), QPointF(-10.0, 1900.0));
+    QCOMPARE(line.last(), QPointF(0.0, 2900.0));
+    QCOMPARE(graph.lineData(1).count(), 11);
+    QVERIFY(graph.lineData(2).isEmpty());
+    QVERIFY(graph.legendText(0).startsWith("RPM: 2900"));
+    QVERIFY(graph.legendText(1).contains("90"));
+    QVERIFY(graph.legendText(2).contains("not found"));
+
+    double lo, hi;
+    graph.yRange(&lo, &hi);
+    QVERIFY(lo <= 90.0 && hi >= 2900.0); //fits both lines
+
+    DashWidgetConfig fixed = graph.config();
+    fixed.setRange(0, 5000);
+    fixed.setWindowSeconds(5);
+    fixed.signalRefs.removeLast();
+    graph.setConfig(fixed);
+    hub.framesUpdated(frames, -2); //what the window does after a change: history for the new window
+    graph.refreshValues();
+    QCOMPARE(graph.lineCount(), 2);
+    QCOMPARE(hub.historyMs(ref("ENGINE", "RPM")), 5000);
+    QCOMPARE(graph.lineData(0).count(), 6);
+    graph.yRange(&lo, &hi);
+    QCOMPARE(lo, 0.0);
+    QCOMPARE(hi, 5000.0);
+    QVERIFY(!graph.grab().isNull());
+}
+
+void TestDashboard::testGraphReleasesHistory()
+{
+    SignalHub hub(dbc);
+    DashWidgetConfig cfg;
+    cfg.type = "graph";
+    cfg.signalRefs = {ref("ENGINE", "RPM")};
+    DashWidgetConfig value;
+    value.signalRefs = {ref("ENGINE", "RPM")};
+    ValueWidget keeps(value, &hub); //keeps the signal in the hub after the graph goes
+    {
+        GraphWidget graph(cfg, &hub);
+        QCOMPARE(hub.historyMs(ref("ENGINE", "RPM")), 30000);
+    }
+    QCOMPARE(hub.historyMs(ref("ENGINE", "RPM")), 0);
+    auto *graph = new GraphWidget(cfg, &hub);
+    QCOMPARE(hub.historyMs(ref("ENGINE", "RPM")), 30000);
+    graph->detachFromHub();
+    QCOMPARE(hub.historyMs(ref("ENGINE", "RPM")), 0);
+    delete graph;
+    QCOMPARE(hub.signalRefs().count(), 1);
+}
+
+void TestDashboard::testWindowPages()
+{
+    DashboardWindow window(&frames, dbc, 1);
+    QCOMPARE(window.pageCount(), 1);
+    window.addValueForSignal(ref("ENGINE", "RPM"));
+    DashboardCanvas *second = window.addPage("Temps & more");
+    QCOMPARE(window.pageCount(), 2);
+    QCOMPARE(window.currentPage(), 1);
+    QCOMPARE(window.canvas(), second);
+    DashWidget *coolant = window.addValueForSignal(ref("ENGINE", "Coolant")); //onto the current page
+    QCOMPARE(second->dashWidgets().count(), 1);
+    QCOMPARE(coolant->config().rect().topLeft(), QPoint(0, 0));
+    window.addPage();
+    QCOMPARE(window.canvas()->pageName, QString("Page 3"));
+    window.renamePage(2, "Third");
+
+    DashLayout out = window.currentLayout();
+    QCOMPARE(out.pages.count(), 3);
+    QCOMPARE(out.pages[0].widgets.count(), 1);
+    QCOMPARE(out.pages[1].name, QString("Temps & more"));
+    QCOMPARE(out.pages[1].widgets.first().signalRefs.first(), ref("ENGINE", "Coolant"));
+    QCOMPARE(out.pages[2].name, QString("Third"));
+
+    window.movePage(2, 0);
+    QCOMPARE(window.currentLayout().pages[0].name, QString("Third"));
+
+    //widgets on a page that isn't on show
+    window.setCurrentPage(0);
+    DashWidget *copy = window.duplicateWidget(coolant);
+    QCOMPARE(second->dashWidgets().count(), 2);
+    QCOMPARE(copy->config().rect().topLeft(), QPoint(3, 0));
+    window.removeWidget(copy);
+    QCOMPARE(second->dashWidgets().count(), 1);
+
+    QVERIFY(window.removePage(0)); //"Third", empty
+    QCOMPARE(window.pageCount(), 2);
+    QVERIFY(window.removePage(1)); //the coolant page: its signal leaves the hub
+    QCOMPARE(window.signalHub()->signalRefs().count(), 1);
+    QVERIFY(!window.removePage(0)); //never the last page
+    QVERIFY(window.isDirty());
+
+    //pages survive a save and reopen, in order
+    window.addPage("B");
+    window.addValueForSignal(ref("ENGINE", "Gear"));
+    QString path = dir.filePath("pages.sdash");
+    QString error;
+    QVERIFY(window.saveFile(path, &error));
+    DashboardWindow reopened(&frames, dbc, 1);
+    QCOMPARE(reopened.pageCount(), 2);
+    QCOMPARE(reopened.canvasAt(1)->pageName, QString("B"));
+    QCOMPARE(reopened.canvasAt(1)->dashWidgets().count(), 1);
+    QCOMPARE(reopened.currentPage(), 0);
+}
+
+void TestDashboard::testEditModeDrag()
+{
+    DashboardWindow window(&frames, dbc, 1);
+    window.resize(1000, 600);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    DashWidget *a = window.addValueForSignal(ref("ENGINE", "RPM"));     //0,0 3x2
+    DashWidget *b = window.addValueForSignal(ref("ENGINE", "Coolant")); //3,0 3x2
+    DashboardCanvas *page = window.canvas();
+    const int cell = page->cellSize();
+    QVERIFY(cell >= DashboardCanvas::MinCellSize);
+
+    //not in edit mode: dragging does nothing
+    QTest::mousePress(a, Qt::LeftButton, {}, QPoint(20, 20));
+    QTest::mouseMove(a, QPoint(20 + cell, 20 + 2 * cell));
+    QTest::mouseRelease(a, Qt::LeftButton, {}, QPoint(20 + cell, 20 + 2 * cell));
+    QCOMPARE(a->config().rect(), QRect(0, 0, 3, 2));
+
+    window.setEditMode(true);
+    QVERIFY(window.isEditMode());
+    QVERIFY(a->editMode());
+    QVERIFY(window.statusText().contains("Editing"));
+    QTest::mousePress(a, Qt::LeftButton, {}, QPoint(20, 20));
+    QTest::mouseMove(a, QPoint(20 + cell, 20 + 2 * cell));
+    QTest::mouseRelease(a, Qt::LeftButton, {}, QPoint(20, 20));
+    QCOMPARE(a->config().rect(), QRect(1, 2, 3, 2));
+    QCOMPARE(a->geometry(), page->cellRect(QRect(1, 2, 3, 2)));
+
+    //resize from the corner grip
+    QPoint grip(a->width() - 4, a->height() - 4);
+    QTest::mousePress(a, Qt::LeftButton, {}, grip);
+    QTest::mouseMove(a, grip + QPoint(2 * cell, cell));
+    QTest::mouseRelease(a, Qt::LeftButton, {}, grip);
+    QCOMPARE(a->config().rect(), QRect(1, 2, 5, 3));
+
+    //onto another widget: refused, it stays where it last fitted
+    QTest::mousePress(a, Qt::LeftButton, {}, QPoint(20, 20));
+    QTest::mouseMove(a, QPoint(20 + 2 * cell, 20 - 2 * cell));
+    QTest::mouseRelease(a, Qt::LeftButton, {}, QPoint(20, 20));
+    QCOMPARE(a->config().rect(), QRect(1, 2, 5, 3));
+    QCOMPARE(b->config().rect(), QRect(3, 0, 3, 2));
+
+    //saved where it was dragged to
+    QCOMPARE(window.currentLayout().pages[0].widgets[0].rect(), QRect(1, 2, 5, 3));
+    QVERIFY(window.isDirty());
+
+    window.setEditMode(false);
+    QVERIFY(!a->editMode());
+}
+
+void TestDashboard::testDragTarget()
+{
+    SignalHub hub(dbc); //made first so it outlives the page's widgets
+    DashboardCanvas page;
+    page.resize(12 * 50 + DashboardCanvas::Gap, 600);
+    DashWidgetConfig cfg;
+    cfg.signalRefs.append(ref("ENGINE", "RPM"));
+    cfg.setRect(QRect(0, 0, 3, 2));
+    auto *a = new ValueWidget(cfg, &hub);
+    cfg.setRect(QRect(6, 0, 3, 2));
+    auto *b = new ValueWidget(cfg, &hub);
+    page.addDashWidget(a);
+    page.addDashWidget(b);
+    const int cell = page.cellSize();
+    QCOMPARE(cell, 50);
+    QCOMPARE(page.dragTarget(a, QRect(0, 0, 3, 2), QPoint(cell + 20, 0), false), QRect(1, 0, 3, 2));
+    QCOMPARE(page.dragTarget(a, QRect(0, 0, 3, 2), QPoint(cell / 2 - 1, 0), false), QRect(0, 0, 3, 2)); //rounds
+    QCOMPARE(page.dragTarget(a, QRect(0, 0, 3, 2), QPoint(-5 * cell, -5 * cell), false), QRect(0, 0, 3, 2)); //clamped
+    QCOMPARE(page.dragTarget(a, QRect(0, 0, 3, 2), QPoint(20 * cell, 0), false), QRect(9, 0, 3, 2)); //clamped past b
+    QCOMPARE(page.dragTarget(a, QRect(0, 0, 3, 2), QPoint(5 * cell, 0), false), QRect()); //onto b
+    QCOMPARE(page.dragTarget(a, QRect(0, 0, 3, 2), QPoint(20 * cell, 3 * cell), false), QRect(9, 3, 3, 2));
+    QCOMPARE(page.dragTarget(a, QRect(0, 0, 3, 2), QPoint(4 * cell, 0), true), QRect()); //resized into b
+    QCOMPARE(page.dragTarget(a, QRect(0, 0, 3, 2), QPoint(2 * cell, 0), true), QRect(0, 0, 5, 2));
+    QCOMPARE(page.dragTarget(a, QRect(0, 0, 3, 2), QPoint(-9 * cell, -9 * cell), true), QRect(0, 0, 1, 1));
+
+    QSignalSpy edited(&page, &DashboardCanvas::layoutEdited);
+    QVERIFY(page.placeWidget(a, QRect(0, 4, 2, 2)));
+    QCOMPARE(edited.count(), 1);
+    QVERIFY(!page.placeWidget(a, QRect(5, 0, 3, 2))); //overlaps b
+    QVERIFY(!page.placeWidget(a, QRect(11, 0, 3, 2))); //off the page
+    QCOMPARE(a->config().rect(), QRect(0, 4, 2, 2));
+    QCOMPARE(page.cellAt(QPoint(cell * 3 + 10, cell + 10)), QPoint(3, 1));
+    QCOMPARE(page.widgetAt(page.cellRect(QRect(6, 0, 1, 1)).center()), b);
+}
+
+void TestDashboard::testDropSignals()
+{
+    DashboardWindow window(&frames, dbc, 1);
+    window.resize(1000, 600);
+    DashboardCanvas *page = window.canvas();
+    page->resize(12 * 50 + DashboardCanvas::Gap, 600);
+    const int cell = page->cellSize();
+
+    std::unique_ptr<QMimeData> mime(DashboardCanvas::signalMime({ref("ENGINE", "RPM"), ref("ENGINE", "Gear")}));
+    QCOMPARE(DashboardCanvas::signalsFromMime(mime.get()).count(), 2);
+    QVERIFY(page->handleDrop(QPoint(cell * 2 + 10, cell * 3 + 10), mime.get()));
+    QCOMPARE(page->dashWidgets().count(), 2);
+    QCOMPARE(page->dashWidgets()[0]->config().rect(), QRect(2, 3, 3, 2));
+    QCOMPARE(page->dashWidgets()[1]->config().rect(), QRect(5, 3, 3, 2)); //beside the first
+    QVERIFY(window.isDirty());
+
+    //onto a graph: added as lines (once)
+    DashWidgetConfig graphCfg;
+    graphCfg.type = "graph";
+    graphCfg.setRect(QRect(0, 0, 6, 3));
+    graphCfg.signalRefs = {ref("ENGINE", "RPM")};
+    DashWidget *graph = window.addWidget(graphCfg);
+    std::unique_ptr<QMimeData> more(DashboardCanvas::signalMime({ref("ENGINE", "Coolant"), ref("ENGINE", "RPM")}));
+    QVERIFY(page->handleDrop(page->cellRect(QRect(1, 1, 1, 1)).center(), more.get()));
+    DashWidget *now = page->dashWidgets()[2];
+    QVERIFY(qobject_cast<GraphWidget *>(now));
+    QCOMPARE(now->config().signalRefs, (QList<SignalRef>{ref("ENGINE", "RPM"), ref("ENGINE", "Coolant")}));
+    QCOMPARE(qobject_cast<GraphWidget *>(now)->lineCount(), 2);
+    Q_UNUSED(graph);
+
+    //onto a value: a new value in free space
+    std::unique_ptr<QMimeData> one(DashboardCanvas::signalMime({ref("ENGINE", "Torque")}));
+    QVERIFY(page->handleDrop(page->cellRect(QRect(2, 3, 1, 1)).center(), one.get()));
+    QCOMPARE(page->dashWidgets().count(), 4);
+    QVERIFY(!DashGrid::overlapsAny(page->configs().mid(0, 3), page->dashWidgets()[3]->config().rect()));
+
+    //anything else isn't a drop
+    QMimeData text;
+    text.setText("RPM");
+    QVERIFY(!page->handleDrop(QPoint(5, 5), &text));
+    QCOMPARE(page->dashWidgets().count(), 4);
+}
+
+void TestDashboard::testSignalsPanel()
+{
+    DashboardWindow window(&frames, dbc, 1);
+    QVERIFY(!window.isSignalsPanelVisible());
+    window.setSignalsPanelVisible(true);
+    QVERIFY(window.isSignalsPanelVisible());
+    SignalTree *tree = window.signalsPanel();
+    QCOMPARE(tree->visibleSignalCount(), 7);
+
+    //dragging selected signals out of it carries their names
+    tree->setFilterText("o"); //Torque, Coolant
+    tree->view()->expandAll();
+    for (QTreeWidgetItemIterator it(tree->view()); *it; ++it)
+    {
+        SignalRef r = SignalTreeView::refFromItem(*it);
+        if (r.isValid() && !(*it)->isHidden() && (r.signal == "Torque" || r.signal == "Coolant")) (*it)->setSelected(true);
+    }
+    QCOMPARE(tree->selectedSignals().count(), 2);
+    std::unique_ptr<QMimeData> mime(tree->view()->model()->mimeData(tree->view()->selectionModel()->selectedIndexes()));
+    QVERIFY(mime);
+    QList<SignalRef> dragged = DashboardCanvas::signalsFromMime(mime.get());
+    QCOMPARE(dragged.count(), 2);
+    QVERIFY(dragged.contains(ref("ENGINE", "Torque")));
+
+    //a DBC loaded while it's open shows up on the next refresh
+    QString path = dir.filePath("second.dbc");
+    QFile file(path);
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    file.write("VERSION \"\"\n\nBU_: X\n\nBO_ 768 OTHER: 8 X\n SG_ Speed : 0|8@1+ (1,0) [0|255] \"km/h\" Vector__XXX\n");
+    file.close();
+    QVERIFY(dbc->loadDBCFile(path));
+    tree->setFilterText("");
+    QCOMPARE(tree->visibleSignalCount(), 7);
+    tree->populateIfChanged();
+    QCOMPARE(tree->visibleSignalCount(), 8);
+
+    //double-click adds a value
+    for (QTreeWidgetItemIterator it(tree->view()); *it; ++it)
+    {
+        if (SignalTreeView::refFromItem(*it).signal == "Speed")
+        {
+            emit tree->view()->itemDoubleClicked(*it, 0);
+            break;
+        }
+    }
+    QCOMPARE(window.canvas()->dashWidgets().count(), 1);
+    QCOMPARE(window.canvas()->dashWidgets()[0]->primarySignal().signal, QString("Speed"));
+}
+
+void TestDashboard::testDialogGraph()
+{
+    SignalHub hub(dbc);
+    DashWidgetConfig cfg;
+    cfg.type = "graph";
+    cfg.signalRefs = {ref("ENGINE", "RPM", 1), ref("ENGINE", "Coolant", 1)};
+    cfg.setWindowSeconds(45);
+    DashWidgetDialog dialog(cfg, dbc, &hub, 2, 12);
+    QVERIFY(dialog.isRowShown("signals"));
+    QVERIFY(!dialog.isRowShown("signal"));
+    QVERIFY(dialog.isRowShown("seconds"));
+    QVERIFY(dialog.isRowShown("range"));
+    QVERIFY(!dialog.isRowShown("zones"));
+    QCOMPARE(dialog.graphSignalList().count(), 2);
+    DashWidgetConfig out = dialog.config();
+    QCOMPARE(out.signalRefs, cfg.signalRefs); //bus 1 kept for both
+    QCOMPARE(out.windowSeconds(), 45);
+    QVERIFY(!out.hasRange());
+
+    //graph to value: the first signal; value to graph: its signal
+    dialog.setType("value");
+    QVERIFY(dialog.isRowShown("signal"));
+    QCOMPARE(dialog.config().signalRefs, (QList<SignalRef>{ref("ENGINE", "RPM", 1)}));
+
+    DashWidgetConfig value;
+    value.signalRefs = {ref("ENGINE", "Gear")};
+    DashWidgetDialog toGraph(value, dbc, &hub, 1, 12);
+    toGraph.setType("graph");
+    QCOMPARE(toGraph.config().signalRefs, (QList<SignalRef>{ref("ENGINE", "Gear")}));
+    QCOMPARE(toGraph.config().type, QString("graph"));
+}
+
+void TestDashboard::testWindowGraphLive()
+{
+    for (int i = 0; i < 5; i++) frames << engine(quint16(i * 40), 0, i * 100000);
+    DashboardWindow window(&frames, dbc, 1);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    auto *graph = qobject_cast<GraphWidget *>(window.addWidgetForSignal("graph", ref("ENGINE", "RPM")));
+    QVERIFY(graph);
+    QCOMPARE(graph->config().rect(), QRect(0, 0, 6, 3));
+    QCOMPARE(graph->lineData(0).count(), 5); //filled from the frames already there
+    frames << engine(400, 0, 600000) << engine(440, 0, 700000);
+    window.updatedFrames(2);
+    QCOMPARE(graph->lineData(0).count(), 7);
+    QCOMPARE(graph->lineData(0).last(), QPointF(0.0, 110.0));
+
+    //turned into a value and back: history asked for again
+    DashWidgetConfig cfg = graph->config();
+    cfg.type = "value";
+    DashWidget *value = window.applyConfig(graph, cfg);
+    QCOMPARE(window.signalHub()->historyMs(ref("ENGINE", "RPM")), 0);
+    cfg.type = "graph";
+    auto *again = qobject_cast<GraphWidget *>(window.applyConfig(value, cfg));
+    QVERIFY(again);
+    QCOMPARE(again->lineData(0).count(), 7);
+}
+
+void TestDashboard::testFullScreen()
+{
+    DashboardWindow window(&frames, dbc, 1);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    window.toggleFullScreen();
+    QTRY_VERIFY(window.isFullScreen());
+    QTest::keyClick(&window, Qt::Key_Escape); //leaves full screen, doesn't close
+    QTRY_VERIFY(!window.isFullScreen());
+    QVERIFY(window.isVisible());
+}
+
+void TestDashboard::testScreenshotPages()
+{
+    for (int i = 0; i <= 60; i++)
+    {
+        double t = i * 0.5;
+        quint16 raw = quint16((3000 + 2500 * std::sin(t / 3.0) + 400 * std::sin(t * 1.7)) * 4);
+        QByteArray data(8, 0);
+        data[0] = char(raw & 0xFF);
+        data[1] = char(raw >> 8);
+        data[2] = char(3);
+        data[3] = char(int(70 + t * 1.2 + 40));
+        qint16 torque = qint16((120 + 90 * std::cos(t / 2.0)) * 10);
+        data[4] = char(torque & 0xFF);
+        data[5] = char((torque >> 8) & 0xFF);
+        CommFrame f;
+        f.setFrameId(256);
+        f.setPayload(data);
+        f.setTimeStamp(CommFrame::TimeStamp::fromMicroSeconds(qint64(t * 1e6)));
+        frames << f;
+    }
+    DashboardWindow window(&frames, dbc, 1);
+    window.resize(1200, 640);
+    window.setSignalsPanelVisible(true);
+    window.renamePage(0, "Engine");
+
+    DashWidgetConfig graph;
+    graph.type = "graph";
+    graph.setRect(QRect(0, 0, 8, 4));
+    graph.title = "Engine speed and torque";
+    graph.signalRefs = {ref("ENGINE", "RPM"), ref("ENGINE", "Torque")};
+    window.addWidget(graph);
+    DashWidgetConfig rpm;
+    rpm.type = "gauge";
+    rpm.setRect(QRect(8, 0, 4, 4));
+    rpm.signalRefs = {ref("ENGINE", "RPM")};
+    rpm.setRange(0, 7000);
+    rpm.setDecimals(0);
+    rpm.setZones({{5500, 7000, QColor("#d04040")}});
+    window.addWidget(rpm);
+    DashWidgetConfig temp;
+    temp.setRect(QRect(0, 4, 4, 2));
+    temp.signalRefs = {ref("ENGINE", "Coolant")};
+    window.addWidget(temp);
+    window.addPage("Chassis");
+    window.setCurrentPage(0);
+    window.setEditMode(true);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    QTest::qWait(50); //the queued graph replot
+    const QString shots = qEnvironmentVariable("SAVVYCAN_SCREENSHOTS");
+    if (!shots.isEmpty()) window.grab().save(shots + "/dashboard-pages.png");
+}
+
+// ---------- time going backwards: playback restarting, or played into a loaded log ----------
+
+void TestDashboard::testHubTimeGoesBack()
+{
+    SignalHub hub(dbc);
+    hub.addSignal(ref("ENGINE", "RPM"));
+    hub.requestHistory(ref("ENGINE", "RPM"), 5000);
+    for (int i = 0; i <= 10; i++)
+    {
+        frames << engine(quint16(i * 4), 0, i * 1000000); //0..10 s
+        hub.framesUpdated(frames, 1);
+    }
+    QCOMPARE(hub.history(ref("ENGINE", "RPM")).count(), 6); //5..10 s
+
+    //the log plays again from the start: the graph starts again too
+    frames << engine(400, 0, 0) << engine(404, 0, 500000);
+    hub.framesUpdated(frames, 2);
+    QCOMPARE(hub.newestFrameTimeUs(), qint64(500000));
+    QVector<QPointF> points = hub.history(ref("ENGINE", "RPM"));
+    QCOMPARE(points.count(), 2);
+    QCOMPARE(points.first(), QPointF(0.0, 100.0));
+    QCOMPARE(points.last(), QPointF(0.5, 101.0));
+    QVERIFY(!hub.isStale(ref("ENGINE", "RPM"), 2000));
+
+    //a little out of order (another bus stamping a bit behind) is not a restart
+    frames << engine(408, 0, 300000);
+    hub.framesUpdated(frames, 1);
+    QCOMPARE(hub.newestFrameTimeUs(), qint64(500000));
+    QCOMPARE(hub.history(ref("ENGINE", "RPM")).count(), 3);
+}
+
+void TestDashboard::testPlaybackIntoLoadedLog()
+{
+    //a 300 s log is loaded, then played back with no connection open: the frames come in again with their own
+    //timestamps, starting from 0
+    for (int i = 0; i <= 300; i++) frames << engine(quint16(4000), 0, qint64(i) * 1000000);
+    DashboardWindow window(&frames, dbc, 1);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    auto *graph = qobject_cast<GraphWidget *>(window.addWidgetForSignal("graph", ref("ENGINE", "RPM")));
+    auto *value = qobject_cast<ValueWidget *>(window.addValueForSignal(ref("ENGINE", "RPM")));
+    QCOMPARE(graph->lineData(0).count(), 31); //the loaded log's last 30 s
+
+    for (int i = 0; i < 20; i++)
+    {
+        frames << engine(quint16(400 + i * 4), 0, qint64(i) * 100000); //0..1.9 s, 100 + i rpm
+        window.updatedFrames(1);
+    }
+    QVector<QPointF> line = graph->lineData(0);
+    QCOMPARE(line.count(), 20); //only the playback's points
+    QCOMPARE(line.last(), QPointF(0.0, 119.0));
+    QCOMPARE(line.first().x(), -1.9);
+    QVERIFY(!value->isStale());
+    QCOMPARE(value->displayText(), QString("119.00 rpm"));
+}
+
+void TestDashboard::testReloadAfterTimeWentBack()
+{
+    //the frame list itself holds the log and, after it, a playback that started again from 0
+    for (int i = 0; i <= 100; i++) frames << engine(4000, 0, qint64(i) * 1000000);
+    for (int i = 0; i < 10; i++) frames << engine(quint16(400 + i * 4), 0, qint64(i) * 200000);
+    SignalHub hub(dbc);
+    hub.addSignal(ref("ENGINE", "RPM"));
+    hub.requestHistory(ref("ENGINE", "RPM"), 30000);
+    hub.framesUpdated(frames, -2);
+    QCOMPARE(hub.newestFrameTimeUs(), qint64(1800000)); //the last frame's time, not the largest
+    QVector<QPointF> points = hub.history(ref("ENGINE", "RPM"));
+    QCOMPARE(points.count(), 10); //nothing from the log before the jump back
+    QCOMPARE(points.last(), QPointF(1.8, 109.0));
+    QCOMPARE(hub.value(ref("ENGINE", "RPM")).value, 109.0);
+    QVERIFY(!hub.isStale(ref("ENGINE", "RPM"), 2000));
 }
 
 QTEST_MAIN(TestDashboard)

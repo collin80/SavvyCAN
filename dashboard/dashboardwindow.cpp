@@ -5,18 +5,30 @@
 #include "signalhub.h"
 #include "signalpickerdialog.h"
 #include "dbc/dbchandler.h"
-#include <QHideEvent>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QHideEvent>
+#include <QInputDialog>
 #include <QKeyEvent>
 #include <QLabel>
+#include <QMenu>
 #include <QMessageBox>
 #include <QScrollArea>
 #include <QSettings>
-#include <QMenu>
+#include <QSplitter>
+#include <QTabBar>
+#include <QTabWidget>
 #include <QToolBar>
 #include <QToolButton>
 #include <QVBoxLayout>
+
+namespace {
+QString tabLabel(const QString &name)
+{
+    QString label = name;
+    return label.replace("&", "&&"); //no keyboard mnemonics from page names
+}
+}
 
 DashboardWindow::DashboardWindow(const QVector<CommFrame> *frames, DBCHandler *handler, int numBuses, QWidget *parent)
     : QDialog(parent), modelFrames(frames), dbcHandler(handler), numBuses(numBuses)
@@ -43,8 +55,19 @@ DashboardWindow::DashboardWindow(const QVector<CommFrame> *frames, DBCHandler *h
     auto *addMenu = new QMenu(addButton);
     for (const QString &type : DashWidget::types())
         addMenu->addAction(tr("%1...").arg(DashWidget::typeName(type)), this, [this, type]() { addOfType(type); });
+    addMenu->addSeparator();
+    addMenu->addAction(tr("Page"), this, [this]() { addPage(); setDirty(true); });
     addButton->setMenu(addMenu);
     toolbar->addWidget(addButton);
+    editAction = toolbar->addAction(tr("Edit Layout"));
+    editAction->setCheckable(true);
+    editAction->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_E));
+    editAction->setToolTip(tr("Drag widgets to move them, and drag their corner to resize them (Ctrl+E)"));
+    connect(editAction, &QAction::toggled, this, &DashboardWindow::setEditMode);
+    signalsAction = toolbar->addAction(tr("Signals"));
+    signalsAction->setCheckable(true);
+    signalsAction->setToolTip(tr("Show the loaded DBC files' signals, to drag onto the page"));
+    connect(signalsAction, &QAction::toggled, this, &DashboardWindow::setSignalsPanelVisible);
     toolbar->addSeparator();
     pauseAction = toolbar->addAction(tr("Pause"));
     pauseAction->setCheckable(true);
@@ -53,15 +76,48 @@ DashboardWindow::DashboardWindow(const QVector<CommFrame> *frames, DBCHandler *h
     auto *spacer = new QWidget(toolbar);
     spacer->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
     toolbar->addWidget(spacer);
+    fullScreenAction = toolbar->addAction(tr("Full Screen"), this, &DashboardWindow::toggleFullScreen);
+    fullScreenAction->setCheckable(true);
+    fullScreenAction->setShortcut(QKeySequence(Qt::Key_F11));
+    fullScreenAction->setToolTip(tr("Fill the screen (F11; Esc to leave)"));
     toolbar->addAction(tr("Help"), this, [this]() { if (helpCallback) helpCallback(); });
     vbox->addWidget(toolbar);
 
-    pageCanvas = new DashboardCanvas();
-    scroll = new QScrollArea(this);
-    scroll->setWidget(pageCanvas);
-    scroll->setWidgetResizable(true);
-    scroll->setFrameShape(QFrame::NoFrame);
-    vbox->addWidget(scroll, 1);
+    splitter = new QSplitter(Qt::Horizontal, this);
+    signalPanel = new QWidget(splitter);
+    auto *panelLayout = new QVBoxLayout(signalPanel);
+    panelLayout->setContentsMargins(0, 0, 0, 0);
+    auto *panelHint = new QLabel(tr("Drag signals onto the page for a value each, or onto a graph to add them to it."),
+                                 signalPanel);
+    panelHint->setWordWrap(true);
+    panelLayout->addWidget(panelHint);
+    signalTree = new SignalTree(handler, signalPanel);
+    signalTree->setDragEnabled(true);
+    signalTree->setMultiSelect(true);
+    panelLayout->addWidget(signalTree, 1);
+    connect(signalTree, &SignalTree::activated, this, [this](const SignalRef &ref) { addValueForSignal(ref); });
+
+    tabs = new QTabWidget(splitter);
+    tabs->setMovable(true);
+    tabs->setDocumentMode(true);
+    auto *plus = new QToolButton(tabs);
+    plus->setText("+");
+    plus->setToolTip(tr("Add a page"));
+    plus->setAutoRaise(true);
+    connect(plus, &QToolButton::clicked, this, [this]() { addPage(); setDirty(true); });
+    tabs->setCornerWidget(plus, Qt::TopRightCorner);
+    tabs->tabBar()->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(tabs->tabBar(), &QWidget::customContextMenuRequested, this, &DashboardWindow::pageMenu);
+    connect(tabs, &QTabWidget::tabBarDoubleClicked, this, &DashboardWindow::askRenamePage);
+    connect(tabs->tabBar(), &QTabBar::tabMoved, this, [this]() { setDirty(true); });
+    connect(tabs, &QTabWidget::currentChanged, this, [this]() { repaintWidgets(); });
+
+    splitter->addWidget(signalPanel);
+    splitter->addWidget(tabs);
+    splitter->setStretchFactor(0, 0);
+    splitter->setStretchFactor(1, 1);
+    splitter->setSizes({260, 700});
+    vbox->addWidget(splitter, 1);
 
     statusLabel = new QLabel(this);
     statusLabel->setWordWrap(true);
@@ -77,27 +133,172 @@ DashboardWindow::DashboardWindow(const QVector<CommFrame> *frames, DBCHandler *h
 
     QSettings settings;
     QByteArray geometry = settings.value("Dashboard/Geometry").toByteArray();
-    if (geometry.isEmpty() || !restoreGeometry(geometry)) resize(960, 640);
+    if (geometry.isEmpty() || !restoreGeometry(geometry)) resize(1000, 660);
+    QByteArray split = settings.value("Dashboard/Splitter").toByteArray();
+    if (!split.isEmpty()) splitter->restoreState(split);
+    setSignalsPanelVisible(settings.value("Dashboard/SignalsPanel", false).toBool());
 
-    layout = DashLayout::blank();
+    setDashLayout(DashLayout::blank());
     QString last = settings.value("Dashboard/LastFile").toString();
     if (!last.isEmpty() && QFileInfo::exists(last))
     {
         QString error;
         if (!openFile(last, &error)) openError = tr("Couldn't reopen %1: %2").arg(QFileInfo(last).fileName(), error);
     }
-    updateTitle();
+    setDirty(false);
     updateStatus();
 }
 
 DashboardWindow::~DashboardWindow()
 {
-    pageCanvas->clear(); //the widgets take their signals out of the hub before the hub goes
+    //the widgets take their signals out of the hub before the hub goes
+    for (int i = 0; i < pageCount(); i++) canvasAt(i)->clear();
 }
 
-DashWidget *DashboardWindow::createWidget(const DashWidgetConfig &config)
+// ---------- pages ----------
+
+int DashboardWindow::pageCount() const
 {
-    DashWidget *widget = DashWidget::create(config, hub, pageCanvas);
+    return tabs->count();
+}
+
+int DashboardWindow::currentPage() const
+{
+    return tabs->currentIndex();
+}
+
+void DashboardWindow::setCurrentPage(int index)
+{
+    tabs->setCurrentIndex(index);
+}
+
+DashboardCanvas *DashboardWindow::canvasAt(int index) const
+{
+    auto *scroll = qobject_cast<QScrollArea *>(tabs->widget(index));
+    return scroll ? qobject_cast<DashboardCanvas *>(scroll->widget()) : nullptr;
+}
+
+DashboardCanvas *DashboardWindow::canvas() const
+{
+    return canvasAt(std::max(0, tabs->currentIndex()));
+}
+
+DashboardCanvas *DashboardWindow::canvasOf(DashWidget *widget) const
+{
+    for (int i = 0; i < pageCount(); i++)
+        if (canvasAt(i)->dashWidgets().contains(widget)) return canvasAt(i);
+    return nullptr;
+}
+
+QList<DashWidget *> DashboardWindow::allWidgets() const
+{
+    QList<DashWidget *> list;
+    for (int i = 0; i < pageCount(); i++) list += canvasAt(i)->dashWidgets();
+    return list;
+}
+
+DashboardCanvas *DashboardWindow::createPage(const DashPage &page, int index)
+{
+    auto *pageCanvas = new DashboardCanvas();
+    pageCanvas->pageName = page.name.isEmpty() ? tr("Page %1").arg(pageCount() + 1) : page.name;
+    pageCanvas->pageExtra = page.extra;
+    pageCanvas->setColumns(page.columns);
+    auto *scroll = new QScrollArea();
+    scroll->setWidget(pageCanvas);
+    scroll->setWidgetResizable(true);
+    scroll->setFrameShape(QFrame::NoFrame);
+    tabs->insertTab(index < 0 ? pageCount() : index, scroll, tabLabel(pageCanvas->pageName));
+
+    connect(pageCanvas, &DashboardCanvas::layoutEdited, this, [this]() { setDirty(true); updateStatus(); });
+    connect(pageCanvas, &DashboardCanvas::signalsDropped, this,
+            [this, pageCanvas](const QList<SignalRef> &refs, const QPoint &cell) { dropSignals(pageCanvas, refs, cell); });
+    connect(pageCanvas, &DashboardCanvas::signalsDroppedOn, this, &DashboardWindow::dropSignalsOn);
+
+    for (const DashWidgetConfig &cfg : page.widgets) pageCanvas->addDashWidget(createWidget(cfg, pageCanvas));
+    pageCanvas->setEditMode(editing);
+    return pageCanvas;
+}
+
+DashboardCanvas *DashboardWindow::addPage(const QString &name)
+{
+    DashPage page;
+    page.name = name;
+    DashboardCanvas *added = createPage(page);
+    tabs->setCurrentIndex(pageCount() - 1);
+    return added;
+}
+
+bool DashboardWindow::removePage(int index)
+{
+    if (pageCount() <= 1 || index < 0 || index >= pageCount()) return false;
+    canvasAt(index)->clear();
+    QWidget *page = tabs->widget(index);
+    tabs->removeTab(index);
+    page->deleteLater();
+    setDirty(true);
+    updateStatus();
+    return true;
+}
+
+void DashboardWindow::renamePage(int index, const QString &name)
+{
+    DashboardCanvas *page = canvasAt(index);
+    if (!page || name.trimmed().isEmpty() || page->pageName == name.trimmed()) return;
+    page->pageName = name.trimmed();
+    tabs->setTabText(index, tabLabel(page->pageName));
+    setDirty(true);
+}
+
+void DashboardWindow::movePage(int from, int to)
+{
+    if (from < 0 || from >= pageCount() || to < 0 || to >= pageCount() || from == to) return;
+    tabs->tabBar()->moveTab(from, to);
+}
+
+void DashboardWindow::pageMenu(const QPoint &pos)
+{
+    int index = tabs->tabBar()->tabAt(pos);
+    QMenu menu(this);
+    if (index >= 0)
+    {
+        menu.addAction(tr("Rename..."), this, [this, index]() { askRenamePage(index); });
+        QAction *del = menu.addAction(tr("Delete Page"), this, [this, index]() { askRemovePage(index); });
+        del->setEnabled(pageCount() > 1);
+        menu.addSeparator();
+    }
+    menu.addAction(tr("New Page"), this, [this]() { addPage(); setDirty(true); });
+    menu.exec(tabs->tabBar()->mapToGlobal(pos));
+}
+
+void DashboardWindow::askRenamePage(int index)
+{
+    DashboardCanvas *page = canvasAt(index);
+    if (!page) return;
+    bool ok = false;
+    QString name = QInputDialog::getText(this, tr("Rename Page"), tr("Page name:"), QLineEdit::Normal, page->pageName, &ok);
+    if (ok) renamePage(index, name);
+}
+
+void DashboardWindow::askRemovePage(int index)
+{
+    DashboardCanvas *page = canvasAt(index);
+    if (!page || pageCount() <= 1) return;
+    if (!page->dashWidgets().isEmpty())
+    {
+        auto answer = QMessageBox::question(this, tr("Delete Page"),
+                                            tr("Delete the page \"%1\" and the %n widget(s) on it?", nullptr,
+                                               int(page->dashWidgets().count())).arg(page->pageName),
+                                            QMessageBox::Yes | QMessageBox::No);
+        if (answer != QMessageBox::Yes) return;
+    }
+    removePage(index);
+}
+
+// ---------- widgets ----------
+
+DashWidget *DashboardWindow::createWidget(const DashWidgetConfig &config, DashboardCanvas *page)
+{
+    DashWidget *widget = DashWidget::create(config, hub, page);
     connect(widget, &DashWidget::propertiesRequested, this, &DashboardWindow::editWidget);
     connect(widget, &DashWidget::duplicateRequested, this, &DashboardWindow::duplicateWidget);
     connect(widget, &DashWidget::deleteRequested, this, &DashboardWindow::removeWidget);
@@ -106,16 +307,21 @@ DashWidget *DashboardWindow::createWidget(const DashWidgetConfig &config)
 
 void DashboardWindow::stepAnimations(qint64 ms)
 {
-    for (DashWidget *w : pageCanvas->dashWidgets())
-        if (w->advanceAnimation(ms)) w->update();
+    DashboardCanvas *shown = canvas();
+    for (int i = 0; i < pageCount(); i++)
+    {
+        DashboardCanvas *page = canvasAt(i);
+        for (DashWidget *w : page->dashWidgets())
+            if (w->advanceAnimation(ms) && page == shown) w->update();
+    }
 }
 
 DashLayout DashboardWindow::currentLayout() const
 {
     DashLayout out = layout;
+    out.pages.clear();
+    for (int i = 0; i < pageCount(); i++) out.pages.append(canvasAt(i)->page());
     if (out.pages.isEmpty()) out.pages = DashLayout::blank().pages;
-    out.pages[0].columns = pageCanvas->columns();
-    out.pages[0].widgets = pageCanvas->configs();
     out.dbcFiles = out.usedDbcFiles();
     return out;
 }
@@ -124,10 +330,15 @@ void DashboardWindow::setDashLayout(const DashLayout &newLayout)
 {
     layout = newLayout;
     if (layout.pages.isEmpty()) layout.pages = DashLayout::blank().pages;
-    pageCanvas->clear();
-    const DashPage &page = layout.pages.first();
-    pageCanvas->setColumns(page.columns);
-    for (const DashWidgetConfig &cfg : page.widgets) pageCanvas->addDashWidget(createWidget(cfg));
+    while (tabs->count() > 0)
+    {
+        canvasAt(0)->clear();
+        QWidget *page = tabs->widget(0);
+        tabs->removeTab(0);
+        delete page;
+    }
+    for (const DashPage &page : layout.pages) createPage(page);
+    tabs->setCurrentIndex(0);
     reloadValues();
     updateStatus();
 }
@@ -155,20 +366,25 @@ bool DashboardWindow::saveFile(const QString &path, QString *error)
     return true;
 }
 
+static DashWidget *addToPage(DashboardCanvas *page, DashWidgetConfig config,
+                             const std::function<DashWidget *(const DashWidgetConfig &)> &create)
+{
+    QList<DashWidgetConfig> existing = page->configs();
+    QRect r = DashGrid::clampToColumns(config.rect(), page->columns());
+    if (DashGrid::overlapsAny(existing, r))
+        r.moveTopLeft(DashGrid::findFreeSpot(existing, r.width(), r.height(), page->columns()));
+    config.setRect(r);
+    DashWidget *widget = create(config);
+    page->addDashWidget(widget);
+    return widget;
+}
+
 DashWidget *DashboardWindow::addWidget(DashWidgetConfig config)
 {
-    QList<DashWidgetConfig> existing = pageCanvas->configs();
-    QRect r = DashGrid::clampToColumns(config.rect(), pageCanvas->columns());
-    if (DashGrid::overlapsAny(existing, r))
-    {
-        QPoint spot = DashGrid::findFreeSpot(existing, r.width(), r.height(), pageCanvas->columns());
-        r.moveTopLeft(spot);
-    }
-    config.setRect(r);
-    DashWidget *widget = createWidget(config);
-    pageCanvas->addDashWidget(widget);
+    DashboardCanvas *page = canvas();
+    DashWidget *widget = addToPage(page, config, [&](const DashWidgetConfig &c) { return createWidget(c, page); });
     setDirty(true);
-    reloadValues(); //a new signal gets its value from the frames already captured or loaded
+    reloadValues(); //a new signal gets its value (and a graph its history) from the frames already there
     updateStatus();
     return widget;
 }
@@ -186,15 +402,50 @@ DashWidget *DashboardWindow::addWidgetForSignal(const QString &type, const Signa
     cfg.w = size.width();
     cfg.h = size.height();
     cfg.signalRefs.append(ref);
-    QPoint spot = DashGrid::findFreeSpot(pageCanvas->configs(), cfg.w, cfg.h, pageCanvas->columns());
+    QPoint spot = DashGrid::findFreeSpot(canvas()->configs(), cfg.w, cfg.h, canvas()->columns());
     cfg.x = spot.x();
     cfg.y = spot.y();
     return addWidget(cfg);
 }
 
+void DashboardWindow::dropSignals(DashboardCanvas *page, const QList<SignalRef> &refs, const QPoint &cell)
+{
+    if (!page || refs.isEmpty()) return;
+    QPoint at = cell;
+    for (const SignalRef &ref : refs)
+    {
+        DashWidgetConfig cfg;
+        cfg.signalRefs.append(ref);
+        QSize size = DashWidget::defaultSize(cfg.type);
+        cfg.setRect(QRect(at, size));
+        DashWidget *added = addToPage(page, cfg, [&](const DashWidgetConfig &c) { return createWidget(c, page); });
+        at = added->config().rect().topRight() + QPoint(1, 0); //the next one beside it
+    }
+    setDirty(true);
+    reloadValues();
+    updateStatus();
+}
+
+void DashboardWindow::dropSignalsOn(DashWidget *widget, const QList<SignalRef> &refs)
+{
+    DashboardCanvas *page = canvasOf(widget);
+    if (!page) return;
+    if (widget->config().type == "graph")
+    {
+        DashWidgetConfig cfg = widget->config();
+        for (const SignalRef &ref : refs)
+            if (!cfg.signalRefs.contains(ref)) cfg.signalRefs.append(ref);
+        if (cfg.signalRefs != widget->config().signalRefs) applyConfig(widget, cfg);
+        return;
+    }
+    dropSignals(page, refs, widget->config().rect().topLeft()); //taken: they go into free space
+}
+
 void DashboardWindow::removeWidget(DashWidget *widget)
 {
-    pageCanvas->removeDashWidget(widget);
+    DashboardCanvas *page = canvasOf(widget);
+    if (!page) return;
+    page->removeDashWidget(widget);
     setDirty(true);
     updateStatus();
 }
@@ -210,42 +461,80 @@ void DashboardWindow::addOfType(const QString &type)
 
 DashWidget *DashboardWindow::duplicateWidget(DashWidget *widget)
 {
-    if (!pageCanvas->dashWidgets().contains(widget)) return nullptr;
-    return addWidget(widget->config()); //it overlaps the original, so it goes into the first free space
+    DashboardCanvas *page = canvasOf(widget);
+    if (!page) return nullptr;
+    //it overlaps the original, so it goes into the first free space
+    DashWidget *copy = addToPage(page, widget->config(), [&](const DashWidgetConfig &c) { return createWidget(c, page); });
+    setDirty(true);
+    reloadValues();
+    updateStatus();
+    return copy;
 }
 
 void DashboardWindow::editWidget(DashWidget *widget)
 {
-    if (!pageCanvas->dashWidgets().contains(widget)) return;
-    DashWidgetDialog dialog(widget->config(), dbcHandler, hub, numBuses, pageCanvas->columns(), this);
+    DashboardCanvas *page = canvasOf(widget);
+    if (!page) return;
+    DashWidgetDialog dialog(widget->config(), dbcHandler, hub, numBuses, page->columns(), this);
     QList<QRect> others;
-    for (DashWidget *w : pageCanvas->dashWidgets())
+    for (DashWidget *w : page->dashWidgets())
         if (w != widget) others.append(w->config().rect());
     dialog.setOccupied(others);
     if (dialog.exec() != QDialog::Accepted) return;
-    if (!pageCanvas->dashWidgets().contains(widget)) return;
-
     applyConfig(widget, dialog.config());
 }
 
 DashWidget *DashboardWindow::applyConfig(DashWidget *widget, const DashWidgetConfig &changed)
 {
-    if (!pageCanvas->dashWidgets().contains(widget)) return nullptr;
+    DashboardCanvas *page = canvasOf(widget);
+    if (!page) return nullptr;
     bool signalsChanged = changed.signalRefs != widget->config().signalRefs;
     if (changed.type != widget->config().type)
     {
         //another kind of widget: a new one in its place
-        DashWidget *replacement = createWidget(changed);
-        pageCanvas->replaceDashWidget(widget, replacement);
+        DashWidget *replacement = createWidget(changed, page);
+        page->replaceDashWidget(widget, replacement);
         widget = replacement;
+        signalsChanged = true; //a graph needs its history filled
     }
     else widget->setConfig(changed);
-    pageCanvas->relayout();
+    page->relayout();
     setDirty(true);
-    if (signalsChanged) reloadValues();
+    if (signalsChanged || changed.type == "graph") reloadValues();
     updateStatus();
     return widget;
 }
+
+// ---------- modes ----------
+
+void DashboardWindow::setEditMode(bool on)
+{
+    editing = on;
+    if (editAction->isChecked() != on) editAction->setChecked(on);
+    for (int i = 0; i < pageCount(); i++) canvasAt(i)->setEditMode(on);
+    updateStatus();
+}
+
+void DashboardWindow::setSignalsPanelVisible(bool on)
+{
+    signalPanel->setVisible(on);
+    if (signalsAction->isChecked() != on) signalsAction->setChecked(on);
+    if (on) signalTree->populateIfChanged();
+}
+
+bool DashboardWindow::isSignalsPanelVisible() const
+{
+    return !signalPanel->isHidden();
+}
+
+void DashboardWindow::toggleFullScreen()
+{
+    if (isFullScreen()) showNormal();
+    else showFullScreen();
+    fullScreenAction->setChecked(isFullScreen());
+}
+
+// ---------- files ----------
 
 void DashboardWindow::newDashboard()
 {
@@ -314,6 +603,8 @@ void DashboardWindow::updateTitle()
     setWindowTitle(tr("Dashboard - %1%2").arg(name, dirty ? "*" : ""));
 }
 
+// ---------- values ----------
+
 void DashboardWindow::setPaused(bool pause)
 {
     if (paused == pause) return;
@@ -346,7 +637,9 @@ void DashboardWindow::updatedFrames(int numFrames)
 
 void DashboardWindow::repaintWidgets()
 {
-    for (DashWidget *w : pageCanvas->dashWidgets()) w->update();
+    //only the page on show; another page's widgets catch up when it's picked
+    if (DashboardCanvas *page = canvas())
+        for (DashWidget *w : page->dashWidgets()) w->refreshValues();
 }
 
 void DashboardWindow::refresh()
@@ -354,11 +647,13 @@ void DashboardWindow::refresh()
     hub->resolve(); //a DBC loaded, removed or edited since the last batch
     repaintWidgets(); //stale state changes with time alone
     updateStatus();
+    if (isSignalsPanelVisible()) signalTree->populateIfChanged();
 }
 
 QString DashboardWindow::statusText() const
 {
     QStringList parts;
+    if (editing) parts << tr("Editing the layout: drag a widget to move it, drag its corner to resize it.");
     if (paused) parts << tr("Paused: values are frozen while capture carries on.");
     if (!openError.isEmpty()) parts << openError;
 
@@ -374,7 +669,7 @@ QString DashboardWindow::statusText() const
     for (const SignalRef &ref : hub->missingSignals())
     {
         bool fileLoaded = dbcHandler && dbcHandler->getFileByName(ref.file);
-        if (fileLoaded) missing << ref.signal;
+        if (fileLoaded && !missing.contains(ref.signal)) missing << ref.signal;
     }
     if (!missing.isEmpty())
     {
@@ -391,10 +686,15 @@ void DashboardWindow::updateStatus()
     statusLabel->setVisible(!text.isEmpty());
 }
 
+// ---------- events ----------
+
 void DashboardWindow::hideEvent(QHideEvent *event)
 {
     //closing (or Esc) only hides the window, so nothing is lost; MainWindow asks about unsaved changes on exit
-    QSettings().setValue("Dashboard/Geometry", saveGeometry());
+    QSettings settings;
+    if (!isFullScreen()) settings.setValue("Dashboard/Geometry", saveGeometry());
+    settings.setValue("Dashboard/Splitter", splitter->saveState());
+    settings.setValue("Dashboard/SignalsPanel", isSignalsPanelVisible());
     refreshTimer.stop();
     animationTimer.stop();
     QDialog::hideEvent(event);
@@ -415,6 +715,11 @@ void DashboardWindow::keyPressEvent(QKeyEvent *event)
     if (event->key() == Qt::Key_F1)
     {
         if (helpCallback) helpCallback();
+        return;
+    }
+    if (event->key() == Qt::Key_Escape && isFullScreen())
+    {
+        toggleFullScreen(); //Esc leaves full screen instead of closing the window
         return;
     }
     QDialog::keyPressEvent(event);

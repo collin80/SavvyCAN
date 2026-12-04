@@ -12,6 +12,7 @@
 #include <QHeaderView>
 #include <QLabel>
 #include <QLineEdit>
+#include <QListWidget>
 #include <QPushButton>
 #include <QSpinBox>
 #include <QTableWidget>
@@ -168,6 +169,37 @@ DashWidgetDialog::DashWidgetDialog(const DashWidgetConfig &config, DBCHandler *h
     signalLayout->addWidget(signalLabel, 1);
     signalLayout->addWidget(change);
     form->addRow(tr("Signal:"), signalRow);
+    rows["signal"] = signalRow;
+
+    //a graph's signals: a list instead of the single signal
+    auto *listRow = new QWidget(this);
+    auto *listLayout = new QHBoxLayout(listRow);
+    listLayout->setContentsMargins(0, 0, 0, 0);
+    signalList = new QListWidget(listRow);
+    signalList->setMaximumHeight(110);
+    auto *listButtons = new QVBoxLayout();
+    auto *addSignal = new QPushButton(tr("Add..."), listRow);
+    auto *removeSignal = new QPushButton(tr("Remove"), listRow);
+    listButtons->addWidget(addSignal);
+    listButtons->addWidget(removeSignal);
+    listButtons->addStretch(1);
+    listLayout->addWidget(signalList, 1);
+    listLayout->addLayout(listButtons);
+    form->addRow(tr("Signals:"), listRow);
+    rows["signals"] = listRow;
+    connect(addSignal, &QPushButton::clicked, this, [this]() {
+        SignalPickerDialog picker(dbcHandler, this);
+        if (picker.exec() != QDialog::Accepted || !picker.selected().isValid()) return;
+        SignalRef ref = picker.selected();
+        if (!graphSignals.contains(ref)) graphSignals.append(ref);
+        updateSignalList();
+    });
+    connect(removeSignal, &QPushButton::clicked, this, [this]() {
+        int row = signalList->currentRow();
+        if (row < 0 || row >= graphSignals.count()) return;
+        graphSignals.removeAt(row);
+        updateSignalList();
+    });
 
     busBox = new QComboBox(this);
     busBox->addItem(tr("Same as its DBC file"), -1);
@@ -220,6 +252,13 @@ DashWidgetDialog::DashWidgetDialog(const DashWidgetConfig &config, DBCHandler *h
     });
     minSpin->setEnabled(!rangeAuto->isChecked());
     maxSpin->setEnabled(!rangeAuto->isChecked());
+
+    secondsSpin = new QSpinBox(this);
+    secondsSpin->setRange(1, 3600);
+    secondsSpin->setSuffix(tr(" s"));
+    secondsSpin->setValue(config.windowSeconds());
+    form->addRow(tr("Time shown:"), secondsSpin);
+    rows["seconds"] = secondsSpin;
 
     sweepSpin = new QSpinBox(this);
     sweepSpin->setRange(90, 330);
@@ -311,6 +350,12 @@ DashWidgetDialog::DashWidgetDialog(const DashWidgetConfig &config, DBCHandler *h
     connect(busBox, &QComboBox::currentIndexChanged, this, &DashWidgetDialog::updateSignal);
 
     signal = config.signalRefs.isEmpty() ? SignalRef() : config.signalRefs.first();
+    for (SignalRef ref : config.signalRefs)
+    {
+        ref.bus = -1; //the bus box sets it for all of them
+        if (!graphSignals.contains(ref)) graphSignals.append(ref);
+    }
+    updateSignalList();
     busBox->setCurrentIndex(std::max(0, busBox->findData(signal.bus)));
     typeBox->setCurrentIndex(std::max(0, typeBox->findData(config.type)));
     updateSignal();
@@ -338,9 +383,23 @@ void DashWidgetDialog::updateRows()
 {
     const QString type = currentType();
     const bool dial = type == "gauge" || type == "bar";
+    const bool graph = type == "graph";
+    //a graph shows a list of signals; carry the signal across when switching to or from one
+    if (graph && graphSignals.isEmpty() && signal.isValid())
+    {
+        SignalRef plain = signal;
+        plain.bus = -1;
+        graphSignals.append(plain);
+        updateSignalList();
+    }
+    if (!graph && !signal.isValid() && !graphSignals.isEmpty()) signal = graphSignals.first();
+    form->setRowVisible(rows["signal"], !graph);
+    form->setRowVisible(rows["signals"], graph);
+    form->setRowVisible(rows["seconds"], graph);
     form->setRowVisible(rows["decimals"], true);
-    form->setRowVisible(rows["unit"], true);
-    form->setRowVisible(rows["range"], dial);
+    form->setRowVisible(rows["unit"], !graph);
+    form->setRowVisible(rows["zones"], !graph);
+    form->setRowVisible(rows["range"], dial || graph);
     form->setRowVisible(rows["sweep"], type == "gauge");
     form->setRowVisible(rows["orientation"], type == "bar");
     form->setRowVisible(rows["smooth"], dial);
@@ -354,7 +413,20 @@ void DashWidgetDialog::updateRows()
         zoneHint->setText(tr("Coloured bands on the scale; the value takes the colour of the zone it's in."));
     else
         zoneHint->setText(tr("The value takes the colour of the zone it's in."));
+    updateSignal();
     adjustSize();
+}
+
+void DashWidgetDialog::updateSignalList()
+{
+    signalList->clear();
+    for (const SignalRef &ref : graphSignals) signalList->addItem(ref.fullName());
+    updateSignal();
+}
+
+QList<SignalRef> DashWidgetDialog::graphSignalList() const
+{
+    return graphSignals;
 }
 
 void DashWidgetDialog::setSignal(const SignalRef &ref)
@@ -410,14 +482,15 @@ void DashWidgetDialog::updateSignal()
     DashWidgetConfig noRange;
     double lo, hi;
     DashFormat::range(noRange, info, &lo, &hi);
-    rangeAuto->setText(tr("From the DBC (%1 to %2)").arg(lo).arg(hi));
-    if (rangeAuto->isChecked())
+    const bool graph = currentType() == "graph";
+    rangeAuto->setText(graph ? tr("Auto (fit the data)") : tr("From the DBC (%1 to %2)").arg(lo).arg(hi));
+    if (rangeAuto->isChecked() && !graph)
     {
         minSpin->setValue(lo);
         maxSpin->setValue(hi);
     }
     zoneEdit->setRangeHint(lo, hi);
-    buttons->button(QDialogButtonBox::Ok)->setEnabled(signal.isValid());
+    buttons->button(QDialogButtonBox::Ok)->setEnabled(graph ? !graphSignals.isEmpty() : signal.isValid());
 }
 
 DashWidgetConfig DashWidgetDialog::config() const
@@ -425,10 +498,25 @@ DashWidgetConfig DashWidgetDialog::config() const
     DashWidgetConfig cfg = original;
     const QString type = currentType();
     cfg.type = type;
-    SignalRef ref = signal;
-    ref.bus = busBox->currentData().toInt();
+    const int bus = busBox->currentData().toInt();
     cfg.signalRefs.clear();
-    if (ref.isValid()) cfg.signalRefs.append(ref);
+    if (type == "graph")
+    {
+        for (SignalRef ref : graphSignals)
+        {
+            ref.bus = bus;
+            cfg.signalRefs.append(ref);
+        }
+        cfg.setWindowSeconds(secondsSpin->value());
+        if (rangeAuto->isChecked()) cfg.clearRange();
+        else cfg.setRange(minSpin->value(), maxSpin->value());
+    }
+    else
+    {
+        SignalRef ref = signal;
+        ref.bus = bus;
+        if (ref.isValid()) cfg.signalRefs.append(ref);
+    }
     cfg.title = titleEdit->text().trimmed();
     cfg.setDecimals(decimalsSpin->value());
     cfg.setShowUnit(unitCheck->isChecked());
@@ -462,7 +550,7 @@ QString DashWidgetDialog::errorText() const
         if (other.intersects(r)) return tr("That place overlaps another widget.");
     }
     const QString type = currentType();
-    if ((type == "gauge" || type == "bar") && !rangeAuto->isChecked() && !(maxSpin->value() > minSpin->value()))
+    if ((type == "gauge" || type == "bar" || type == "graph") && !rangeAuto->isChecked() && !(maxSpin->value() > minSpin->value()))
         return tr("Max must be more than Min.");
     return QString();
 }
