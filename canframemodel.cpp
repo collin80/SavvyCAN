@@ -23,8 +23,7 @@ int CommFrameModel::rowCount(const QModelIndex &parent) const
     Q_UNUSED(parent);
     if (filteredFrames.data())
     {
-        int rows = filteredFrames.count();
-        return rows;
+        return qMin(m_viewRowCount, (int)filteredFrames.count());
     }
 
      //just in case somehow data is invalid which I have seen before.
@@ -95,6 +94,34 @@ CommFrameModel::CommFrameModel(QObject *parent)
     bytesPerLine = 8;
     nextCaptureOrder = 0;
     m_highlightEnabled = true;
+    m_viewRowCount = 0;
+}
+
+// Called by endResetModel() just before views re-query the model, so every reset path
+// automatically brings the announced row count back in sync with filteredFrames.
+void CommFrameModel::resetInternalData()
+{
+    m_viewRowCount = filteredFrames.count();
+}
+
+// Tell the views about rows that were appended to filteredFrames since the last announcement.
+// Using row insertion instead of a full model reset keeps per-row heights (expanded rows),
+// selection and an in-progress mouse click intact while frames stream in.
+void CommFrameModel::announcePendingRows()
+{
+    const int total = filteredFrames.count();
+    if (total > m_viewRowCount)
+    {
+        beginInsertRows(QModelIndex(), m_viewRowCount, total - 1);
+        m_viewRowCount = total;
+        endInsertRows();
+    }
+    else if (total < m_viewRowCount)
+    {
+        // Rows vanished without notification; fall back to a full reset.
+        beginResetModel();
+        endResetModel();
+    }
 }
 
 void CommFrameModel::setBytesPerLine(int bpl)
@@ -1030,10 +1057,9 @@ void CommFrameModel::addFrame(const CommFrame& frame, bool autoRefresh = false)
                 }
                 if (show)
                 {
-                    if (autoRefresh) beginInsertRows(QModelIndex(), filteredFrames.count(), filteredFrames.count());
                     tempFrame.setFrameCount(1);
                     filteredFrames.append(tempFrame);
-                    if (autoRefresh) endInsertRows();
+                    if (autoRefresh) announcePendingRows();
                 }
             }
         }
@@ -1099,11 +1125,10 @@ void CommFrameModel::addFrame(const CommFrame& frame, bool autoRefresh = false)
             {
                 if (changingOnly)
                     lastSeenData[changingKey(tempFrame)] = tempFrame.payload();
-                if (autoRefresh) beginInsertRows(QModelIndex(), filteredFrames.count(), filteredFrames.count());
                 tempFrame.setFrameCount(1);
                 tempFrame.setTimeDelta(0);
                 filteredFrames.append(tempFrame);
-                if (autoRefresh) endInsertRows();
+                if (autoRefresh) announcePendingRows();
             }
         }
         else if (dataChanged)
@@ -1112,9 +1137,9 @@ void CommFrameModel::addFrame(const CommFrame& frame, bool autoRefresh = false)
             {
                 if ( (filteredFrames[j].frameId() == tempFrame.frameId()) && (filteredFrames[j].getBus() == tempFrame.getBus()) )
                 {
-                    if (autoRefresh) beginResetModel();
                     filteredFrames.replace(j, tempFrame);
-                    if (autoRefresh) endResetModel();
+                    if (autoRefresh && j < m_viewRowCount)
+                        emit QAbstractItemModel::dataChanged(index(j, 0), index(j, columnCount(QModelIndex()) - 1));
                 }
             }
         }
@@ -1139,7 +1164,20 @@ void CommFrameModel::addFrames(const CANConnection*, const QVector<CommFrame>& p
     {
         mutex.lock();
         qDebug() << "filteredFrames count: " << filteredFrames.length() << " of " << filteredFrames.capacity() << " capacity, removing first " << (int)(filteredFrames.capacity() * 0.05) << " frames";
-        filteredFrames.remove(0, (int)(filteredFrames.capacity() * 0.05));
+        const int toRemove = (int)(filteredFrames.capacity() * 0.05);
+        if (toRemove > 0 && toRemove <= m_viewRowCount)
+        {
+            beginRemoveRows(QModelIndex(), 0, toRemove - 1);
+            filteredFrames.remove(0, toRemove);
+            m_viewRowCount -= toRemove;
+            endRemoveRows();
+        }
+        else
+        {
+            beginResetModel();
+            filteredFrames.remove(0, toRemove);
+            endResetModel();
+        }
         qDebug() << "filteredFrames removed, new count: " << filteredFrames.length();
         mutex.unlock();
     }
@@ -1148,11 +1186,7 @@ void CommFrameModel::addFrames(const CANConnection*, const QVector<CommFrame>& p
     {
         addFrame(frame);
     }
-    if (overwriteDups) //if in overwrite mode we'll update every time frames come in
-    {
-        beginResetModel();
-        endResetModel();
-    }
+    //In overwrite mode rows are updated in place; sendBulkRefresh() repaints them at the next GUI tick.
 }
 
 void CommFrameModel::sendRefresh()
@@ -1228,8 +1262,12 @@ int CommFrameModel::sendBulkRefresh()
 
     //qDebug() << "Bulk refresh of " << lastUpdateNumFrames;
 
-    beginResetModel();
-    endResetModel();
+    //Announce newly appended rows instead of resetting the model. A reset wipes every custom
+    //row height (expanded rows) and invalidates the view's pressed index, which silently eats
+    //clicks that straddle the 250ms GUI tick.
+    announcePendingRows();
+    if (overwriteDups && m_viewRowCount > 0)
+        emit dataChanged(index(0, 0), index(m_viewRowCount - 1, columnCount(QModelIndex()) - 1));
 
     int num = lastUpdateNumFrames;
     lastUpdateNumFrames = 0;

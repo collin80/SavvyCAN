@@ -144,6 +144,14 @@ private:
     QString m_searchFilter;
     bool m_highlightEnabled;
     QHash<int,int> m_idCounts;
+    // Number of rows the attached views have been told about. Incoming frames are appended to
+    // filteredFrames silently and only announced (via beginInsertRows) at the next GUI tick, so
+    // rowCount() must report this rather than filteredFrames.count().
+    int m_viewRowCount;
+    void announcePendingRows();
+
+protected slots:
+    void resetInternalData() override;
 };
 
 
