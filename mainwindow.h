@@ -207,6 +207,7 @@ private:
     bool ignoreDBCColors;
     bool CSVAbsTime;
     bool bDirty; //have frames been added or subtracted since the last save/load?
+    int savedFrameCount; //frames the main window held at the last save/load; -1 if cleared or edited since
     bool useFiltered; //should sub-windows use the unfiltered or filtered frames list?
     bool inhibitSenderChanged;
 
@@ -293,6 +294,7 @@ private:
     const LogNotes &mcpLogNotes() const override;
     QString mcpLoadedFileName() const override;
     bool mcpUnsavedFrames() const override;
+    int mcpSavedFrameCount() const override;
     bool mcpLoadLog(const QString &path, int formatIndex, QString *error) override;
     bool mcpSaveLog(const QString &path, int formatIndex, bool filtered, QString *savedPath,
                     int *frameCount, QString *error) override;
@@ -311,6 +313,7 @@ private:
     void handleSaveDecodedMethod(bool csv);
     void addFrameToDisplay(CommFrame &, bool);
     void updateFileStatus();
+    void markFramesSaved();
     bool loadLogFile(const QString &filename, int fileType, const QString &displayName, bool reportFailure,
                      bool notesWritable = true);
     GitHubOrigin gitHubLogOrigin; //where the log shown came from or went to on GitHub, if it did

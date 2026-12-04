@@ -252,6 +252,21 @@ McpToolResult listFiles(const McpFileSandbox *files, const QJsonObject &args)
     return McpToolResult::ok(out.join('\n'));
 }
 
+//What was lost when the main window's frames were thrown away, as a sentence starting with a
+//space, or "" if they were all saved. n is how many frames it held.
+QString lostFramesNote(McpHost *host, qint64 n)
+{
+    if (n <= 0 || !host->mcpUnsavedFrames()) return QString();
+    const QString file = host->mcpLoadedFileName();
+    const qint64 saved = host->mcpSavedFrameCount();
+    if (file.isEmpty())
+        return QString(" None of them had been saved.");
+    if (saved >= 0 && n > saved)
+        return QString(" %1 of them arrived after the last save or load (%2) and had not been saved; the other %3 are in that file.")
+            .arg(n - saved).arg(file).arg(saved);
+    return QString(" They had changed since the last save or load (%1), and the changes had not been saved.").arg(file);
+}
+
 McpToolResult loadLog(McpHost *host, CommFrameModel *model, const McpFileSandbox *files, const QJsonObject &args)
 {
     QString path, error;
@@ -259,13 +274,13 @@ McpToolResult loadLog(McpHost *host, CommFrameModel *model, const McpFileSandbox
         return McpToolResult::error(fileError(files, error));
     const int format = formatIndex(LoadFormats, args.value("format").toString("auto"));
 
-    const bool hadUnsaved = host->mcpUnsavedFrames();
     const qint64 before = model->totalFrameCount();
+    const QString lost = lostFramesNote(host, before);
     if (!host->mcpLoadLog(path, format, &error)) return McpToolResult::error(error);
 
     QString text = QString("Loaded %1: %2 frames, %3 IDs. Use get_id_summary or get_frames with source=capture.")
                        .arg(files->display(path)).arg(model->totalFrameCount()).arg(model->getFiltersReference()->size());
-    if (hadUnsaved) text += QString(" The %1 unsaved frames that were in the main window were replaced.").arg(before);
+    if (!lost.isEmpty()) text += QString(" It replaced the %1 frames that were in the main window.").arg(before) + lost;
     if (!host->mcpLogNotes().markers.isEmpty() || host->mcpLogNotes().hasUserFields())
         text += " The log has notes: get_log_notes.";
     return McpToolResult::ok(text);
@@ -366,9 +381,9 @@ void registerMcpControlTools(McpDispatcher &dispatcher, McpHost *host, CommFrame
         schema(QJsonObject()), false,
         [host, model](const QJsonObject &) {
             const qint64 n = model->totalFrameCount();
-            const bool unsaved = host->mcpUnsavedFrames();
+            const QString lost = lostFramesNote(host, n);
             host->mcpClearFrames();
-            return McpToolResult::ok(QString("Cleared %1 frames%2.").arg(n).arg(unsaved ? " (they had not been saved)" : ""));
+            return McpToolResult::ok(QString("Cleared %1 frames.").arg(n) + lost);
         }});
 
     dispatcher.registerTool(McpTool{

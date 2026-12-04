@@ -152,6 +152,7 @@ MainWindow::MainWindow(QWidget *parent) :
     actUndoMarker = nullptr;
     dbcHandler = DBCHandler::getReference();
     bDirty = false;
+    savedFrameCount = -1;
     inhibitFilterUpdate = false;
     rxFrames = 0;
     framesPerSec = 0;
@@ -896,6 +897,18 @@ bool MainWindow::mcpUnsavedFrames() const
     return bDirty && model->totalFrameCount() > 0;
 }
 
+int MainWindow::mcpSavedFrameCount() const
+{
+    return savedFrameCount;
+}
+
+//Every frame in the main window is now in loadedFileName, as just saved or loaded.
+void MainWindow::markFramesSaved()
+{
+    bDirty = false;
+    savedFrameCount = model->totalFrameCount();
+}
+
 //As loadLogFile, but it never asks anything: an agent is waiting for the answer, not a person.
 bool MainWindow::mcpLoadLog(const QString &path, int formatIndex, QString *error)
 {
@@ -930,7 +943,7 @@ bool MainWindow::mcpLoadLog(const QString &path, int formatIndex, QString *error
     model->recalcOverwrite();
     ui->lbNumFrames->setText(QString::number(model->rowCount()));
     if (ui->cbAutoScroll->isChecked()) ui->canFramesView->scrollToBottom();
-    bDirty = false;
+    markFramesSaved();
 
     loadNotesOfLog(path, name, true);
     updateFileStatus();
@@ -974,7 +987,7 @@ bool MainWindow::mcpSaveLog(const QString &path, int formatIndex, bool filtered,
     logNotes = withNotes ? notes : LogNotes();
     logNotesFile = file;
     logNotesSource = loadedFileName;
-    if (!filtered) bDirty = false;
+    if (!filtered) markFramesSaved();
     updateLogNotesPanel();
     updateFileStatus();
 
@@ -1836,6 +1849,7 @@ void MainWindow::clearFrames()
     CANConManager::getInstance()->resetTimeBasis();
     ui->lbNumFrames->setText(QString::number(model->rowCount()));
     bDirty = false;
+    savedFrameCount = -1;
     loadedFileName = "";
     //a new capture: what the user typed carries over, what described the old log doesn't
     logNotes = logNotes.userFields();
@@ -1876,6 +1890,7 @@ void MainWindow::handleCropLog()
     CANConManager::getInstance()->resetTimeBasis();
     ui->lbNumFrames->setText(QString::number(model->rowCount()));
     bDirty = true;
+    savedFrameCount = -1;
     emit framesUpdated(-2);
 }
 
@@ -1911,6 +1926,7 @@ void MainWindow::handleLoadFile()
         model->recalcOverwrite();
         ui->lbNumFrames->setText(QString::number(model->rowCount()));
         if (ui->cbAutoScroll->isChecked()) ui->canFramesView->scrollToBottom();
+        markFramesSaved();
 
         loadNotesOfLog(fullPath, QFileInfo(fullPath).fileName(), true);
         updateFileStatus();
@@ -1987,6 +2003,7 @@ void MainWindow::handleSaveToGitHub()
 
     gitHubLogOrigin = dialog.origin();
     loadedFileName = gitHubLogOrigin.displayName();
+    markFramesSaved();
     if (withNotes) LogNotesDialog::setLastNotes(notes);
     logNotes = withNotes ? notes : LogNotes();
     logNotesFile.clear(); //the cached copy isn't written back to
@@ -2049,6 +2066,7 @@ bool MainWindow::loadLogFile(const QString &filename, int fileType, const QStrin
         model->recalcOverwrite();
         ui->lbNumFrames->setText(QString::number(model->rowCount()));
         if (ui->cbAutoScroll->isChecked()) ui->canFramesView->scrollToBottom();
+        markFramesSaved();
 
         loadNotesOfLog(filename, displayName, notesWritable);
         updateFileStatus();
@@ -2179,6 +2197,7 @@ void MainWindow::saveLog(const QVector<CommFrame> *frames, bool filtered)
 
     if (!FrameFileIO::saveFrameFileWithProgress(path, filterIndex, frames)) return;
     loadedFileName = QFileInfo(path).fileName();
+    if (!filtered) markFramesSaved();
 
     notes.logFile = QFileInfo(path).fileName();
     if (withNotes)

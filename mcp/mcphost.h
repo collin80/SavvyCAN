@@ -30,6 +30,9 @@ public:
     virtual const LogNotes &mcpLogNotes() const = 0;
     virtual QString mcpLoadedFileName() const = 0;
     virtual bool mcpUnsavedFrames() const = 0;
+    //How many frames the main window held when they were last saved or loaded (into or from
+    //mcpLoadedFileName()). -1 if they were cleared or edited (cropped) since.
+    virtual int mcpSavedFrameCount() const = 0;
 
     //Loads a log into the main window, replacing what it holds. formatIndex is an index into
     //FrameFileIO::loadFilters() (0 = detect). Returns false with *error set on failure.
