@@ -549,6 +549,83 @@
           </widget>
          </item>
          <item>
+          <widget class="QGroupBox" name="groupMcp">
+           <property name="title">
+            <string>AI Agent Access (MCP):</string>
+           </property>
+           <layout class="QFormLayout" name="formLayoutMcp">
+            <item row="0" column="0" colspan="2">
+             <widget class="QCheckBox" name="cbMcpEnable">
+              <property name="toolTip">
+               <string>Runs a Model Context Protocol server on this computer only, so AI agents such as Claude Code can see connections and traffic. Agents can only observe; they cannot send frames.</string>
+              </property>
+              <property name="text">
+               <string>Let AI agents connect (read-only, this computer only)</string>
+              </property>
+             </widget>
+            </item>
+            <item row="1" column="0">
+             <widget class="QLabel" name="labelMcpPort">
+              <property name="text">
+               <string>Port:</string>
+              </property>
+             </widget>
+            </item>
+            <item row="1" column="1">
+             <widget class="QSpinBox" name="spinMcpPort">
+              <property name="minimum">
+               <number>1024</number>
+              </property>
+              <property name="maximum">
+               <number>65535</number>
+              </property>
+              <property name="value">
+               <number>8765</number>
+              </property>
+             </widget>
+            </item>
+            <item row="2" column="0">
+             <widget class="QLabel" name="labelMcpToken">
+              <property name="text">
+               <string>Access token:</string>
+              </property>
+             </widget>
+            </item>
+            <item row="2" column="1">
+             <layout class="QHBoxLayout" name="layoutMcpToken">
+              <item>
+               <widget class="QLineEdit" name="lineMcpToken">
+                <property name="readOnly">
+                 <bool>true</bool>
+                </property>
+               </widget>
+              </item>
+              <item>
+               <widget class="QPushButton" name="btnMcpNewToken">
+                <property name="toolTip">
+                 <string>Make a new token. Agents set up with the old one will have to be set up again.</string>
+                </property>
+                <property name="text">
+                 <string>New</string>
+                </property>
+               </widget>
+              </item>
+             </layout>
+            </item>
+            <item row="3" column="0" colspan="2">
+             <widget class="QPushButton" name="btnMcpCopyCommand">
+              <property name="toolTip">
+               <string>Copies the command that adds SavvyCAN to Claude Code. Other MCP clients need the URL http://127.0.0.1:&lt;port&gt;/mcp and the header Authorization: Bearer &lt;token&gt;.</string>
+              </property>
+              <property name="text">
+               <string>Copy Claude Code Setup Command</string>
+              </property>
+             </widget>
+            </item>
+           </layout>
+          </widget>
+         </item>
+         <item>
           <spacer name="verticalSpacer">
            <property name="orientation">
             <enum>Qt::Orientation::Vertical</enum>

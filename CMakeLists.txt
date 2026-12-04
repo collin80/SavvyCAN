@@ -95,6 +95,11 @@ qt_add_executable(SavvyCAN WIN32 MACOSX_BUNDLE
     lognotespanel.cpp lognotespanel.h
     markerpresets.cpp markerpresets.h
     markerpresetsdialog.cpp markerpresetsdialog.h
+    mcp/mcpdispatcher.cpp mcp/mcpdispatcher.h
+    mcp/mcpframetap.cpp mcp/mcpframetap.h
+    mcp/mcphttp.cpp mcp/mcphttp.h
+    mcp/mcpserver.cpp mcp/mcpserver.h
+    mcp/mcptools.cpp mcp/mcptools.h
     windowfit.cpp windowfit.h
     shortcutcheck.cpp shortcutcheck.h
     frameplaybackobject.cpp frameplaybackobject.h
@@ -310,6 +315,22 @@ if(BUILD_TESTS)
         Qt6::Test
     )
     set_debug_sanitizer_options(SavvyCAN_tests)
+
+    # MCP (AI agent access) tests: protocol, HTTP parsing and the live frame recorder. No GUI needed.
+    qt_add_executable(SavvyCAN_mcp_tests
+        test/tst_mcp.cpp
+        mcp/mcpdispatcher.cpp mcp/mcpdispatcher.h
+        mcp/mcphttp.cpp mcp/mcphttp.h
+        mcp/mcpframetap.cpp mcp/mcpframetap.h
+        can_structs.cpp can_structs.h
+    )
+    target_include_directories(SavvyCAN_mcp_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_link_libraries(SavvyCAN_mcp_tests PRIVATE
+        Qt6::Core
+        Qt6::SerialBus
+        Qt6::Test
+    )
+    set_debug_sanitizer_options(SavvyCAN_mcp_tests)
     install(TARGETS SavvyCAN_tests
         RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
     )

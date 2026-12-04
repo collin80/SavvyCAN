@@ -65,6 +65,11 @@ SOURCES += main.cpp\
     lognotespanel.cpp \
     markerpresets.cpp \
     markerpresetsdialog.cpp \
+    mcp/mcpdispatcher.cpp \
+    mcp/mcpframetap.cpp \
+    mcp/mcphttp.cpp \
+    mcp/mcpserver.cpp \
+    mcp/mcptools.cpp \
     windowfit.cpp \
     shortcutcheck.cpp \
     github/githubaccountdialog.cpp \
@@ -185,6 +190,11 @@ HEADERS  += mainwindow.h \
     lognotespanel.h \
     markerpresets.h \
     markerpresetsdialog.h \
+    mcp/mcpdispatcher.h \
+    mcp/mcpframetap.h \
+    mcp/mcphttp.h \
+    mcp/mcpserver.h \
+    mcp/mcptools.h \
     windowfit.h \
     shortcutcheck.h \
     github/githubaccountdialog.h \

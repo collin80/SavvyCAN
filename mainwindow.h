@@ -41,6 +41,9 @@
 #include "canbridgewindow.h"
 #include "re/searchwindow.h"
 #include "croplogdialog.h"
+
+class McpServer;
+class McpFrameTap;
 #include "lognotes.h"
 #include "markerpresets.h"
 #include <QShortcut>
@@ -266,6 +269,11 @@ private:
     QLabel lbStatusFilename;
     QLabel lbStatusDatabase;
     QLabel lbHelp;
+    QLabel lbMcpStatus;
+    McpServer *mcpServer = nullptr;  //AI agent access (Model Context Protocol)
+    McpFrameTap *mcpTap = nullptr;
+    QString mcpRunningToken;
+    void applyMcpSettings();
     int normalRowHeight;
     bool isConnected;
     QPoint contextMenuPosition;

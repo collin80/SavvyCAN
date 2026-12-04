@@ -20,6 +20,9 @@
 #include "lognotesdialog.h"
 #include "lognotespanel.h"
 #include "markerpresetsdialog.h"
+#include "mcp/mcpserver.h"
+#include "mcp/mcpframetap.h"
+#include "mcp/mcptools.h"
 
 #include <QClipboard>
 #include <QInputDialog>
@@ -59,6 +62,19 @@ MainWindow::MainWindow(QWidget *parent) :
     this->setWindowTitle("Savvy CAN V" + QString::number(VERSION) + " [Built " + QString(__DATE__) +"]");
 
     model = new CommFrameModel(this); // set parent to mainwindow to prevent canframemodel to change thread (might be done by setModel but just in case)
+
+    //AI agent access. The tap records live traffic for agents whether or not the server is running,
+    //so an agent that connects later can still see what has been happening.
+    mcpTap = new McpFrameTap(100000, this);
+    connect(CANConManager::getInstance(), &CANConManager::framesReceived, mcpTap,
+            [this](CANConnection *, const QVector<CommFrame> &frames) { mcpTap->addFrames(frames); });
+    mcpServer = new McpServer(this);
+    registerMcpObserveTools(mcpServer->dispatcher(), mcpTap, model);
+    connect(mcpServer, &McpServer::toolCalled, this, [this](const QString &name, bool ok) {
+        lbMcpStatus.setToolTip(tr("AI agent access is on at %1\nLast call: %2 at %3%4")
+                                   .arg(mcpServer->url(), name, QTime::currentTime().toString("HH:mm:ss"),
+                                        ok ? QString() : tr(" (failed)")));
+    });
 
     QSortFilterProxyModel* proxyModel = new QSortFilterProxyModel;
     proxyModel->setSourceModel(model);
@@ -231,6 +247,7 @@ MainWindow::MainWindow(QWidget *parent) :
     ui->statusBar->insertWidget(0, &lbStatusConnected, 1);
     ui->statusBar->insertWidget(1, &lbStatusFilename, 1);
     ui->statusBar->insertWidget(2, &lbHelp, 1);
+    ui->statusBar->addPermanentWidget(&lbMcpStatus);
     //ui->statusBar->addWidget(&lbStatusDatabase);
     ui->lblRemoteConn->setVisible(false);
     ui->lineRemoteKey->setVisible(false);
@@ -404,6 +421,7 @@ MainWindow::MainWindow(QWidget *parent) :
 MainWindow::~MainWindow()
 {
     updateTimer.stop();
+    if (mcpServer) mcpServer->stop();
     frameSender->stopSending();
     killEmAll(); //Ride the lightning
     delete ui;
@@ -695,6 +713,8 @@ void MainWindow::readUpdateableSettings()
 
     CSVAbsTime = settings.value("Main/CSVAbsTime", false).toBool();
 
+    applyMcpSettings();
+
     bool showSendPanel = settings.value("Main/ShowSendPanel", true).toBool();
     ui->tableSimpleSender->setVisible(showSendPanel);
 
@@ -706,6 +726,51 @@ void MainWindow::readUpdateableSettings()
     updateFilterList();    
 }    
 
+
+//Start, restart or stop the MCP server to match Preferences. Leaves it alone if nothing changed,
+//so connected agents keep their sessions when some other setting is edited.
+void MainWindow::applyMcpSettings()
+{
+    QSettings settings;
+    const bool enabled = settings.value("Mcp/Enabled", false).toBool();
+    const quint16 port = settings.value("Mcp/Port", McpServer::DefaultPort).toUInt();
+    QString token = settings.value("Mcp/Token").toString();
+    if (token.isEmpty())
+    {
+        token = McpServer::generateToken();
+        settings.setValue("Mcp/Token", token);
+    }
+
+    if (!enabled)
+    {
+        mcpServer->stop();
+        mcpRunningToken.clear();
+    }
+    else if (!mcpServer->isRunning() || mcpServer->port() != port || mcpRunningToken != token)
+    {
+        mcpServer->start(port, token);
+        mcpRunningToken = token;
+    }
+
+    if (mcpServer->isRunning())
+    {
+        lbMcpStatus.setText(tr("AI access on"));
+        Utility::setSemanticTextColor(&lbMcpStatus, SemanticColor::Success);
+        lbMcpStatus.setToolTip(tr("AI agent access is on at %1").arg(mcpServer->url()));
+        lbMcpStatus.setVisible(true);
+    }
+    else if (enabled)
+    {
+        lbMcpStatus.setText(tr("AI access failed"));
+        Utility::setSemanticTextColor(&lbMcpStatus, SemanticColor::Error);
+        lbMcpStatus.setToolTip(tr("Could not start the MCP server on port %1: %2").arg(port).arg(mcpServer->errorString()));
+        lbMcpStatus.setVisible(true);
+    }
+    else
+    {
+        lbMcpStatus.setVisible(false);
+    }
+}
 
 void MainWindow::writeSettings()
 {
