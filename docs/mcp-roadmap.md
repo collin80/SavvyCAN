@@ -12,7 +12,7 @@ control it. Written against `QT6WIP` (2026-12-03).
 |---|---|
 | 1: skeleton and observing | Done (`a8ca747`): server, dispatcher, Preferences group, `get_status`, `get_id_summary`, `get_frames`; `SavvyCAN_mcp_tests` |
 | 2: decoding and control | Done, not committed yet: DBC tools, `wait_for_frame`, control tools, agent file folder, "allow control" setting, activity window; 29 unit tests, checked end to end with curl against live `can0` traffic |
-| 3: transmit | Done, not committed yet: `send_frame`, `start_periodic`, `stop_periodic`, `uds_request`; "allow sending" switch, bus allow-list, rate limit, confirm pop-up, Stop Agent Sending button; 34 unit tests; checked end to end against a fake ECU on Qt's `virtualcan` |
+| 3: transmit | Done (`5766de7`): `send_frame`, `start_periodic`, `stop_periodic`, `uds_request`; "allow sending" switch, bus allow-list, rate limit, confirm pop-up, Stop Agent Sending button; 34 unit tests; checked end to end against a fake ECU on Qt's `virtualcan` |
 | 4: later | Not started |
 
 ---
