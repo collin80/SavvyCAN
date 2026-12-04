@@ -159,6 +159,7 @@ QStringList FrameFileIO::saveFilters()
     filters.append(QString(tr("CANalyzer Ascii Log (*.asc *.ASC)")));       // 10
     filters.append(QString(tr("CARBUS Analyzer (*.trc *.TRC)")));           // 11
     filters.append(QString(tr("PCAN Viewer (*.trc *.TRC)")));               // 12
+    filters.append(QString(tr("CANedge/CANsub CSV (*.csv *.CSV)")));        // 13
     return filters;
 }
 
@@ -219,6 +220,10 @@ bool FrameFileIO::saveFrameFileAs(QString &filename, int filterIndex, const QVec
     case 12:
         if (!filename.contains('.')) filename += ".trc";
         result = savePCANFile(filename, frameCache);
+        break;
+    case 13:
+        if (!filename.contains('.')) filename += ".csv";
+        result = saveCANsubCSVFile(filename, frameCache);
         break;
     }
 
@@ -318,6 +323,7 @@ QStringList FrameFileIO::loadFilters()
     filters.append(QString(tr("Wireshark SocketCAN (*.pcap *.PCAP")));      // 25
     filters.append(QString(tr("IXXAT CSV export (*.csv)")));                // 26
     filters.append(QString(tr("CANWise Log (*.log)")));                     // 27
+    filters.append(QString(tr("CANedge/CANsub CSV (*.csv *.CSV)")));        // 28
     return filters;
 }
 
@@ -353,6 +359,7 @@ bool FrameFileIO::loadFrameFileAs(const QString &filename, int filterIndex, QVec
     case 25: return loadWiresharkSocketCANFile(filename, frameCache);
     case 26: return loadIXXATCsvFile(filename, frameCache);
     case 27: return loadCanWise(filename, frameCache);
+    case 28: return loadCANsubCSVFile(filename, frameCache);
     }
     return false;
 }
@@ -434,6 +441,16 @@ bool FrameFileIO::autoDetectLoadFile(QString filename, QVector<CommFrame>* frame
         if (loadNativeCSVFile(filename, frames))
         {
             qDebug() << "Loaded as native CSV successfully!";
+            return true;
+        }
+    }
+
+    qDebug() << "Attempting CANedge/CANsub CSV";
+    if (isCANsubCSVFile(filename))
+    {
+        if (loadCANsubCSVFile(filename, frames))
+        {
+            qDebug() << "Loaded as CANedge/CANsub CSV successfully!";
             return true;
         }
     }
@@ -5660,5 +5677,180 @@ bool FrameFileIO::loadCanWise(QString filename, QVector<CommFrame>* frames)
     {
         return false;
     }
+    return true;
+}
+
+//CANedge/CANsub CSV: written by the CANsub's webCAN, the python-can-cansub plugin and the CANedge's mdf2csv
+//converter (its <log>_CAN.csv). Semicolon separated, one header line:
+//TimestampEpoch;BusChannel;ID;IDE;DLC;DataLength;Dir;EDL;BRS;ESI;RTR;DataBytes
+//1733992158.000100;1;123;0;2;2;0;0;0;0;0;0001
+//1733992158.002500;1;18FEF100;1;9;12;1;1;1;0;0;000102030405060708090A0B
+//TimestampEpoch is Unix time in seconds with 6 decimals, BusChannel starts at 1, ID is hex, Dir is 0 = Rx, 1 = Tx,
+//EDL/BRS/ESI are the CAN FD flags. Remote frames (RTR = 1) have the requested length in DataLength and no DataBytes.
+static const char canSubCSVHeader[] = "TimestampEpoch;BusChannel;ID;IDE;DLC;DataLength;Dir;EDL;BRS;ESI;RTR;DataBytes";
+
+//true if the first line of the file is the CANedge/CANsub CSV header (UTF-8 BOM and line end ignored)
+static bool readCANsubCSVHeader(QFile &inFile)
+{
+    QByteArray line = inFile.readLine();
+    if (line.startsWith("\xEF\xBB\xBF")) line.remove(0, 3);
+    return line.trimmed().compare(canSubCSVHeader, Qt::CaseInsensitive) == 0;
+}
+
+//one CANedge/CANsub CSV row to a frame, false if the row can't be read or DataLength doesn't match DataBytes
+static bool parseCANsubCSVRow(const QByteArray &line, CommFrame &frame)
+{
+    const QList<QByteArray> tokens = line.split(';');
+    if (tokens.length() < 12) return false;
+
+    //seconds and microseconds read separately, so the epoch timestamp keeps its full resolution
+    const QList<QByteArray> stamp = tokens[0].split('.');
+    bool ok = stamp.length() <= 2;
+    bool fieldOk = false;
+    const qint64 seconds = stamp[0].toLongLong(&fieldOk);
+    ok = ok && fieldOk && seconds >= 0;
+    qint64 micros = 0;
+    if (stamp.length() == 2)
+    {
+        micros = stamp[1].left(6).leftJustified(6, '0').toLongLong(&fieldOk);
+        ok = ok && fieldOk && micros >= 0;
+    }
+    const int channel = tokens[1].toInt(&fieldOk);
+    ok = ok && fieldOk;
+    const quint32 id = tokens[2].toUInt(&fieldOk, 16);
+    ok = ok && fieldOk && id <= 0x1FFFFFFF;
+    const int dataLength = tokens[5].toInt(&fieldOk);
+    ok = ok && fieldOk && dataLength >= 0 && dataLength <= 64;
+    if (!ok) return false;
+
+    const bool remote = (tokens[10] == "1");
+    const QByteArray hexData = tokens[11].trimmed();
+    const QByteArray data = QByteArray::fromHex(hexData);
+    if (!remote && (hexData.length() != dataLength * 2 || data.length() != dataLength)) return false;
+
+    frame.setTimeStamp(CommFrame::TimeStamp(0, seconds * 1000000 + micros));
+    frame.setBus(qMax(0, channel - 1)); //BusChannel starts at 1
+    frame.setExtendedFrameFormat(tokens[3] == "1");
+    frame.setFrameId(id);
+    frame.setReceived(tokens[6] != "1");
+    if (remote)
+    {
+        frame.setFrameType(CommFrame::RemoteRequestFrame);
+        frame.setPayload(QByteArray(qMin(dataLength, 8), 0)); //the requested length, as the BLF loader does
+    }
+    else
+    {
+        frame.setFrameType(CommFrame::CANDataFrame);
+        frame.setPayload(data);
+        if (tokens[7] == "1")
+        {
+            frame.setFlexibleDataRateFormat(true);
+            frame.setBitrateSwitch(tokens[8] == "1");
+            frame.setErrorStateIndicator(tokens[9] == "1");
+        }
+    }
+    return true;
+}
+
+bool FrameFileIO::isCANsubCSVFile(QString filename)
+{
+    QFile inFile(filename);
+    if (!inFile.open(QIODevice::ReadOnly | QIODevice::Text)) return false;
+    if (!readCANsubCSVHeader(inFile)) return false;
+
+    while (!inFile.atEnd()) //the first data row, if there is one, has all 12 columns
+    {
+        const QByteArray line = inFile.readLine().trimmed();
+        if (line.isEmpty()) continue;
+        return line.count(';') >= 11;
+    }
+    return true;
+}
+
+bool FrameFileIO::loadCANsubCSVFile(QString filename, QVector<CommFrame>* frames)
+{
+    QFile inFile(filename);
+    int lineCounter = 0;
+    int skipped = 0;
+
+    if (!inFile.open(QIODevice::ReadOnly | QIODevice::Text)) return false;
+    if (!readCANsubCSVHeader(inFile)) return false;
+
+    while (!inFile.atEnd())
+    {
+        lineCounter++;
+        if (lineCounter > 100)
+        {
+            qApp->processEvents();
+            lineCounter = 0;
+        }
+
+        const QByteArray line = inFile.readLine().trimmed();
+        if (line.isEmpty()) continue;
+        CommFrame frame;
+        if (parseCANsubCSVRow(line, frame)) frames->append(frame);
+        else skipped++;
+    }
+    if (skipped > 0) qWarning() << "CANedge/CANsub CSV:" << skipped << "rows skipped (unreadable, or DataLength not matching DataBytes)";
+    return true;
+}
+
+//CAN FD data length code for a payload length
+static int canSubCSVDlc(int length)
+{
+    if (length <= 8) return length;
+    if (length <= 12) return 9;
+    if (length <= 16) return 10;
+    if (length <= 20) return 11;
+    if (length <= 24) return 12;
+    if (length <= 32) return 13;
+    if (length <= 48) return 14;
+    return 15;
+}
+
+bool FrameFileIO::saveCANsubCSVFile(QString filename, const QVector<CommFrame>* frames)
+{
+    QFile outFile(filename);
+    int lineCounter = 0;
+
+    if (!outFile.open(QIODevice::WriteOnly | QIODevice::Text)) return false;
+
+    outFile.write(canSubCSVHeader);
+    outFile.write("\n");
+
+    for (const CommFrame &frame : *frames)
+    {
+        lineCounter++;
+        if (lineCounter > 100)
+        {
+            qApp->processEvents();
+            lineCounter = 0;
+        }
+
+        const CommFrame::FrameType type = frame.frameType();
+        const bool remote = (type == CommFrame::RemoteRequestFrame);
+        if (type != CommFrame::CANDataFrame && type != CommFrame::CANFDDataFrame && !remote) continue; //CAN frames only
+
+        const QByteArray data = frame.payload();
+        const bool fd = frame.hasFlexibleDataRateFormat();
+        const qint64 micros = qMax<qint64>(0, frame.timeStamp().microSeconds());
+
+        QByteArray row;
+        row.append(QByteArray::number(micros / 1000000) + '.' + QByteArray::number(micros % 1000000).rightJustified(6, '0') + ';');
+        row.append(QByteArray::number(frame.getBus() + 1) + ';');
+        row.append(QByteArray::number(frame.frameId(), 16).toUpper().rightJustified(frame.hasExtendedFrameFormat() ? 8 : 3, '0') + ';');
+        row.append(frame.hasExtendedFrameFormat() ? "1;" : "0;");
+        row.append(QByteArray::number(canSubCSVDlc(int(data.length()))) + ';');
+        row.append(QByteArray::number(data.length()) + ';');
+        row.append(frame.isReceived() ? "0;" : "1;");
+        row.append(fd ? "1;" : "0;");
+        row.append(frame.hasBitrateSwitch() ? "1;" : "0;");
+        row.append(frame.hasErrorStateIndicator() ? "1;" : "0;");
+        row.append(remote ? "1;" : "0;");
+        if (!remote) row.append(data.toHex().toUpper());
+        row.append('\n');
+        outFile.write(row);
+    }
+    outFile.close();
     return true;
 }
