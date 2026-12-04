@@ -31,6 +31,7 @@
 #include "re/fuzzingwindow.h"
 #include "re/udsscanwindow.h"
 #include "re/obd2window.h"
+#include "dashboard/dashboardwindow.h"
 #include "re/sniffer/snifferwindow.h"
 #include "re/isotp_interpreterwindow.h"
 #include "motorcontrollerconfigwindow.h"
@@ -124,6 +125,7 @@ private slots:
     void showSnifferWindow();
     void showBisectWindow();
     void showSignalViewer();
+    void showDashboard();
     void showTemporalGraphWindow();
     void showDBCComparisonWindow();
     void showCANBridgeWindow();
@@ -256,6 +258,7 @@ private:
     MotorControllerConfigWindow *motorctrlConfigWindow;
     BisectWindow* bisectWindow;
     SignalViewerWindow *signalViewerWindow;
+    DashboardWindow *dashboardWindow;
     TemporalGraphWindow *temporalGraphWindow;
     DBCComparatorWindow *dbcComparatorWindow;
     CANBridgeWindow *canBridgeWindow;

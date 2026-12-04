@@ -17,6 +17,7 @@ README notice again (`e56f5a3`); they stay on `fork-ci` only.
 | Every window fits the screen it opens on: size capped and kept on screen each time it is shown (saved sizes from a bigger monitor too); the six windows too tall for a laptop scroll, with their buttons kept visible | `fix-window-sizing` | not offered yet |
 | Preferences dialog: F1 help works after the dialog has been closed and reopened, and other key releases are no longer swallowed | `fix-settings-f1-help` | not offered yet |
 | qmake build (`SavvyCAN.pro`) links on Linux again: no stray Windows OpenGL library, and the handler factory, crop log and search window sources it was missing | `fix-qmake-link` | not offered yet |
+| Signal dashboard, phase 1: RE Tools > Dashboard shows DBC signals as large values on a grid, saved to `.sdash` files | `dashboard-phase1` | not offered yet |
 | This file and the README notice | `fork-ci` only | removed upstream (`e56f5a3`) |
 
 **Builds:** every push to `fork-ci` builds a Linux x64 AppImage and a Windows x64 package. Download them from the
@@ -154,6 +155,25 @@ LilyGO T-2CAN-FD hardware.
 ---
 
 ## Change log
+
+### 2026-11-29: signal dashboard, phase 1 (`dashboard-phase1`)
+
+A new window, **RE Tools > Dashboard**, for watching DBC signals as large numbers instead of rows in the Signal
+Viewer. The plan for all four phases is in `docs/dashboard-roadmap.md`.
+
+- **Values:** Add Value... picks a signal from the loaded DBC files (with a search box) and places it on a
+  12-column grid that scales with the window. Value-table signals show the value's name; decimals come from the
+  DBC scale unless set. Properties set the title, bus, decimals, unit, stale timeout and place.
+- **Stale and missing:** a value turns grey when its signal stops while other traffic carries on, or when a live
+  bus goes quiet. A signal not in any loaded DBC shows "not found", and the status line names missing DBC files.
+- **Safe with DBC changes:** signals are stored and looked up by name at the start of every batch of frames, never
+  kept as pointers, so removing, reloading or editing a DBC while the dashboard is open is safe.
+- **Files:** `.sdash` (JSON, format version 1); the last one reopens at start, and quitting with unsaved changes
+  asks first. Fields this version doesn't know are written back unchanged.
+- **Reads** the frame list (live capture, loaded logs, playback; the filtered list when the preference says so).
+  Hidden or paused, it decodes nothing and catches up from the newest frames when shown again.
+- **Checked:** `TestDashboard` (37 tests) under AddressSanitizer and UBSan, and the CMake app build, in the
+  `savvycan-test:qt6.10` image. Help page `help/dashboard.md` (F1).
 
 ### 2026-10-29: every window fits small screens (`fix-window-sizing`)
 

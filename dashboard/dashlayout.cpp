@@ -1,0 +1,258 @@
+#include "dashlayout.h"
+#include <QFile>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QObject>
+#include <QSaveFile>
+#include <algorithm>
+
+namespace {
+//fields read into named members; everything else stays in extra
+const QStringList widgetKeys = {"type", "x", "y", "w", "h", "title", "signals", "staleMs"};
+const QStringList pageKeys = {"name", "columns", "widgets"};
+const QStringList layoutKeys = {"format", "version", "dbcFiles", "pages"};
+
+QJsonObject without(const QJsonObject &obj, const QStringList &keys)
+{
+    QJsonObject rest = obj;
+    for (const QString &key : keys) rest.remove(key);
+    return rest;
+}
+
+void mergeInto(QJsonObject &obj, const QJsonObject &extra)
+{
+    for (auto it = extra.constBegin(); it != extra.constEnd(); ++it)
+    {
+        if (!obj.contains(it.key())) obj.insert(it.key(), it.value());
+    }
+}
+}
+
+void DashWidgetConfig::setUnitOverride(const QString &unit)
+{
+    if (unit.isEmpty()) extra.remove("unit");
+    else extra["unit"] = unit;
+}
+
+QJsonObject DashWidgetConfig::toJson() const
+{
+    QJsonObject obj;
+    obj["type"] = type;
+    obj["x"] = x;
+    obj["y"] = y;
+    obj["w"] = w;
+    obj["h"] = h;
+    if (!title.isEmpty()) obj["title"] = title;
+    QJsonArray sigs;
+    for (const SignalRef &ref : signalRefs) sigs.append(ref.toJson());
+    obj["signals"] = sigs;
+    obj["staleMs"] = staleMs;
+    mergeInto(obj, extra);
+    return obj;
+}
+
+DashWidgetConfig DashWidgetConfig::fromJson(const QJsonObject &obj)
+{
+    DashWidgetConfig cfg;
+    cfg.type = obj.value("type").toString("value");
+    cfg.x = std::max(0, obj.value("x").toInt(0));
+    cfg.y = std::max(0, obj.value("y").toInt(0));
+    cfg.w = std::max(1, obj.value("w").toInt(3));
+    cfg.h = std::max(1, obj.value("h").toInt(2));
+    cfg.title = obj.value("title").toString();
+    for (const QJsonValue &v : obj.value("signals").toArray())
+    {
+        SignalRef ref = SignalRef::fromJson(v.toObject());
+        if (ref.isValid()) cfg.signalRefs.append(ref);
+    }
+    cfg.staleMs = std::max(0, obj.value("staleMs").toInt(2000));
+    cfg.extra = without(obj, widgetKeys);
+    return cfg;
+}
+
+QJsonObject DashPage::toJson() const
+{
+    QJsonObject obj;
+    obj["name"] = name;
+    obj["columns"] = columns;
+    QJsonArray list;
+    for (const DashWidgetConfig &w : widgets) list.append(w.toJson());
+    obj["widgets"] = list;
+    mergeInto(obj, extra);
+    return obj;
+}
+
+DashPage DashPage::fromJson(const QJsonObject &obj)
+{
+    DashPage page;
+    page.name = obj.value("name").toString();
+    page.columns = std::clamp(obj.value("columns").toInt(12), int(DashLayout::MinColumns), int(DashLayout::MaxColumns));
+    for (const QJsonValue &v : obj.value("widgets").toArray())
+    {
+        if (!v.isObject()) continue;
+        DashWidgetConfig cfg = DashWidgetConfig::fromJson(v.toObject());
+        cfg.setRect(DashGrid::clampToColumns(cfg.rect(), page.columns));
+        page.widgets.append(cfg);
+    }
+    page.extra = without(obj, pageKeys);
+    return page;
+}
+
+DashLayout DashLayout::blank()
+{
+    DashLayout layout;
+    DashPage page;
+    page.name = QObject::tr("Page 1");
+    layout.pages.append(page);
+    return layout;
+}
+
+QList<SignalRef> DashLayout::allSignals() const
+{
+    QList<SignalRef> list;
+    for (const DashPage &page : pages)
+        for (const DashWidgetConfig &w : page.widgets)
+            for (const SignalRef &ref : w.signalRefs)
+                if (!list.contains(ref)) list.append(ref);
+    return list;
+}
+
+QStringList DashLayout::usedDbcFiles() const
+{
+    QStringList files;
+    for (const SignalRef &ref : allSignals())
+    {
+        bool have = false;
+        for (const QString &f : files) have = have || f.compare(ref.file, Qt::CaseInsensitive) == 0;
+        if (!have) files.append(ref.file);
+    }
+    files.sort(Qt::CaseInsensitive);
+    return files;
+}
+
+QByteArray DashLayout::toJson() const
+{
+    QJsonObject obj;
+    obj["format"] = FormatName;
+    obj["version"] = FormatVersion;
+    obj["dbcFiles"] = QJsonArray::fromStringList(dbcFiles);
+    QJsonArray list;
+    for (const DashPage &page : pages) list.append(page.toJson());
+    obj["pages"] = list;
+    mergeInto(obj, extra);
+    return QJsonDocument(obj).toJson(QJsonDocument::Indented);
+}
+
+bool DashLayout::fromJson(const QByteArray &data, QString *error)
+{
+    QJsonParseError parseError;
+    QJsonDocument doc = QJsonDocument::fromJson(data, &parseError);
+    if (doc.isNull() || !doc.isObject())
+    {
+        if (error) *error = QObject::tr("Not a dashboard file: %1").arg(parseError.errorString());
+        return false;
+    }
+    QJsonObject obj = doc.object();
+    if (obj.value("format").toString() != FormatName)
+    {
+        if (error) *error = QObject::tr("Not a SavvyCAN dashboard file.");
+        return false;
+    }
+    int version = obj.value("version").toInt(0);
+    if (version < 1)
+    {
+        if (error) *error = QObject::tr("The dashboard file has no format version.");
+        return false;
+    }
+    if (version > FormatVersion)
+    {
+        if (error) *error = QObject::tr("This dashboard was saved by a newer SavvyCAN (format version %1). "
+                                        "This version reads version %2.").arg(version).arg(FormatVersion);
+        return false;
+    }
+
+    DashLayout loaded;
+    for (const QJsonValue &v : obj.value("dbcFiles").toArray()) loaded.dbcFiles.append(v.toString());
+    for (const QJsonValue &v : obj.value("pages").toArray())
+    {
+        if (v.isObject()) loaded.pages.append(DashPage::fromJson(v.toObject()));
+    }
+    if (loaded.pages.isEmpty()) loaded.pages = blank().pages;
+    loaded.extra = without(obj, layoutKeys);
+    *this = loaded;
+    return true;
+}
+
+bool DashLayout::save(const QString &path, QString *error) const
+{
+    QSaveFile file(path);
+    if (!file.open(QIODevice::WriteOnly))
+    {
+        if (error) *error = file.errorString();
+        return false;
+    }
+    file.write(toJson());
+    if (!file.commit())
+    {
+        if (error) *error = file.errorString();
+        return false;
+    }
+    return true;
+}
+
+bool DashLayout::load(const QString &path, QString *error)
+{
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly))
+    {
+        if (error) *error = file.errorString();
+        return false;
+    }
+    return fromJson(file.readAll(), error);
+}
+
+namespace DashGrid
+{
+QRect clampToColumns(const QRect &r, int columns)
+{
+    columns = std::max(1, columns);
+    int w = std::clamp(r.width(), 1, columns);
+    int h = std::max(1, r.height());
+    int x = std::clamp(r.x(), 0, columns - w);
+    int y = std::max(0, r.y());
+    return QRect(x, y, w, h);
+}
+
+bool overlapsAny(const QList<DashWidgetConfig> &widgets, const QRect &r, int ignoreIndex)
+{
+    for (int i = 0; i < widgets.count(); i++)
+    {
+        if (i == ignoreIndex) continue;
+        if (widgets[i].rect().intersects(r)) return true;
+    }
+    return false;
+}
+
+QPoint findFreeSpot(const QList<DashWidgetConfig> &widgets, int w, int h, int columns)
+{
+    columns = std::max(1, columns);
+    w = std::clamp(w, 1, columns);
+    h = std::max(1, h);
+    int lastRow = rowsUsed(widgets);
+    for (int y = 0; y <= lastRow; y++)
+    {
+        for (int x = 0; x + w <= columns; x++)
+        {
+            if (!overlapsAny(widgets, QRect(x, y, w, h))) return QPoint(x, y);
+        }
+    }
+    return QPoint(0, lastRow);
+}
+
+int rowsUsed(const QList<DashWidgetConfig> &widgets)
+{
+    int rows = 0;
+    for (const DashWidgetConfig &w : widgets) rows = std::max(rows, w.y + w.h);
+    return rows;
+}
+}

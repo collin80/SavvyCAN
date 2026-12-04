@@ -103,6 +103,14 @@ SOURCES += main.cpp\
     re/rangestatewindow.cpp \
     re/udsscanwindow.cpp \
     re/obd2window.cpp \
+    dashboard/dashboardcanvas.cpp \
+    dashboard/dashboardwindow.cpp \
+    dashboard/dashlayout.cpp \
+    dashboard/dashwidget.cpp \
+    dashboard/dashwidgetdialog.cpp \
+    dashboard/signalhub.cpp \
+    dashboard/signalpickerdialog.cpp \
+    dashboard/signalref.cpp \
     connections/canbus.cpp \
     connections/canconnectionmodel.cpp \
     connections/connectionwindow.cpp \
@@ -223,6 +231,14 @@ HEADERS  += mainwindow.h \
     re/rangestatewindow.h \
     re/udsscanwindow.h \
     re/obd2window.h \
+    dashboard/dashboardcanvas.h \
+    dashboard/dashboardwindow.h \
+    dashboard/dashlayout.h \
+    dashboard/dashwidget.h \
+    dashboard/dashwidgetdialog.h \
+    dashboard/signalhub.h \
+    dashboard/signalpickerdialog.h \
+    dashboard/signalref.h \
     connections/canbus.h \
     connections/canconnectionmodel.h \
     connections/connectionwindow.h \

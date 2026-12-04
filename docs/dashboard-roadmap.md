@@ -1,0 +1,241 @@
+# SavvyCAN signal dashboard: gauges, values and graphs in a window of their own
+
+Scope: a new window where the user lays out widgets (numeric values, gauges, bars, indicators and live graphs),
+each showing one or more DBC signals, and saves the layout to a file so it can be opened again with the same DBCs
+(Tom-evnut fork). Written against `fork-ci` (2026-11-29). Each phase branches from and merges into `fork-ci`.
+
+---
+
+## 1. Where it stands (2026-11-29)
+
+| Phase | State |
+|---|---|
+| 1: window, signal hub, value widget, save and load | Built on `dashboard-phase1` (2026-11-29): `TestDashboard` 37/37 under ASan/UBSan in the `savvycan-test:qt6.10` image; not yet tried on Windows or with a live bus |
+| 2: gauge, bar and indicator widgets, properties dialog, colour zones | Planned |
+| 3: live graph widget, drag and resize edit mode, pages | Planned |
+| 4: log review (values at the graph cursor), derived signals, faster updates | Planned, depends on answers in section 8 |
+
+---
+
+## 2. Decisions (proposed)
+
+| Question | Proposal |
+|---|---|
+| Where values come from | DBC signals only, decoded by the existing `DBC_SIGNAL::processAsDouble()` / `processAsText()`. No new decoding code. Anything a DBC can describe (CAN, CAN FD, the generated OBD-II DBC, FlexRay via `CommFrame`) works |
+| How a widget remembers its signal | By name: DBC file name, message name, signal name, bus. Never by `DBC_SIGNAL *`, because those pointers die when a DBC is removed or reloaded (the Signal Viewer has this problem today). Names are looked up again at the start of every batch of frames and every half second (section 4.2) |
+| Frame source | `MainWindow::framesUpdated(int)` in phase 1, the same path the Signal Viewer and graph window use, so live capture, loaded logs and playback all work. Filtered or unfiltered list follows the existing `useFiltered` setting |
+| How often widgets redraw | Data arrives every 250 ms (the main GUI tick). Widgets repaint on their own timer (about 30 Hz) and gauge needles ease towards the new value, so they don't jump 4 times a second. A faster data path is phase 4 if 4 Hz isn't enough (section 8) |
+| Layout | A snap grid. Each widget has a cell position and size in cells. Phase 1 places widgets with a dialog; phase 3 adds drag to move and drag to resize in an edit mode. The grid scales with the window, so a layout works on a laptop and a big monitor |
+| Drawing | Custom `QPainter` widgets for value, gauge, bar and indicator; `QCustomPlot` (already in the tree) for graphs. No Qt Charts or QML dependency |
+| File format | JSON, extension `.sdash`, with a version number. The last opened dashboard reopens from `QSettings` |
+| One window or several | One Dashboard window with pages (tabs) in phase 3. Several windows can come later if wanted |
+| Sending frames from the dashboard | Not in this plan. Widgets only display. A button that sends a frame is an outward action and would need its own design |
+
+---
+
+## 3. What SavvyCAN already has
+
+| Need | What exists | Where |
+|---|---|---|
+| Decode a signal from a frame | `processAsDouble`, `processAsText` (uses value tables), `isSignalInMessage` for multiplexed signals | `dbc/dbc_classes.h` |
+| Find the message for a frame on the right bus | `DBCHandler::findMessage(const CommFrame &)` honours each DBC file's associated bus | `dbc/dbchandler.h` |
+| Signal range and unit for gauge defaults | `DBC_SIGNAL::min`, `max`, `unitName`, `valList` | `dbc/dbc_classes.h` |
+| New frames notification | `framesUpdated(int)`: count of new frames, `-1` cleared, `-2` all frames replaced | `mainwindow.cpp` `tickGUIUpdate()` |
+| Every received batch, unthrottled | `CANConManager::framesReceived` (live capture only, not loaded logs) | `connections/canconmanager.h` |
+| A list of live signal values | Signal Viewer: node, message, signal pickers; table updated from `framesUpdated` | `signalviewerwindow.cpp` |
+| Time graphs | Graphing window with `QCustomPlot`, markers, time sync with Flow View | `re/graphingwindow.cpp` |
+| Open or raise a single window | `MainWindow::raiseChildWindow()`, `killWindow()` | `mainwindow.cpp` |
+| Windows that fit small screens | `WindowFit::fitToScreen()` | `windowfit.cpp` |
+| Help pages with F1 | `help/*.md` and `HelpWindow` | `help/`, `helpwindow.cpp` |
+
+**Missing:** a window and layout engine, a per-window signal hub that decodes only what the widgets need, the
+widgets themselves, a signal picker that searches all loaded DBCs, and the `.sdash` file.
+
+---
+
+## 4. Design
+
+### 4.1 Files (`dashboard/`)
+
+| File | What it holds |
+|---|---|
+| `dashboardwindow.{h,cpp}` | The window: toolbar (New, Open, Save, Add widget, Edit layout, Pause), the page tabs, status line for missing signals |
+| `dashboardcanvas.{h,cpp}` | One page: the snap grid, widget placement, edit mode (phase 3) |
+| `signalref.{h,cpp}` | `SignalRef` {file, message, signal, bus} and its lookup against `DBCHandler` |
+| `signalhub.{h,cpp}` | Decodes frames for the subscribed signals and keeps the latest value and a short history per signal |
+| `dashwidget.{h,cpp}` | `DashWidget` base class: config to and from JSON, `paint`, `valueChanged`, stale state, properties page |
+| `widgets/valuewidget`, `gaugewidget`, `barwidget`, `indicatorwidget`, `graphwidget` | The widget types |
+| `signalpickerdialog.{h,cpp}` | Tree of DBC files, nodes, messages, signals with a search box; multi-select for graphs |
+| `dashwidgetdialog.{h,cpp}` | Properties: signals, title, range, decimals, unit override, colour zones, stale timeout |
+| `help/dashboard.md` | Help page |
+
+Both `CMakeLists.txt` and `SavvyCAN.pro` get the new files.
+
+### 4.2 Signal hub
+
+- One hub per Dashboard window. Widgets subscribe with a `SignalRef`; the hub keeps a map of frame ID to the
+  resolved signals, so each incoming frame costs one hash lookup, not a walk over every widget.
+- For each frame: `findMessage(frame)` (bus-aware), then for each subscribed signal of that message
+  `isSignalInMessage` then `processAsDouble` (and `processAsText` when the widget shows value-table text).
+- Per signal it stores the latest value, its frame timestamp, the receive count, and min/max seen. Graph widgets
+  ask for a ring buffer of the last N seconds (set per graph, default 30 s).
+- `framesUpdated(-2)` (a log loaded or the list rebuilt): rather than decoding the whole log, walk backwards from
+  the end until every subscribed signal has a value, and only as far back as the longest graph window. Big logs
+  stay fast.
+- `framesUpdated(-1)` (cleared): all values go back to "no data".
+- DBC changes: `DBCHandler` has no change signal, and the DBC editors change messages and signals without going
+  through it, so a change signal would miss edits. Instead the hub looks every `SignalRef` up again by name at the
+  start of each batch of frames, and the window does it every 500 ms. The `DBC_SIGNAL *` it finds is used only
+  within that one call, so a DBC removed, reloaded or edited in between can't leave a stale pointer. Looking up a
+  few dozen names is cheap next to decoding a batch. A signal that no longer exists shows "—" and is listed in
+  the status line. (Planned as a `DBCHandler::filesChanged()` signal; changed while building phase 1.)
+- Each frame costs one hash lookup by ID for files with exact ID matching; files using J1939 or GMLAN matching
+  go through the file's own `findMsgByID`, so their matching rules still apply.
+- Stale: a value is stale when its frame is older than the newest frame seen by more than the timeout (the
+  signal stopped while the bus carried on), or, only while frames are arriving live, when nothing new has been
+  decoded for that long by the wall clock. A loaded log therefore doesn't go grey a moment after loading.
+- While the window is hidden or paused it decodes nothing; when shown or unpaused it catches up with the same
+  backwards walk.
+
+### 4.3 Widgets
+
+| Widget | Shows | Settings |
+|---|---|---|
+| Value | Number and unit, or value-table text (for example `Gear: D`) | Decimals, font size, colour zones |
+| Gauge | Round dial with needle, ticks and the number underneath | Min, max (defaults from the DBC), sweep angle, zones (green, amber, red), needle easing |
+| Bar | Horizontal or vertical bar with the number | Min, max, orientation, zones |
+| Indicator | A lamp: on/off, or one colour per value-table entry | Threshold or value-to-colour map, label |
+| Graph | Live strip chart of one or more signals, legend, optional second Y axis | Time window, Y range auto or fixed, line colours |
+
+Every widget:
+
+- Greys out and shows "stale" when its signal hasn't changed for longer than its timeout (default 2 s, or off).
+- Shows "—" before the first value and when the signal can't be found.
+- Tooltip with the full signal name, message, bus, last update time and receive count.
+- Right-click menu: Properties, Duplicate, Delete, Reset min/max.
+
+### 4.4 Layout and editing
+
+- The page is a grid (default 12 columns, row height follows column width). Widgets have `x, y, w, h` in cells.
+- Phase 1: Add Value... opens the signal picker, and the value goes into the first free space (3 x 2 cells).
+  Double-click or right-click > Properties... to change it; position and size are typed there, and a place that
+  overlaps another widget is refused.
+- Phase 3: an Edit layout toggle shows the grid; widgets can be dragged to move, dragged by a corner to resize,
+  and snap to cells. Out of edit mode the layout is locked, so clicks don't move things by accident.
+- A signal can be dragged from the picker straight onto the page in edit mode (phase 3).
+- Pages are tabs; each page has its own grid. Full-screen view (F11) for a display on a bench or in a car.
+
+### 4.5 The `.sdash` file
+
+```json
+{
+  "format": "savvycan-dashboard",
+  "version": 1,
+  "dbcFiles": ["E90_HVAC.dbc"],
+  "pages": [
+    {
+      "name": "HVAC",
+      "columns": 12,
+      "widgets": [
+        {
+          "type": "gauge",
+          "x": 0, "y": 0, "w": 3, "h": 3,
+          "title": "Blower",
+          "signals": [{"file": "E90_HVAC.dbc", "message": "HVAC_STATUS", "signal": "BlowerSpeed", "bus": 0}],
+          "min": 0, "max": 100,
+          "zones": [{"from": 80, "to": 100, "colour": "#d04040"}],
+          "staleMs": 2000
+        }
+      ]
+    }
+  ]
+}
+```
+
+`dbcFiles` lists the DBCs the dashboard was built with; when it opens and a listed DBC isn't loaded, the window
+says which, and offers to open the DBC Manager. It does not load DBCs by itself.
+
+### 4.6 Main window
+
+- **RE Tools > Dashboard** opens or raises the window (`raiseChildWindow`), and `killWindow` on close, as the
+  Signal Viewer does.
+- Pause button stops updates without stopping capture (values freeze, the graph stops scrolling).
+
+---
+
+## 5. Phases
+
+### Phase 1: window, signal hub, value widget, save and load (`dashboard-phase1`)
+
+- `DashboardWindow`, a single page with the snap grid, placement through the properties dialog.
+- `SignalRef`, `SignalHub` with the backwards walk on `-2`, names looked up again every batch.
+- Signal picker with search.
+- Value widget, stale state, "—" for missing signals.
+- `.sdash` save and open, last file reopened; MainWindow asks on exit when the dashboard has unsaved changes.
+- Menu entry (RE Tools > Dashboard), help page `help/dashboard.md`, F1.
+- Tests: one suite, `TestDashboard` (37): file round trip, unknown fields kept, bad and newer files, grid
+  placement, number formatting, hub decoding (value tables, multiplexed signals, bus choice, `-1`/`-2`, a DBC
+  removed and reloaded, a message renamed, stale rules, short frames), the value widget, picker search, the
+  properties dialog, and the window (placement, save and reopen, other pages kept, hidden and paused catch-up,
+  status line, delete from the context menu, F1). It also saves a screenshot when `SAVVYCAN_SCREENSHOTS` is set.
+- Done: everything listed. Not yet: a try on Windows with a live bus.
+
+### Phase 2: gauge, bar, indicator, properties (`dashboard-phase2-widgets`)
+
+- Gauge, bar and indicator widgets; colour zones; needle easing on the 30 Hz repaint timer.
+- Full properties dialog per widget type; Duplicate and Delete.
+- Tests: value to angle and bar length (clamping below min and above max, min equal to max), value-table colour
+  lookup, zone choice at the boundaries. Offscreen render smoke test of each widget.
+
+### Phase 3: graph widget, edit mode, pages (`dashboard-phase3-layout`)
+
+- Graph widget on the hub's ring buffer, several signals, legend, second Y axis.
+- Edit mode: drag to move, corner drag to resize, snapping, no overlaps; drag a signal from the picker.
+- Page tabs (add, rename, delete, reorder); full screen.
+- Tests: grid placement and collision rules, ring buffer trimming, layout of several pages round trip.
+
+### Phase 4: log review, derived signals, faster updates (`dashboard-phase4`)
+
+Each item is optional and depends on section 8.
+
+- **Log review:** follow the graph window's time cursor (`sendCenterTimeID`) and playback position, so the
+  dashboard shows each signal's value at that moment in a loaded log.
+- **Derived signals:** a widget value from an expression over other signals (`Pack_V * Pack_I / 1000`), using
+  `QJSEngine` (the Qml module is already linked). Evaluated in the hub when any input changes.
+- **Faster updates:** an optional "low latency" source on `CANConManager::framesReceived` for live capture,
+  so values update with every batch instead of every 250 ms. Loaded logs and playback keep using `framesUpdated`.
+- Min/max/average statistic widget, and a table widget of many signals.
+
+---
+
+## 6. Risks
+
+| Risk | How it's handled |
+|---|---|
+| Stale `DBC_SIGNAL *` after a DBC is removed or edited | Signals are stored by name and looked up again at the start of every batch; the hub uses a pointer only within the call that found it |
+| A big log loaded with `-2` freezes the GUI | Backwards walk that stops once every signal has a value and the longest graph window is covered |
+| Many widgets slow repaint | Repaint only widgets whose value changed or that are animating; graphs replot at most 10 times a second |
+| 4 Hz looks choppy | Needle easing in phase 2; the faster source in phase 4 |
+| Same message name in two DBCs, or the same DBC on two buses | `SignalRef` includes the file and bus, and lookup uses the bus-aware `findMessage` |
+| Small screens | The grid scales with the window; `WindowFit::fitToScreen()` on first open |
+| Light and dark themes | Colours come from the palette; zone colours are the only fixed ones |
+
+---
+
+## 7. Testing on hardware
+
+- Bench: the E90 HVAC LIN/CAN setup with its DBC; gauges for blower and flap positions, indicators for AC state.
+- Loaded log: an OBD-II log with the generated OBD DBC (speed, RPM, coolant) to check `-2` loading and graphs.
+- CAN FD: a signal past byte 8 on the T2-CANFD bench (`tools/canfd_bench.py`) to check FD frames decode.
+
+---
+
+## 8. Open questions for the user
+
+1. Is a value update 4 times a second (the main GUI tick) good enough for live use, or is the phase 4 faster
+   source needed early (for example for a dashboard in a moving car)?
+2. Is log review (values at the graph cursor or playback position) wanted, or is the dashboard only for live
+   capture?
+3. Derived signals (expressions over other signals): needed, and in which phase?
+4. One Dashboard window with pages, or several independent Dashboard windows like the graph window?
+5. Any widget types missing from section 4.3 (for example an XY plot, a compass or a text log of value changes)?

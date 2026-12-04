@@ -111,6 +111,7 @@ MainWindow::MainWindow(QWidget *parent) :
     snifferWindow = nullptr;
     bisectWindow = nullptr;
     signalViewerWindow = nullptr;
+    dashboardWindow = nullptr;
     temporalGraphWindow = nullptr;
     dbcComparatorWindow = nullptr;
     canBridgeWindow = nullptr;
@@ -169,6 +170,7 @@ MainWindow::MainWindow(QWidget *parent) :
     connect(ui->actionMotorControlConfig, &QAction::triggered, this, &MainWindow::showMCConfigWindow);
     connect(ui->actionCapture_Bisector, &QAction::triggered, this, &MainWindow::showBisectWindow);
     connect(ui->actionSignal_Viewer, &QAction::triggered, this, &MainWindow::showSignalViewer);
+    connect(ui->actionDashboard, &QAction::triggered, this, &MainWindow::showDashboard);
     connect(ui->actionSave_Continuous_Logfile, &QAction::triggered, this, &MainWindow::handleContinousLogging);
     connect(ui->actionSave_Continuous_Filtered_Logfile, &QAction::triggered, this, &MainWindow::handleContinousLoggingFiltered);
     connect(ui->actionTemporal_Graph, &QAction::triggered, this, &MainWindow::showTemporalGraphWindow);
@@ -438,6 +440,7 @@ void MainWindow::killEmAll()
     killWindow(udsFirmwareUploaderWindow);
     killWindow(motorctrlConfigWindow);
     killWindow(signalViewerWindow);
+    killWindow(dashboardWindow);
     killWindow(temporalGraphWindow);
     killWindow(canBridgeWindow);
 
@@ -496,6 +499,21 @@ void MainWindow::closeEvent(QCloseEvent *event)
                 event->ignore();
                 return;
             }
+        }
+    }
+
+    if (dashboardWindow && dashboardWindow->isDirty())
+    {
+        QString name = dashboardWindow->fileName().isEmpty() ? tr("The dashboard")
+                                                             : QFileInfo(dashboardWindow->fileName()).fileName();
+        confirmDialog = QMessageBox::question(this, tr("Unsaved Dashboard"),
+                                              tr("%1 has unsaved changes.\nReally close without saving?").arg(name),
+                                              QMessageBox::Yes | QMessageBox::No);
+        if (confirmDialog != QMessageBox::Yes)
+        {
+            event->ignore();
+            raiseChildWindow(dashboardWindow);
+            return;
         }
     }
 
@@ -3143,6 +3161,18 @@ void MainWindow::showSignalViewer()
             signalViewerWindow = new SignalViewerWindow(model->getFilteredListReference());
     }
     raiseChildWindow(signalViewerWindow);
+}
+
+void MainWindow::showDashboard()
+{
+    if (!dashboardWindow)
+    {
+        const QVector<CommFrame> *frames = useFiltered ? model->getFilteredListReference() : model->getListReference();
+        dashboardWindow = new DashboardWindow(frames, dbcHandler, CANConManager::getInstance()->getNumBuses());
+        dashboardWindow->setHelpCallback([]() { HelpWindow::getRef()->showHelp("dashboard.md"); });
+        connect(this, &MainWindow::framesUpdated, dashboardWindow, &DashboardWindow::updatedFrames);
+    }
+    raiseChildWindow(dashboardWindow);
 }
 
 void MainWindow::showConnectionSettingsWindow()

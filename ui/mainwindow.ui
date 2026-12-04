@@ -480,6 +480,7 @@
     <addaction name="actionSniffer"/>
     <addaction name="actionCapture_Bisector"/>
     <addaction name="actionSignal_Viewer"/>
+    <addaction name="actionDashboard"/>
     <addaction name="actionTemporal_Graph"/>
     <addaction name="actionFrame_Search"/>
    </widget>
@@ -719,6 +720,11 @@
   <action name="actionCapture_Bisector">
    <property name="text">
     <string>Capture Bisector</string>
+   </property>
+  </action>
+  <action name="actionDashboard">
+   <property name="text">
+    <string>Dashboard</string>
    </property>
   </action>
   <action name="actionSignal_Viewer">

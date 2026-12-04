@@ -226,6 +226,33 @@ target_link_libraries(TestLogNotesUi
 )
 
 
+###### signal dashboard ######
+set(TEST_SOURCES_DASHBOARD
+    test_dashboard.cpp
+    ../dashboard/dashboardcanvas.cpp  # the code under test
+    ../dashboard/dashboardwindow.cpp
+    ../dashboard/dashlayout.cpp
+    ../dashboard/dashwidget.cpp
+    ../dashboard/dashwidgetdialog.cpp
+    ../dashboard/signalhub.cpp
+    ../dashboard/signalpickerdialog.cpp
+    ../dashboard/signalref.cpp
+    ../dbc/dbchandler.cpp
+    ../dbc/dbc_classes.cpp
+    ../utility.cpp
+)
+
+add_executable(TestDashboard ${TEST_SOURCES_DASHBOARD})
+
+target_include_directories(TestDashboard PRIVATE ${SAVVYCAN_INCLUDE_DIRS} ${CMAKE_CURRENT_SOURCE_DIR}/../dbc)
+
+target_link_libraries(TestDashboard
+    Qt6::Core
+    Qt6::Test
+    Qt6::SerialBus
+    Qt6::Widgets
+)
+
 # Enable ctest integration
 enable_testing()
 add_test(NAME TestIsoTpHandler COMMAND TestIsoTpHandler)
@@ -238,3 +265,4 @@ add_test(NAME TestFileDialogSplit COMMAND TestFileDialogSplit)
 add_test(NAME TestGitHub COMMAND TestGitHub)
 add_test(NAME TestLogNotes COMMAND TestLogNotes)
 add_test(NAME TestLogNotesUi COMMAND TestLogNotesUi)
+add_test(NAME TestDashboard COMMAND TestDashboard)
