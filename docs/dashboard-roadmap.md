@@ -2,33 +2,43 @@
 
 Scope: a new window where the user lays out widgets (numeric values, gauges, bars, indicators and live graphs),
 each showing one or more DBC signals, and saves the layout to a file so it can be opened again with the same DBCs
-(Tom-evnut fork). Written against `fork-ci` (2026-11-29). Each phase branches from and merges into `fork-ci`.
+(Tom-evnut fork). Written against `fork-ci` (2026-11-29). Each phase branched from and merged into `fork-ci`; all
+four are merged (2026-12-04). What's left is in section 9.
 
 ---
 
-## 1. Where it stands (2026-11-29)
+## 1. Where it stands (2026-12-04)
+
+All four phases are built and squash-merged into `fork-ci`, in order. Fork Build CI (Linux and Windows) passed
+on the phase 1, 3 and 4 branches before merging; the user tried the phase 3 build on Windows and confirmed the
+playback graph fix.
 
 | Phase | State |
 |---|---|
-| 1: window, signal hub, value widget, save and load | Built on `dashboard-phase1` (2026-11-29): `TestDashboard` 37/37 under ASan/UBSan in the `savvycan-test:qt6.10` image; not yet tried on Windows or with a live bus |
-| 2: gauge, bar and indicator widgets, properties dialog, colour zones | Built on `dashboard-phase2-widgets` (2026-11-29, stacked on phase 1): `TestDashboard` 56/56 under ASan/UBSan; not yet tried on Windows or with a live bus |
-| 3: live graph widget, drag and resize edit mode, pages | Built on `dashboard-phase3-layout` (2026-11-29, stacked on phase 2): `TestDashboard` 70/70 under ASan/UBSan; not yet tried on Windows or with a live bus |
-| 4: log review (values at the graph cursor), derived signals, faster updates | Built on `dashboard-phase4` (2026-11-29, stacked on phase 3): `TestDashboard` 84/84 under ASan/UBSan; the user said "Start Phase 4" without answering section 8, so it was built with the defaults below. Not yet tried on Windows or with a live bus |
+| 1: window, signal hub, value widget, save and load | Merged: #23 → `14f7548` (2026-12-04). `TestDashboard` 37/37 at the time |
+| 2: gauge, bar and indicator widgets, properties dialog, colour zones | Merged: #25 → `ee40d22` (2026-12-04). 56/56 |
+| 3: live graph widget, drag and resize edit mode, pages | Merged: #26 → `931cae0` (2026-12-04). 73/73, with the fix for graphs during playback that restarts (tried on Windows by the user) |
+| 4: Dashboard menu, log review, derived signals, faster updates, statistic and table widgets | Merged: #27 → `a3432ca` (2026-12-04). 84/84 under ASan/UBSan. Built with defaults for the section 8 questions, which hadn't been answered |
+| Hardware and Windows checks | Not done: no phase has been tried with a live bus, and phases 1, 2 and 4 haven't been tried on Windows by hand (section 7) |
+| 5: DTCs and triggers (5a DTC list, 5b triggers, 5c DTC polling in the OBD-II Poller, 5d optional UDS polling) | Planned (2026-12-04), section 5; waits on the questions in section 8 |
+| 6: widget pack (6a raw message, message rate, bit flags; 6b cell grid, XY plot, state timeline, histogram; 6c label, sparkline, several needles, compass) | Planned (2026-12-04), section 5; after phase 5 |
+| 7: controls that send frames | Not planned: written up in section 5 for a decision after phase 5 (question 10) |
 
 ---
 
-## 2. Decisions (proposed)
+## 2. Decisions
 
 | Question | Proposal |
 |---|---|
 | Where values come from | DBC signals only, decoded by the existing `DBC_SIGNAL::processAsDouble()` / `processAsText()`. No new decoding code. Anything a DBC can describe (CAN, CAN FD, the generated OBD-II DBC, FlexRay via `CommFrame`) works |
 | How a widget remembers its signal | By name: DBC file name, message name, signal name, bus. Never by `DBC_SIGNAL *`, because those pointers die when a DBC is removed or reloaded (the Signal Viewer has this problem today). Names are looked up again at the start of every batch of frames and every half second (section 4.2) |
 | Frame source | `MainWindow::framesUpdated(int)` in phase 1, the same path the Signal Viewer and graph window use, so live capture, loaded logs and playback all work. Filtered or unfiltered list follows the existing `useFiltered` setting |
-| How often widgets redraw | Data arrives every 250 ms (the main GUI tick). Widgets repaint on their own timer (about 30 Hz) and gauge needles ease towards the new value, so they don't jump 4 times a second. A faster data path is phase 4 if 4 Hz isn't enough (section 8) |
+| How often widgets redraw | Data arrives every 250 ms (the main GUI tick). Widgets repaint on their own timer (about 30 Hz) and gauge needles ease towards the new value, so they don't jump 4 times a second. Options > Fast Updates (phase 4, off by default) decodes frames as they arrive instead |
 | Layout | A snap grid. Each widget has a cell position and size in cells. Phase 1 places widgets with a dialog; phase 3 adds drag to move and drag to resize in an edit mode. The grid scales with the window, so a layout works on a laptop and a big monitor |
 | Drawing | Custom `QPainter` widgets for value, gauge, bar and indicator; `QCustomPlot` (already in the tree) for graphs. No Qt Charts or QML dependency |
 | File format | JSON, extension `.sdash`, with a version number. The last opened dashboard reopens from `QSettings` |
 | One window or several | One Dashboard window with pages (tabs) in phase 3. Several windows can come later if wanted |
+| Menu | Its own **Dashboard** menu on the main window (phase 4; it started under RE Tools) |
 | Sending frames from the dashboard | Not in this plan. Widgets only display. A button that sends a frame is an outward action and would need its own design |
 
 ---
@@ -41,7 +51,7 @@ each showing one or more DBC signals, and saves the layout to a file so it can b
 | Find the message for a frame on the right bus | `DBCHandler::findMessage(const CommFrame &)` honours each DBC file's associated bus | `dbc/dbchandler.h` |
 | Signal range and unit for gauge defaults | `DBC_SIGNAL::min`, `max`, `unitName`, `valList` | `dbc/dbc_classes.h` |
 | New frames notification | `framesUpdated(int)`: count of new frames, `-1` cleared, `-2` all frames replaced | `mainwindow.cpp` `tickGUIUpdate()` |
-| Every received batch, unthrottled | `CANConManager::framesReceived` (live capture only, not loaded logs) | `connections/canconmanager.h` |
+| Every received batch, unthrottled | `CANConManager::framesReceived` (live capture, and playback with no connection open; not loaded logs) | `connections/canconmanager.h` |
 | A list of live signal values | Signal Viewer: node, message, signal pickers; table updated from `framesUpdated` | `signalviewerwindow.cpp` |
 | Time graphs | Graphing window with `QCustomPlot`, markers, time sync with Flow View | `re/graphingwindow.cpp` |
 | Open or raise a single window | `MainWindow::raiseChildWindow()`, `killWindow()` | `mainwindow.cpp` |
@@ -59,14 +69,18 @@ widgets themselves, a signal picker that searches all loaded DBCs, and the `.sda
 
 | File | What it holds |
 |---|---|
-| `dashboardwindow.{h,cpp}` | The window: toolbar (New, Open, Save, Add widget, Edit layout, Pause), the page tabs, status line for missing signals |
-| `dashboardcanvas.{h,cpp}` | One page: the snap grid, widget placement, edit mode (phase 3) |
-| `signalref.{h,cpp}` | `SignalRef` {file, message, signal, bus} and its lookup against `DBCHandler` |
-| `signalhub.{h,cpp}` | Decodes frames for the subscribed signals and keeps the latest value and a short history per signal |
-| `dashwidget.{h,cpp}` | `DashWidget` base class (signals in the hub, title, stale tag, tooltip, context menu), `ValueWidget`, `DashFormat` helpers (number text, zones, range, ticks), `AnimatedValue` |
-| `dashgauges.{h,cpp}` | `GaugeWidget`, `BarWidget`, `IndicatorWidget` (phase 2); the graph widget comes in phase 3 |
-| `signalpickerdialog.{h,cpp}` | Tree of DBC files, nodes, messages, signals with a search box; multi-select for graphs |
-| `dashwidgetdialog.{h,cpp}` | Properties: signals, title, range, decimals, unit override, colour zones, stale timeout |
+| `dashboardwindow.{h,cpp}` | The window: toolbar (New, Open, Save, Add, Edit Layout, Signals, Derived, Pause, Options), the page tabs, the review banner, status line for missing signals |
+| `dashboardcanvas.{h,cpp}` | One page: the snap grid, widget placement, edit mode (phase 3), signal drops |
+| `signalref.{h,cpp}` | `SignalRef` {file, message, signal, bus}, or a derived signal by name, and its lookup against `DBCHandler` |
+| `signalhub.{h,cpp}` | Decodes frames for the subscribed signals and keeps the latest value and history per signal; works out derived signals; reviews a moment in the list |
+| `dashwidget.{h,cpp}` | `DashWidget` base class (signals and history in the hub, title, stale tag, tooltip, context menu), `ValueWidget`, `DashFormat` helpers (number text, zones, range, ticks), `AnimatedValue` |
+| `dashgauges.{h,cpp}` | `GaugeWidget`, `BarWidget`, `IndicatorWidget` (phase 2) |
+| `dashgraph.{h,cpp}` | `GraphWidget` (phase 3; review cursor and click in phase 4) |
+| `dashpanels.{h,cpp}` | `StatsWidget`, `TableWidget` (phase 4) |
+| `dashexpr.{h,cpp}` | `DashExpression`, the formula parser for derived signals (phase 4) |
+| `deriveddialog.{h,cpp}` | The Derived Signals dialog (phase 4) |
+| `signalpickerdialog.{h,cpp}` | `SignalTree` (DBC files, messages, signals, derived signals, with a search box), used by the picker dialog and the Signals panel |
+| `dashwidgetdialog.{h,cpp}` | Properties: type, signals, bus, title, range, decimals, unit override, colour zones, time shown, stale timeout, place |
 | `help/dashboard.md` | Help page |
 
 Both `CMakeLists.txt` and `SavvyCAN.pro` get the new files.
@@ -106,6 +120,8 @@ Both `CMakeLists.txt` and `SavvyCAN.pro` get the new files.
 | Bar | Horizontal or vertical bar with the number | Min, max, orientation, zones |
 | Indicator | A lamp: on/off, or one colour per value-table entry | Threshold or value-to-colour map, label |
 | Graph | Live strip chart of one or more signals, legend with current values (one Y axis) | Time window, Y range auto or fixed; line colours from a fixed palette |
+| Statistic | One signal's value, with min, average and max over its time (phase 4) | Time window (60 s default), decimals, unit, zones |
+| Table | Many signals as rows of name and value (phase 4) | Signals, decimals, unit, zones |
 
 Every widget:
 
@@ -122,7 +138,7 @@ Every widget:
   overlaps another widget is refused.
 - Phase 3: an Edit layout toggle shows the grid; widgets can be dragged to move, dragged by a corner to resize,
   and snap to cells. Out of edit mode the layout is locked, so clicks don't move things by accident.
-- A signal can be dragged from the picker straight onto the page in edit mode (phase 3).
+- Signals can be dragged from the Signals panel straight onto the page, in or out of edit mode (phase 3).
 - Pages are tabs; each page has its own grid. Full-screen view (F11) for a display on a bench or in a car.
 
 ### 4.5 The `.sdash` file
@@ -157,8 +173,11 @@ says which, and offers to open the DBC Manager. It does not load DBCs by itself.
 
 ### 4.6 Main window
 
-- **RE Tools > Dashboard** opens or raises the window (`raiseChildWindow`), and `killWindow` on close, as the
-  Signal Viewer does.
+- The **Dashboard** menu (phase 4; RE Tools > Dashboard before that): Show Dashboard opens or raises the window
+  (`raiseChildWindow`), and `killWindow` on close, as the Signal Viewer does; New Dashboard, Open Dashboard... and
+  Derived Signals... open the window and do the same as its toolbar.
+- The frame list's double-click (`sendCenterTimeID`) and graph windows' cursors reach the dashboard for log review,
+  and a click on a dashboard graph selects the frame in the list (phase 4).
 - Pause button stops updates without stopping capture (values freeze, the graph stops scrolling).
 
 ---
@@ -238,7 +257,7 @@ says which, and offers to open the DBC Manager. It does not load DBCs by itself.
 
 ### Phase 4: log review, derived signals, faster updates (`dashboard-phase4`)
 
-Each item is optional and depends on section 8.
+Planned as optional items depending on section 8; all were built.
 
 - **Log review:** follow the graph window's time cursor (`sendCenterTimeID`) and playback position, so the
   dashboard shows each signal's value at that moment in a loaded log.
@@ -276,6 +295,187 @@ Each item is optional and depends on section 8.
   Signal, errors, renames); derived signals saved, reopened, renamed and deleted in the window. A fourth
   screenshot, `dashboard-phase4.png`.
 
+### Phase 5: DTCs and triggers (planned, 2026-12-04)
+
+Two features that feed each other: the dashboard lists the diagnostic trouble codes (DTCs) it sees, and triggers
+react when a condition becomes true, "a new DTC" being one condition. Built in four parts, each its own branch and
+PR into `fork-ci`. Section 8 has the questions that decide the details.
+
+**Principle: the dashboard only listens.** It never sends a frame. DTCs reach it two ways: replies to requests
+someone else sends (the OBD-II Poller, the UDS Scanner, a workshop tester on the bus) and codes that are broadcast
+anyway (J1939 DM1). Asking ECUs for their codes is the OBD-II Poller's job (part 5c), which already has a
+read-only safety rule, a rate limit and ISO-TP. The poller's replies land in the frame list like any frames, so the
+dashboard picks them up with no link between the two. Clearing DTCs is not in this phase (section 8).
+
+#### 5a: DTC decoding, tracker and DTC list widget (`dashboard-phase5a-dtc`)
+
+- **Decoding** (`bus_protocols/dtc_decode.{h,cpp}`, no GUI, so the OBD-II Poller can use it too):
+
+  | Source | Reply | Records | Shown as |
+  |---|---|---|---|
+  | OBD-II stored, pending, permanent | `43`, `47`, `4A` + count | 2 bytes each | `P0301`, `C0035`, `B1234`, `U0100` |
+  | UDS ReadDTCInformation, by status mask | `59 02` + availability mask | 3-byte DTC + status byte | `P0301-1C` (ISO 15031-6 style, with the failure type byte) and the raw `0x03011C`; status bits as words: test failed, pending, confirmed, warning lamp |
+  | KWP2000 read DTCs by status | `58` + count | 2-byte DTC + status byte | as OBD-II, plus status |
+  | J1939 DM1 (active) and DM2 (previously active) | PGN 65226 / 65227, broadcast | lamp status, then 4-byte SPN/FMI/OC records | `SPN 110 FMI 0`, occurrence count, lamps |
+
+- **Where replies come from:** ISO-TP from a set of reply IDs. The defaults are the OBD-II replies `0x7E8`-`0x7EF`
+  and `0x18DAF1xx`. Extra IDs or ranges, and extended addressing, are added in the dashboard's DTC settings (saved in
+  the `.sdash` file), for manufacturer UDS ECUs. J1939 from `0x18FECAxx`/`0x18FECBxx` and their multi-packet
+  transport (TP.BAM `0xECFF`/`0xEBFF`).
+- **ISO-TP reassembly:** a small passive one of our own in the tracker. It never sends flow control; the tester
+  that asked does. `ISOTP_HANDLER` is built for a live stream with flow control. The tracker also has to scan a
+  loaded list in one pass, which is simpler to get right with a stateless helper. It is tested against the same
+  frames as `ISOTP_HANDLER`.
+- **Tracker** (`dashboard/dtctracker.{h,cpp}`, owned by the window next to the hub). One entry per code per ECU
+  per kind holds first seen, last seen, times seen, status, and whether it is present. A code is present while
+  it's in the latest reply of its kind from that ECU. A reply with no codes clears them, and a DM1 that stops for
+  3 s goes stale. It follows the hub's frame paths: live batches, fast updates, `-1`/`-2`, and log review, where
+  it shows the codes as they stood at the cursor. Unlike the hub's backwards walk it scans the whole list forwards.
+  That stays cheap because only frames from reply IDs are looked at.
+- **DTC list widget** (`dtclist`): a table of code, description, ECU, kind/status, first and last seen, times and
+  present. New codes are highlighted for a few seconds, and cleared ones greyed. It can filter by ECU, kind and
+  present only. Clicking a row reviews the log at the moment the code was first seen.
+- **Descriptions:** none built in, because generic code texts come from SAE J2012 and ISO 15031-6 and their reuse
+  terms are unclear. Instead the user loads a CSV (`code,description[,ecu]`) in the DTC settings, one file per
+  manufacturer if wanted. Codes without one show only the code.
+- Tests: decoding each source from captured byte strings (single and multi-frame, 11 and 29-bit, J1939 BAM,
+  malformed and short replies); the tracker (present and cleared, counts, DM1 going stale, a live stream giving
+  the same list as a reload of the same frames, review at a cursor); the widget; settings round trip.
+
+#### 5b: triggers, alerts and the event log (`dashboard-phase5b-triggers`)
+
+- **A trigger** has a name, a condition and one or more actions, saved in the `.sdash` file (`triggers`).
+  - Condition: a formula, as for derived signals (`Pack_Temp > 55 && Contactor == 1`), using the same parser
+    and signal binding; or **DTC seen** (any, or matching a code pattern such as `P03*`, optionally only new
+    ones).
+  - When: **on becoming true** (default) or **every time it's checked while true**; **hold** (true for at least
+    N ms before it fires, against glitches); **cooldown** (not again for N s).
+  - Worked out in the hub with derived signals, on every frame whose signals it uses, so with or without fast
+    updates it sees every value, not only the 4-a-second updates.
+- **Actions:**
+  - **Alert**: a banner in the dashboard (info, warning or alarm colour), optional sound, optional flash of a
+    chosen widget, and an entry in the event log. Alerts stay until acknowledged, or go after N s.
+  - **Log marker**: `MainWindow::addMarkerAt()` (log notes), through a callback the window is given, as help
+    is, so the window still knows nothing about MainWindow.
+  - **Show page**: switch to a named page, such as a Faults page.
+  - **Snapshot**: write every signal on the dashboard, with the time, to a CSV row.
+  - **Start or stop logging**: turn the main window's continuous log on or off (File > Save Continuous Logfile),
+    for example to record only while a fault is present. It goes through a callback like the log marker. Starting
+    asks for a file once, when the trigger is set up, never in the middle of a capture.
+- **Event log widget** (`eventlog`): a scrolling list of trigger hits, alerts and DTC appear/clear events with
+  times. Click an entry to review the log at that moment.
+- **Find in log**: in the trigger dialog, run the condition over the loaded log and list every time it fired,
+  each a link to review that moment. Good for "when did the contactor open with current flowing?".
+- Conditions added later by other phases: **message missing** (6a).
+- Triggers only fire on frames as they arrive, never on a reload or review, so loading a log doesn't set off a
+  burst of alerts. Find in log is the way to apply them to a log.
+- Tests: edges, hold and cooldown with a test clock; DTC conditions and patterns; each action (marker callback,
+  page switch, snapshot file); nothing fires on reload or review; find in log; the event log; `.sdash` round trip.
+
+#### 5c: DTC polling in the OBD-II Poller (`obd2-dtc-polling`)
+
+- `Obd2Poller::isServiceAllowed` adds **Mode 03, 07 and 0A**, which are read-only. Mode 04 (clear) stays
+  refused, with its test kept. This changes a decision in `docs/obd2-roadmap.md` ("Mode 01 and 09 only"), which
+  gets updated in the same PR.
+- A **DTC** group in the poll list asks each discovered ECU for stored, pending and permanent codes every N
+  seconds (5 s by default, slow next to the PIDs). A **DTCs** tab in the poller window lists them using
+  `dtc_decode`.
+- The obd2 roadmap's phase 5 is on hold until the car is tested again. This part doesn't depend on that, but the
+  same car test would check it.
+- Tests: the allowlist (03/07/0A allowed, 04 still refused); DTC items scheduled at their interval among PID polls;
+  replies decoded into the tab; a multi-frame Mode 03 reply.
+
+#### 5d (optional): UDS DTC polling
+
+- ReadDTCInformation `19 02 <mask>` to a list of ECUs the user enters (request and reply IDs, addressing). This is
+  read-only, but it is UDS and goes to manufacturer ECUs, so it is a separate, explicit opt-in. Where it lives (the
+  OBD-II Poller, or a small DTC poller of its own) is decided after 5a to 5c, depending on section 8.
+
+### Phase 6: widget pack (planned, 2026-12-04)
+
+The widgets suggested alongside phase 5, in three parts by how much new plumbing they need. Each widget is one
+Add menu entry, a type in the properties dialog, a `.sdash` type name, help text and tests. Question 5 can add to
+or trim this list.
+
+#### 6a: reverse-engineering widgets (`dashboard-phase6a-re`)
+
+These look at messages rather than DBC signals, so the hub gets **raw message subscriptions**: a message (ID and
+bus) instead of a `SignalRef`. For each, the hub keeps the latest payload, the one before it, when each bit last
+changed, and the recent frame times. They follow live frames, reloads and log review like signals do. A message
+works whether or not any DBC describes it, which matters most on an unknown bus.
+
+- **Raw message** (`rawmessage`): the payload as hex bytes, or as a grid of bits for up to 64 bytes (CAN FD).
+  Changed bits light up and fade over a second or two, so you can watch which bits move when you press a button.
+  When a loaded DBC has the message, its signals are drawn as coloured bit ranges with their names. Settings: hex
+  or bits, how long the fade lasts, byte order of the bit grid.
+- **Message rate** (`msgrate`): frames per second, the average period, jitter (spread of the period) and the
+  longest gap, over its time window. It turns **missing** (red) when no frame has come for N periods, which catches
+  a dead ECU. Phase 5's triggers get a matching condition: "message missing".
+- **Bit flags** (`flags`): one signal's bits, or several one-bit signals, as a grid of small lamps with labels.
+  Labels come from the DBC (one-bit signal names, or value-table entries), or are typed per bit. Settings: lit
+  colour, whether a bit is active when 1 or when 0, columns. For fault and status words without 16 indicators.
+- Tests: raw subscriptions (latest bytes, change times, rate figures, a reload giving the same figures as live
+  frames, review at the cursor), each widget painted, settings round trip.
+
+#### 6b: analysis widgets (`dashboard-phase6b-analysis`)
+
+These need nothing new in the hub beyond the history it keeps already.
+
+- **Cell grid** (`cells`): many similar signals, such as 96 cell voltages or 24 temperatures, as rows of small
+  bars. A header shows min, max, average and spread, the lowest and highest cells are highlighted, and zones colour
+  the bars. Signals are added by **pattern** (`Cell_V_*`, or every signal of a message and its multiplexed
+  values) instead of one at a time, and sorted by the number in their names. For battery packs, where a table of 96
+  rows doesn't work.
+- **XY plot** (`xy`): one signal against another (torque against RPM, current against voltage), with each point
+  paired the way derived signals pair inputs (each new value with the other's latest). A trail of the last N
+  seconds fades out, the newest point is marked, and the axes are fixed or fitted. Drawn with QCustomPlot
+  (`QCPCurve`). For operating points and efficiency maps.
+- **State timeline** (`timeline`): value-table signals (gear, contactor state, BMS state) as coloured bands over the
+  last N seconds, one row per signal, each band labelled with its value-table name. Colours come from the zones, or
+  else a fixed palette per value. Clicking a band reviews that moment. States read better this way than on a line
+  graph.
+- **Histogram** (`histogram`): how often a signal had each value over its time: bins fitted to the data or a fixed
+  width, with the current value marked. For temperature, speed or current distributions.
+- Tests: pattern matching and sorting, cell statistics, XY pairing and trail trimming, timeline bands from history,
+  histogram bins, each widget painted, settings round trip.
+
+#### 6c: smaller additions (`dashboard-phase6c-polish`)
+
+- **Label** (`label`): text with no signal, for headings and notes on a page (size, alignment, colour). The first
+  widget without a signal, so the properties dialog stops requiring one for this type.
+- **Sparkline** in the value widget: an optional small line of the last N seconds under the number.
+- **Several needles** on a gauge: two or three signals on one dial (actual and target, for example), each needle
+  its own colour, with a legend.
+- **Compass** (`compass`): a dial that wraps at 360°, for heading or steering angle.
+- Tests: each painted at several sizes; the label with no signal saved and reopened; several needles easing.
+
+### Phase 7: controls that send frames (not planned yet; needs a decision)
+
+Buttons, toggles, sliders and number boxes on the dashboard that write values into a DBC message and send it.
+Useful on a bench (switch a fan, set a target, wake an ECU), but **these send frames to a real vehicle**, so they
+only get built if the user decides they're wanted after phase 5. The design below is what that decision would be
+about.
+
+- **Prerequisite: a DBC signal encoder.** SavvyCAN decodes signals but can't write them into a payload. An
+  encoder has to be the exact inverse of `processAsDouble`: Intel and Motorola byte order, signed and unsigned,
+  floats, factor and offset with rounding, multiplexed signals (the multiplexor set too), and the other bits left as
+  they were. It is tested by encoding then decoding every signal type at its limits, and against frames from real
+  logs. It would be its own PR, useful elsewhere too (the Send Frames window, scripting).
+- **What gets sent:** the message's other signals keep the values from the last frame of that message seen on the
+  bus. If none has been seen, they use the DBC's start values or 0, and the dialog says which.
+- **Controls:** a button (sends once, with an optional "release" value), a toggle (sends on each change), a slider
+  and a number box (send on release, or at a set rate while held). Each shows the value it last sent.
+- **Safety:**
+  - An **Arm controls** switch that is off every time the window opens, with a clear armed state (a coloured
+    bar). Nothing sends while disarmed.
+  - Optional confirmation per control, on by default.
+  - A rate limit per control and for the whole dashboard.
+  - Periodic sending (for keep-alives) stops on disarm, on closing the window, and when the connection drops.
+  - Every frame sent goes into phase 5's event log.
+  - Sends go through `CANConManager::sendFrame` on the bus the control names. No hidden defaults.
+- Triggers still can't send frames. "When X, send Y" would be a later, separately designed step, if ever.
+
+
 ---
 
 ## 6. Risks
@@ -285,7 +485,9 @@ Each item is optional and depends on section 8.
 | Stale `DBC_SIGNAL *` after a DBC is removed or edited | Signals are stored by name and looked up again at the start of every batch; the hub uses a pointer only within the call that found it |
 | A big log loaded with `-2` freezes the GUI | Backwards walk that stops once every signal has a value and the longest graph window is covered |
 | Many widgets slow repaint | Repaint only widgets whose value changed or that are animating; graphs replot at most 10 times a second |
-| 4 Hz looks choppy | Needle easing in phase 2; the faster source in phase 4 |
+| 4 Hz looks choppy | Needle easing in phase 2; Options > Fast Updates in phase 4 |
+| A bad derived-signal formula hangs or crashes the GUI | Our own parser instead of a script engine: no loops or calls, nesting limited to 200 levels, results that aren't numbers ignored |
+| Fast updates use more CPU on a busy bus | Off by default; repaints follow the 33 ms animation step and graphs replot at most 10 times a second either way. Not yet measured on a real bus |
 | Same message name in two DBCs, or the same DBC on two buses | `SignalRef` includes the file and bus, and lookup uses the bus-aware `findMessage` |
 | Small screens | The grid scales with the window; `WindowFit::fitToScreen()` on first open |
 | Light and dark themes | Colours come from the palette; zone colours are the only fixed ones |
@@ -294,21 +496,71 @@ Each item is optional and depends on section 8.
 
 ## 7. Testing on hardware
 
+None of this has been done yet. A Windows build from `fork-ci` is enough for all of it.
+
 - Bench: the E90 HVAC LIN/CAN setup with its DBC; gauges for blower and flap positions, indicators for AC state.
+  Then the same with Options > Fast Updates on: smoother, and is the CPU use acceptable?
 - Loaded log: an OBD-II log with the generated OBD DBC (speed, RPM, coolant) to check `-2` loading and graphs.
+  Then log review: double-click frames in the frame list and click the dashboard's graphs; the values and the
+  selected frame should agree.
+- Playback: play the same log with and without a connection open; graphs should restart with the playback.
 - CAN FD: a signal past byte 8 on the T2-CANFD bench (`tools/canfd_bench.py`) to check FD frames decode.
+- Derived signals: a formula over two signals of one message (one value per frame), and one over two messages.
+- An old dashboard: a `.sdash` file saved by phase 1 to 3 opens unchanged.
 
 ---
 
 ## 8. Open questions for the user
 
-Phase 4 was built without answers: fast updates are an option (off by default), log review and derived signals are
-in, and it stays one window with pages. Question 5 is still open.
+Questions 1 to 4 were never answered; phase 4 settled them with defaults, which the user can still change.
 
-1. Is a value update 4 times a second (the main GUI tick) good enough for live use, or is the phase 4 faster
-   source needed early (for example for a dashboard in a moving car)?
-2. Is log review (values at the graph cursor or playback position) wanted, or is the dashboard only for live
-   capture?
-3. Derived signals (expressions over other signals): needed, and in which phase?
-4. One Dashboard window with pages, or several independent Dashboard windows like the graph window?
-5. Any widget types missing from section 4.3 (for example an XY plot, a compass or a text log of value changes)?
+1. ~~Is 4 updates a second enough?~~ Settled: Options > Fast Updates, off by default.
+2. ~~Is log review wanted?~~ Settled: built, following the time cursor (on by default).
+3. ~~Derived signals?~~ Settled: built in phase 4.
+4. ~~One window with pages, or several?~~ Settled for now: one window with pages.
+5. **Still open:** any widget types missing? Phase 5 adds the DTC list and event log, and phase 6 has twelve more
+   (section 5). Anything else named here joins phase 6; anything in phase 6 you don't need can be dropped.
+
+For phase 5:
+
+6. **Which diagnostics do your vehicles use?** Generic OBD-II, UDS on manufacturer ECUs (which reply IDs and
+   addressing; BMW, for example, uses extended addressing), J1939, KWP2000? 5a decodes all four, but this decides
+   the default reply IDs and what gets tested on real data first.
+7. **Clearing DTCs:** never (the plan), or later as a separate, confirmed action in the OBD-II Poller?
+8. **Alert sound:** wanted, or the banner and flash only?
+9. **Descriptions:** is a user-loaded CSV enough, or is there a manufacturer list you already have in some format?
+
+For phases 6 and 7:
+
+10. **Controls that send frames (phase 7):** wanted at all? If so, for which jobs on the bench? That decides which
+    controls come first, and whether the encoder is worth building on its own for the Send Frames window.
+11. **Order within phase 6:** reverse-engineering widgets first (6a), or the battery cell grid and analysis widgets
+    (6b)?
+
+---
+
+## 9. Next steps
+
+In order:
+
+1. **Try it on hardware and on Windows** (section 7). This is the one thing standing between "built and tested
+   in Docker" and done. Anything found becomes a fix PR into `fork-ci`.
+2. **Answer questions 6 to 9** (section 8), then build phase 5 in order: 5a (DTC list), 5b (triggers), 5c (DTC
+   polling in the OBD-II Poller), then 5d if wanted. 5a and 5b can be built while the hardware checks happen.
+3. **Phase 6**, the widget pack, after phase 5. Questions 5 and 11 trim it and set its order.
+4. **Decide on phase 7** (question 10). Nothing in it gets built without that decision.
+5. **Tidy up:** delete the merged branches `dashboard-phase1`, `dashboard-phase2-widgets`,
+   `dashboard-phase3-layout` and `dashboard-phase4` (GitHub and local), and the dashboard worktree.
+
+Follow-ups left out on purpose, each small enough for its own PR if wanted:
+
+- A derived signal that uses another derived signal (needs an evaluation order and a loop check).
+- A click on a dashboard graph moves the main frame list, but not graph or flow windows. Forwarding it would
+  mean MainWindow passing its own `sendCenterTimeID` on, which changes how those windows sync with each other.
+- Several Dashboard windows at once (question 4), if one window with pages turns out not to be enough.
+- Controls that send frames: written up as phase 7, waiting on a decision (question 10). Triggers in phase 5
+  deliberately have no "send a frame" action.
+- Upstream: none of this has been offered to collin80/SavvyCAN yet (FORK-CHANGES.md).
+
+Found in passing, not part of the dashboard: `DBCSignalHandler::removeSignal` and `DBCMessageHandler::removeMessage`
+call `free()` on objects made with `new` (`dbc/dbchandler.cpp`). Worth its own fix.

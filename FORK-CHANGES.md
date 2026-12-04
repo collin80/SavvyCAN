@@ -17,10 +17,10 @@ README notice again (`e56f5a3`); they stay on `fork-ci` only.
 | Every window fits the screen it opens on: size capped and kept on screen each time it is shown (saved sizes from a bigger monitor too); the six windows too tall for a laptop scroll, with their buttons kept visible | `fix-window-sizing` | not offered yet |
 | Preferences dialog: F1 help works after the dialog has been closed and reopened, and other key releases are no longer swallowed | `fix-settings-f1-help` | not offered yet |
 | qmake build (`SavvyCAN.pro`) links on Linux again: no stray Windows OpenGL library, and the handler factory, crop log and search window sources it was missing | `fix-qmake-link` | not offered yet |
-| Signal dashboard, phase 1: RE Tools > Dashboard shows DBC signals as large values on a grid, saved to `.sdash` files | `dashboard-phase1` | not offered yet |
-| Signal dashboard, phase 2: gauges, bars and indicator lamps, colour zones, needles that ease to new values, Duplicate, change a widget's type | `dashboard-phase2-widgets` | not offered yet |
-| Signal dashboard, phase 3: live graphs, pages, drag-and-drop layout editing, a Signals panel to drag from, full screen | `dashboard-phase3-layout` | not offered yet |
-| Signal dashboard, phase 4: its own Dashboard menu, derived signals (formulas), log review at the time cursor, fast updates, statistic and table widgets | `dashboard-phase4` | not offered yet |
+| Signal dashboard, phase 1: RE Tools > Dashboard shows DBC signals as large values on a grid, saved to `.sdash` files | `dashboard-phase1`, merged into `fork-ci` as `14f7548` (#23) | not offered yet |
+| Signal dashboard, phase 2: gauges, bars and indicator lamps, colour zones, needles that ease to new values, Duplicate, change a widget's type | `dashboard-phase2-widgets`, merged as `ee40d22` (#25) | not offered yet |
+| Signal dashboard, phase 3: live graphs, pages, drag-and-drop layout editing, a Signals panel to drag from, full screen | `dashboard-phase3-layout`, merged as `931cae0` (#26) | not offered yet |
+| Signal dashboard, phase 4: its own Dashboard menu, derived signals (formulas), log review at the time cursor, fast updates, statistic and table widgets | `dashboard-phase4`, merged as `a3432ca` (#27) | not offered yet |
 | This file and the README notice | `fork-ci` only | removed upstream (`e56f5a3`) |
 
 **Builds:** every push to `fork-ci` builds a Linux x64 AppImage and a Windows x64 package. Download them from the
