@@ -9,6 +9,11 @@
 #include "dashboard/dashlayout.h"
 #include "dashboard/dashgauges.h"
 #include "dashboard/dashgraph.h"
+#include "dashboard/dashexpr.h"
+#include "qcustomplot.h"
+#include "dashboard/dashpanels.h"
+#include "dashboard/deriveddialog.h"
+#include <QSignalSpy>
 #include <QMimeData>
 #include <QTreeWidgetItemIterator>
 #include <cmath>
@@ -123,11 +128,25 @@ private slots:
     void testPlaybackIntoLoadedLog();
     void testReloadAfterTimeWentBack();
 
+    void testExpressions();
+    void testHubDerived();
+    void testHubDerivedHistory();
+    void testHubReview();
+    void testWindowReview();
+    void testWindowFastUpdates();
+    void testStatsWidget();
+    void testTableWidget();
+    void testDerivedDialog();
+    void testWindowDerived();
+    void testScreenshotPhase4();
+
 private:
     void loadTestDbc(int bus = -1);
     SignalRef ref(const QString &message, const QString &signal, int bus = -1) const;
     static CommFrame frame(quint32 id, const QByteArray &hex, qint64 us = 0, int bus = 0);
     static CommFrame engine(quint16 rawRpm, quint8 gear, qint64 us, int bus = 0);
+    static CommFrame engineTorque(double rpm, double torque, qint64 us);
+    static DerivedSignal powerSignal(const SignalRef &rpm, const SignalRef &torque);
 
     QTemporaryDir dir;
     DBCHandler *dbc = nullptr;
@@ -2022,6 +2041,620 @@ void TestDashboard::testReloadAfterTimeWentBack()
     QCOMPARE(points.last(), QPointF(1.8, 109.0));
     QCOMPARE(hub.value(ref("ENGINE", "RPM")).value, 109.0);
     QVERIFY(!hub.isStale(ref("ENGINE", "RPM"), 2000));
+}
+
+// ---------- phase 4: formulas, log review, fast updates, statistic and table ----------
+
+CommFrame TestDashboard::engineTorque(double rpm, double torque, qint64 us)
+{
+    QByteArray data(8, 0);
+    const quint16 raw = quint16(std::lround(rpm * 4));
+    data[0] = char(raw & 0xFF);
+    data[1] = char(raw >> 8);
+    data[3] = char(130);
+    const qint16 t = qint16(std::lround(torque * 10));
+    data[4] = char(t & 0xFF);
+    data[5] = char((t >> 8) & 0xFF);
+    CommFrame f;
+    f.setFrameId(256);
+    f.setPayload(data);
+    f.setTimeStamp(CommFrame::TimeStamp::fromMicroSeconds(us));
+    return f;
+}
+
+DerivedSignal TestDashboard::powerSignal(const SignalRef &rpm, const SignalRef &torque)
+{
+    DerivedSignal power;
+    power.name = "Power";
+    power.unit = "kW";
+    power.expression = "RPM * Torque / 9549";
+    power.inputs = {{"RPM", rpm}, {"Torque", torque}};
+    return power;
+}
+
+static double evalExpr(const QString &text, const QVector<double> &values = {})
+{
+    DashExpression e;
+    if (!e.parse(text)) return -12345.0;
+    return e.evaluate(values);
+}
+
+void TestDashboard::testExpressions()
+{
+    QCOMPARE(evalExpr("1 + 2 * 3"), 7.0);
+    QCOMPARE(evalExpr("(1 + 2) * 3"), 9.0);
+    QCOMPARE(evalExpr("-2 ^ 2"), -4.0);
+    QCOMPARE(evalExpr("2 ^ 3 ^ 2"), 512.0);
+    QCOMPARE(evalExpr("10 % 4"), 2.0);
+    QCOMPARE(evalExpr("1e3 / 4"), 250.0);
+    QCOMPARE(evalExpr(".5 + 0x1F"), 31.5);
+    QCOMPARE(evalExpr("3 > 2 && 2 >= 2"), 1.0);
+    QCOMPARE(evalExpr("!(1 == 1) || 0"), 0.0);
+    QCOMPARE(evalExpr("5 != 4 ? 10 : 20"), 10.0);
+    QCOMPARE(evalExpr("1 ? 0 ? 5 : 6 : 7"), 6.0);
+    QCOMPARE(evalExpr("0x0F & 0x3C"), 12.0);
+    QCOMPARE(evalExpr("1 | 4"), 5.0);
+    QCOMPARE(evalExpr("1 << 4 >> 2"), 4.0);
+    QCOMPARE(evalExpr("1 < 2 < 3"), 1.0);
+    QCOMPARE(evalExpr("max(1, 7, 3) + min(4, 2)"), 9.0);
+    QCOMPARE(evalExpr("abs(-3) + sqrt(16) + round(2.5) + floor(1.9) + ceil(1.1)"), 13.0);
+    QCOMPARE(evalExpr("clamp(150, 0, 100) + pow(2, 3)"), 108.0);
+    QCOMPARE(evalExpr("if(0, 1, 2) + sign(-5)"), 1.0);
+    QVERIFY(qFuzzyCompare(evalExpr("sin(pi / 2) + log(e) + log10(100) + exp(0) + atan2(0, 1)"), 5.0));
+    QVERIFY(std::isnan(evalExpr("0 / 0")));
+    QVERIFY(std::isinf(evalExpr("1 / 0")));
+
+    DashExpression e;
+    QVERIFY(e.parse("Pack_V * Pack_I / 1000 + ENGINE.RPM * 0 + [Odd name (x)] * 0 + Pack_V * 0"));
+    QCOMPARE(e.variables(), QStringList({"Pack_V", "Pack_I", "ENGINE.RPM", "Odd name (x)"}));
+    QCOMPARE(e.evaluate({400, 250, 1, 1}), 100.0);
+    QVERIFY(std::isnan(e.evaluate({1}))); //too few values
+
+    QString error;
+    for (const QString &bad : {QString("1 +"), QString("foo(1)"), QString("max()"), QString("clamp(1, 2)"),
+                               QString("(1 + 2"), QString("a = 1"), QString(""), QString("1 ? 2"),
+                               QString("[unclosed"), QString("[]"), QString("1.2.3"), QString("2 $ 3")})
+    {
+        error.clear();
+        QVERIFY2(!e.parse(bad, &error), qPrintable(bad));
+        QVERIFY2(!error.isEmpty(), qPrintable(bad));
+        QVERIFY(!e.isValid());
+    }
+    QVERIFY(!e.parse("foo(1)", &error));
+    QVERIFY(error.contains("foo"));
+    QVERIFY(!e.parse("clamp(1, 2)", &error));
+    QVERIFY(error.contains("clamp"));
+    //deep nesting is turned down, not a crash
+    QVERIFY(!e.parse(QString(300, '(') + "1" + QString(300, ')'), &error));
+    QVERIFY(e.parse(QString(50, '(') + "1" + QString(50, ')')));
+
+    QCOMPARE(DashExpression::quoteName("RPM"), QString("RPM"));
+    QCOMPARE(DashExpression::quoteName("ENGINE.RPM"), QString("ENGINE.RPM"));
+    QCOMPARE(DashExpression::quoteName("Odd name"), QString("[Odd name]"));
+    QCOMPARE(DashExpression::quoteName("2fast"), QString("[2fast]"));
+    QCOMPARE(DashExpression::quoteName("pi"), QString("[pi]"));
+    QCOMPARE(DashExpression::quoteName("Trailing."), QString("[Trailing.]"));
+    QVERIFY(e.parse(DashExpression::quoteName("Odd name") + " * 2"));
+    QCOMPARE(e.variables(), QStringList({"Odd name"}));
+}
+
+void TestDashboard::testHubDerived()
+{
+    SignalHub hub(dbc);
+    hub.setDerivedSignals({powerSignal(ref("ENGINE", "RPM"), ref("ENGINE", "Torque"))});
+    const SignalRef power = SignalRef::derivedSignal("Power");
+    hub.addSignal(power);
+    QCOMPARE(hub.signalRefs(), QList<SignalRef>({power})); //its inputs are decoded, but no widget shows them
+    QVERIFY(hub.value(power).found);
+    QCOMPARE(hub.value(power).info.unit, QString("kW"));
+    QCOMPARE(hub.value(power).info.messageId, 256u);
+    QCOMPARE(hub.value(power).info.formula, QString("RPM * Torque / 9549"));
+    QVERIFY(hub.problem(power).isEmpty());
+    QVERIFY(hub.missingSignals().isEmpty());
+
+    frames << engineTorque(3000, 200, 1000);
+    hub.framesUpdated(frames, 1);
+    SignalValue v = hub.value(power);
+    QVERIFY(v.hasValue);
+    QVERIFY(qFuzzyCompare(v.value, 3000.0 * 200.0 / 9549.0));
+    QCOMPARE(v.updates, quint64(1)); //both inputs came in one frame: one new value, not two
+    QCOMPARE(v.frameTimeUs, qint64(1000));
+    QCOMPARE(DashFormat::valueText(v), QString("62.83 kW"));
+
+    //a widget showing an input as well: counted once, and it stays when the derived signal goes
+    hub.addSignal(ref("ENGINE", "RPM"));
+    QCOMPARE(hub.signalRefs().count(), 2);
+    hub.removeSignal(power);
+    QCOMPARE(hub.signalRefs().count(), 1);
+    frames << engineTorque(1000, 10, 2000);
+    hub.framesUpdated(frames, 1);
+    QCOMPARE(hub.value(ref("ENGINE", "RPM")).value, 1000.0);
+    hub.removeSignal(ref("ENGINE", "RPM"));
+    QVERIFY(hub.signalRefs().isEmpty());
+
+    //what can be wrong with one
+    DerivedSignal bad = powerSignal(ref("ENGINE", "RPM"), ref("ENGINE", "Torque"));
+    bad.name = "Bad";
+    bad.expression = "RPM *";
+    DerivedSignal unbound = bad;
+    unbound.name = "Unbound";
+    unbound.expression = "RPM * Speed";
+    DerivedSignal gone = bad;
+    gone.name = "Gone";
+    gone.expression = "Missing * 2";
+    gone.inputs = {{"Missing", ref("ENGINE", "NoSuch")}};
+    hub.setDerivedSignals({bad, unbound, gone});
+    for (const QString &name : {"Bad", "Unbound", "Gone", "Nope"}) hub.addSignal(SignalRef::derivedSignal(name));
+    QCOMPARE(hub.missingSignals().count(), 4);
+    QVERIFY(!hub.problem(SignalRef::derivedSignal("Bad")).isEmpty());
+    QVERIFY(hub.problem(SignalRef::derivedSignal("Unbound")).contains("Speed"));
+    QVERIFY(hub.problem(SignalRef::derivedSignal("Gone")).contains("Missing"));
+    QVERIFY(hub.problem(SignalRef::derivedSignal("Nope")).contains("Nope"));
+    hub.clearSignals();
+
+    //dividing by 0 keeps the last value instead of showing infinity
+    DerivedSignal ratio;
+    ratio.name = "Ratio";
+    ratio.expression = "RPM / Gear";
+    ratio.inputs = {{"RPM", ref("ENGINE", "RPM")}, {"Gear", ref("ENGINE", "Gear")}};
+    hub.setDerivedSignals({ratio});
+    hub.addSignal(ratio.ref());
+    frames << engine(4000, 2, 3000);
+    hub.framesUpdated(frames, 1);
+    QCOMPARE(hub.value(ratio.ref()).value, 500.0);
+    frames << engine(8000, 0, 4000);
+    hub.framesUpdated(frames, 1);
+    QCOMPARE(hub.value(ratio.ref()).value, 500.0);
+    QCOMPARE(hub.value(ratio.ref()).frameTimeUs, qint64(3000));
+}
+
+void TestDashboard::testHubDerivedHistory()
+{
+    SignalHub hub(dbc);
+    DerivedSignal doubled;
+    doubled.name = "Doubled";
+    doubled.expression = "RPM * 2";
+    doubled.inputs = {{"RPM", ref("ENGINE", "RPM")}};
+    hub.setDerivedSignals({doubled});
+    hub.addSignal(doubled.ref());
+    hub.requestHistory(doubled.ref(), 5000);
+    QCOMPARE(hub.historyMs(ref("ENGINE", "RPM")), 5000); //its input keeps as much
+    for (int i = 0; i <= 10; i++)
+    {
+        frames << engine(quint16(i * 4), 0, i * 1000000);
+        hub.framesUpdated(frames, 1);
+    }
+    QVector<QPointF> points = hub.history(doubled.ref());
+    QCOMPARE(points.count(), 6); //5..10 s
+    QCOMPARE(points.last(), QPointF(10.0, 20.0));
+
+    //a reload works it out again from the inputs' history
+    hub.framesUpdated(frames, -2);
+    points = hub.history(doubled.ref());
+    QCOMPARE(points.count(), 6);
+    QCOMPARE(points.first(), QPointF(5.0, 10.0));
+    QCOMPARE(points.last(), QPointF(10.0, 20.0));
+    QCOMPARE(hub.value(doubled.ref()).value, 20.0);
+
+    hub.releaseHistory(doubled.ref(), 5000);
+    QCOMPARE(hub.historyMs(ref("ENGINE", "RPM")), 0);
+}
+
+void TestDashboard::testHubReview()
+{
+    for (int i = 0; i <= 100; i++) frames << engine(quint16(i * 4), quint8(i % 4), qint64(i) * 100000); //0..10 s
+    SignalHub hub(dbc);
+    const SignalRef rpm = ref("ENGINE", "RPM");
+    hub.addSignal(rpm);
+    hub.requestHistory(rpm, 2000);
+
+    hub.reviewFrames(frames, 5050000);
+    QVERIFY(hub.isReviewing());
+    QCOMPARE(hub.newestFrameTimeUs(), qint64(5050000));
+    QCOMPARE(hub.value(rpm).value, 50.0); //the frame at 5.0 s, the last one before 5.05
+    QCOMPARE(hub.value(rpm).frameTimeUs, qint64(5000000));
+    QVERIFY(!hub.isStale(rpm, 2000));
+    //the 2 s around the moment: 4.05 to 6.05
+    QVector<QPointF> points = hub.history(rpm);
+    QCOMPARE(points.count(), 20);
+    QCOMPARE(points.first(), QPointF(4.1, 41.0));
+    QCOMPARE(points.last(), QPointF(6.0, 60.0));
+
+    //before the log starts: nothing yet
+    hub.reviewFrames(frames, -1000000);
+    QVERIFY(!hub.value(rpm).hasValue);
+
+    //new frames end the review
+    hub.reviewFrames(frames, 5050000);
+    frames << engine(404, 0, 10100000);
+    hub.framesUpdated(frames, 1);
+    QVERIFY(!hub.isReviewing());
+    QCOMPARE(hub.value(rpm).value, 101.0);
+    hub.reviewFrames(frames, 2000000);
+    hub.framesUpdated(frames, -2);
+    QVERIFY(!hub.isReviewing());
+    QCOMPARE(hub.newestFrameTimeUs(), qint64(10100000));
+}
+
+void TestDashboard::testWindowReview()
+{
+    for (int i = 0; i <= 100; i++) frames << engine(quint16(i * 4), 0, qint64(i) * 100000); //0..10 s
+    DashboardWindow window(&frames, dbc, 1);
+    window.resize(900, 600);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    auto *value = qobject_cast<ValueWidget *>(window.addValueForSignal(ref("ENGINE", "RPM")));
+    auto *graph = qobject_cast<GraphWidget *>(window.addWidgetForSignal("graph", ref("ENGINE", "RPM")));
+    QVERIFY(value && graph);
+    QVERIFY(window.isFollowingCursor());
+    QCOMPARE(value->displayText(), QString("100.00 rpm"));
+    QVERIFY(!graph->cursorShown());
+
+    //the frame list's double-click (or a graph window) picks a moment
+    window.gotCenterTimeID(256, 2.5);
+    QVERIFY(window.isReviewing());
+    QCOMPARE(window.reviewTime(), 2.5);
+    QVERIFY(window.reviewText().contains("2.500"));
+    QCOMPARE(value->displayText(), QString("25.00 rpm"));
+    QVERIFY(graph->cursorShown());
+    double lo, hi;
+    graph->xRange(&lo, &hi);
+    QCOMPARE(lo, -15.0);
+    QCOMPARE(hi, 15.0);
+    QVector<QPointF> line = graph->lineData(0);
+    QCOMPARE(line.count(), 101); //the whole log is within 15 s of 2.5
+    QCOMPARE(line.first(), QPointF(-2.5, 0.0));
+    QCOMPARE(line.last(), QPointF(7.5, 100.0));
+
+    //a click on the graph picks another moment, and the frame list hears of it
+    QSignalSpy sent(&window, &DashboardWindow::sendCenterTimeID);
+    QTest::qWait(150); //the graph lays its axes out when it replots
+    QCustomPlot *plot = graph->plot();
+    QPoint inPlot(int(plot->xAxis->coordToPixel(-1.0)), plot->axisRect()->center().y());
+    QPoint at = plot->mapTo(graph, inPlot);
+    double picked = 0.0;
+    QVERIFY(graph->timeAt(at, &picked));
+    QVERIFY(std::fabs(picked - 1.5) < 0.2);
+    QTest::mouseClick(graph, Qt::LeftButton, {}, at);
+    QVERIFY(window.isReviewing());
+    QVERIFY(std::fabs(window.reviewTime() - 1.5) < 0.2);
+    QCOMPARE(sent.count(), 1);
+    QCOMPARE(sent.first().at(0).toUInt(), 256u);
+    QCOMPARE(value->displayText(), QString("%1.00 rpm").arg(int(std::floor(window.reviewTime() * 10 + 1e-9))));
+    QVERIFY(!graph->timeAt(QPoint(2, 2), &picked)); //the title, not the plot
+
+    //in edit mode a click moves the widget instead
+    window.setEditMode(true);
+    QTest::mouseClick(graph, Qt::LeftButton, {}, at);
+    QCOMPARE(sent.count(), 1);
+    window.setEditMode(false);
+
+    //new frames go back to live values
+    frames << engine(404, 0, 10100000);
+    window.updatedFrames(1);
+    QVERIFY(!window.isReviewing());
+    QCOMPARE(value->displayText(), QString("101.00 rpm"));
+    QVERIFY(!graph->cursorShown());
+
+    //so does Live
+    window.gotCenterTimeID(256, 2.5);
+    QVERIFY(window.isReviewing());
+    window.endReview();
+    QVERIFY(!window.isReviewing());
+    QCOMPARE(value->displayText(), QString("101.00 rpm"));
+
+    //paused, the review stays until unpaused
+    window.setPaused(true);
+    window.gotCenterTimeID(256, 2.5);
+    frames << engine(408, 0, 10200000);
+    window.updatedFrames(1);
+    QVERIFY(window.isReviewing());
+    window.setPaused(false);
+    QVERIFY(!window.isReviewing());
+    QCOMPARE(value->displayText(), QString("102.00 rpm"));
+
+    //not following the cursor: other windows' cursors are ignored, but a click on a graph still works
+    window.setFollowCursor(false);
+    QVERIFY(!QSettings().value("Dashboard/FollowCursor", true).toBool());
+    window.gotCenterTimeID(256, 2.5);
+    QVERIFY(!window.isReviewing());
+    window.setFollowCursor(true);
+}
+
+void TestDashboard::testWindowFastUpdates()
+{
+    DashboardWindow window(&frames, dbc, 1);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    auto *value = qobject_cast<ValueWidget *>(window.addValueForSignal(ref("ENGINE", "RPM")));
+    SignalHub *hub = window.signalHub();
+
+    //off: frames straight from the connections are left to the frame list
+    window.receivedFrames({engine(400, 0, 6000000)}, 5000000);
+    QVERIFY(!hub->value(ref("ENGINE", "RPM")).hasValue);
+
+    window.setFastUpdates(true);
+    QVERIFY(window.isFastUpdates());
+    QVERIFY(QSettings().value("Dashboard/FastUpdates").toBool());
+    //timed like the frame list: the connection's time less the list's offset
+    window.receivedFrames({engine(400, 0, 6000000)}, 5000000);
+    SignalValue v = hub->value(ref("ENGINE", "RPM"));
+    QCOMPARE(v.value, 100.0);
+    QCOMPARE(v.frameTimeUs, qint64(1000000));
+    QCOMPARE(v.updates, quint64(1));
+    QTest::qWait(2 * DashboardWindow::AnimationMs); //repainted with the next animation step
+    QCOMPARE(value->displayText(), QString("100.00 rpm"));
+
+    //the same frame then reaches the frame list: not decoded a second time
+    frames << engine(400, 0, 1000000);
+    window.updatedFrames(1);
+    QCOMPARE(hub->value(ref("ENGINE", "RPM")).updates, quint64(1));
+
+    //paused: nothing from the connections, and the list catches it up afterwards
+    window.setPaused(true);
+    window.receivedFrames({engine(800, 0, 7000000)}, 5000000);
+    QCOMPARE(hub->value(ref("ENGINE", "RPM")).value, 100.0);
+    frames << engine(800, 0, 2000000);
+    window.updatedFrames(1);
+    window.setPaused(false);
+    QCOMPARE(hub->value(ref("ENGINE", "RPM")).value, 200.0);
+
+    //a cleared list still clears the values
+    frames.clear();
+    window.updatedFrames(-1);
+    QVERIFY(!hub->value(ref("ENGINE", "RPM")).hasValue);
+
+    window.setFastUpdates(false);
+    window.receivedFrames({engine(1200, 0, 8000000)}, 5000000);
+    QVERIFY(!hub->value(ref("ENGINE", "RPM")).hasValue);
+}
+
+void TestDashboard::testStatsWidget()
+{
+    for (int i = 0; i <= 10; i++) frames << engine(quint16(i * 40), 0, qint64(i) * 1000000); //0..100 rpm over 10 s
+    DashboardWindow window(&frames, dbc, 1);
+    DashWidgetConfig cfg;
+    cfg.type = "stats";
+    QCOMPARE(cfg.windowSeconds(), 60); //a statistic's default time
+    cfg.signalRefs = {ref("ENGINE", "RPM")};
+    cfg.setWindowSeconds(5);
+    cfg.setRect(QRect(0, 0, 3, 3));
+    auto *stats = qobject_cast<StatsWidget *>(window.addWidget(cfg));
+    QVERIFY(stats);
+    StatsWidget::Stats s = stats->stats(); //the last 5 s: 50..100 rpm
+    QCOMPARE(s.count, 6);
+    QCOMPARE(s.min, 50.0);
+    QCOMPARE(s.max, 100.0);
+    QCOMPARE(s.mean, 75.0);
+    QCOMPARE(stats->statText(75.0), QString("75.00"));
+
+    //reviewing: the 5 s around the moment
+    window.reviewAt(3.0);
+    s = stats->stats();
+    QCOMPARE(s.min, 10.0);
+    QCOMPARE(s.max, 50.0);
+    QCOMPARE(s.count, 5);
+    window.endReview();
+
+    //a statistic is listed among the types, and Properties shows its time
+    QVERIFY(DashWidget::types().contains("stats"));
+    DashWidgetDialog dialog(stats->config(), dbc, window.signalHub(), 1, 12);
+    QVERIFY(dialog.isRowShown("seconds"));
+    QVERIFY(dialog.isRowShown("signal"));
+    QVERIFY(!dialog.isRowShown("signals"));
+    QVERIFY(!dialog.isRowShown("range"));
+    QCOMPARE(dialog.config().windowSeconds(), 5);
+    stats->grab(); //paints without trouble
+}
+
+void TestDashboard::testTableWidget()
+{
+    frames << engine(400, 3, 1000);
+    DashboardWindow window(&frames, dbc, 1);
+    auto *table = qobject_cast<TableWidget *>(window.addWidgetForSignal("table", ref("ENGINE", "RPM")));
+    QVERIFY(table);
+    //dropping signals on a table adds rows
+    window.dropSignalsOn(table, {ref("ENGINE", "Gear"), ref("ENGINE", "Coolant"), ref("MUXED", "SigA"),
+                                 ref("ENGINE", "NoSuch"), ref("ENGINE", "RPM")});
+    QCOMPARE(table->config().signalRefs.count(), 5); //RPM was there already
+    QCOMPARE(table->rowValueText(0), QString("100.00 rpm"));
+    QCOMPARE(table->rowValueText(1), QString("Drive"));
+    QCOMPARE(table->rowValueText(2), QString("90 degC"));
+    QCOMPARE(table->rowValueText(3), QString("—"));
+    QCOMPARE(table->rowValueText(4), QString("not found"));
+
+    DashWidgetDialog dialog(table->config(), dbc, window.signalHub(), 1, 12);
+    QVERIFY(dialog.isRowShown("signals"));
+    QVERIFY(!dialog.isRowShown("signal"));
+    QVERIFY(dialog.isRowShown("unit"));
+    QVERIFY(!dialog.isRowShown("seconds"));
+    QCOMPARE(dialog.config().signalRefs.count(), 5);
+
+    table->resize(300, 300);
+    table->grab();
+    QCOMPARE(table->rowsShown(), 5);
+    table->resize(300, 70); //too short for all of them: the last row says how many more
+    table->grab();
+    QVERIFY(table->rowsShown() < 5);
+}
+
+void TestDashboard::testDerivedDialog()
+{
+    //tying the names in a formula to signals
+    DerivedSignal d;
+    d.expression = "RPM * 2 + ENGINE.Gear";
+    QString error;
+    QVERIFY(DerivedSignalsDialog::bindInputs(d, dbc, &error));
+    QCOMPARE(d.inputs.count(), 2);
+    QCOMPARE(d.inputs[0].name, QString("RPM"));
+    QCOMPARE(d.inputs[0].ref, ref("ENGINE", "RPM"));
+    QCOMPARE(d.inputs[1].ref, ref("ENGINE", "Gear"));
+    DerivedSignal unknown;
+    unknown.expression = "Speed * 2";
+    QVERIFY(!DerivedSignalsDialog::bindInputs(unknown, dbc, &error));
+    QVERIFY(error.contains("Speed"));
+
+    //a second file with another RPM: the name alone is ambiguous, Message.Signal isn't, and names already tied stay
+    QString path = dir.filePath("dash_gearbox.dbc");
+    QFile file(path);
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    file.write("VERSION \"\"\n\nBU_: ECU\n\nBO_ 768 GEARBOX: 8 ECU\n SG_ RPM : 0|16@1+ (1,0) [0|8000] \"rpm\" Vector__XXX\n");
+    file.close();
+    QVERIFY(dbc->loadDBCFile(path));
+    DerivedSignal ambiguous;
+    ambiguous.expression = "RPM";
+    QVERIFY(!DerivedSignalsDialog::bindInputs(ambiguous, dbc, &error));
+    QVERIFY(error.contains("ENGINE.RPM") && error.contains("GEARBOX.RPM"));
+    ambiguous.expression = "GEARBOX.RPM - ENGINE.RPM";
+    QVERIFY(DerivedSignalsDialog::bindInputs(ambiguous, dbc, &error));
+    QCOMPARE(ambiguous.inputs[0].ref.message, QString("GEARBOX"));
+    QVERIFY(DerivedSignalsDialog::bindInputs(d, dbc, &error)); //RPM was tied to ENGINE's already
+
+    DerivedSignalsDialog dialog({}, dbc);
+    QCOMPARE(dialog.count(), 0);
+    QVERIFY(dialog.errorText().isEmpty());
+    dialog.addDerived();
+    QCOMPARE(dialog.count(), 1);
+    dialog.setName("Power");
+    dialog.insertSignal(ref("ENGINE", "RPM")); //ambiguous by name alone, so written as Message.Signal
+    QCOMPARE(dialog.derivedSignals().first().expression, QString("ENGINE.RPM"));
+    dialog.setFormula("ENGINE.RPM * Torque / 9549");
+    dialog.setUnit("kW");
+    QVERIFY(dialog.statusText().contains("Uses"));
+    QVERIFY(dialog.statusText().contains("Torque"));
+    QVERIFY(dialog.errorText().isEmpty());
+    DerivedSignal power = dialog.derivedSignals().first();
+    QCOMPARE(power.name, QString("Power"));
+    QCOMPARE(power.unit, QString("kW"));
+    QCOMPARE(power.inputs.count(), 2);
+    QCOMPARE(power.inputs[1].ref, ref("ENGINE", "Torque"));
+
+    dialog.addDerived();
+    dialog.setName("Power");
+    QVERIFY(dialog.errorText().contains("Two"));
+    dialog.setName("Spare");
+    QVERIFY(dialog.errorText().contains("Spare")); //no formula yet
+    dialog.setFormula("RPM +");
+    QVERIFY(dialog.errorText().contains("Spare"));
+    QVERIFY(!dialog.statusText().isEmpty());
+    dialog.setFormula("Torque * 2");
+    dialog.setRange(true, 10, 5);
+    QVERIFY(dialog.errorText().contains("Max"));
+    dialog.setRange(true, 0, 500);
+    QVERIFY(dialog.errorText().isEmpty());
+    dialog.removeCurrent();
+    QCOMPARE(dialog.count(), 1);
+
+    //renaming one that was there when the dialog opened
+    DerivedSignalsDialog edit({power}, dbc);
+    QVERIFY(edit.renames().isEmpty());
+    edit.selectRow(0);
+    edit.setName("Engine power");
+    QCOMPARE(edit.renames().value("Power"), QString("Engine power"));
+}
+
+void TestDashboard::testWindowDerived()
+{
+    frames << engineTorque(3000, 200, 1000);
+    DashboardWindow window(&frames, dbc, 1);
+    const DerivedSignal power = powerSignal(ref("ENGINE", "RPM"), ref("ENGINE", "Torque"));
+    window.setDerivedSignals({power});
+    QVERIFY(window.isDirty());
+    QCOMPARE(window.derivedSignals(), QList<DerivedSignal>({power}));
+    auto *value = qobject_cast<ValueWidget *>(window.addValueForSignal(power.ref()));
+    QCOMPARE(value->displayText(), QString("62.83 kW"));
+    QVERIFY(value->titleText() == "Power");
+
+    //the Signals panel lists it, to drag onto a page
+    QTreeWidgetItem *derivedRoot = window.signalsPanel()->derivedItem();
+    QVERIFY(derivedRoot);
+    QCOMPARE(derivedRoot->childCount(), 1);
+    QCOMPARE(SignalTreeView::refFromItem(derivedRoot->child(0)), power.ref());
+
+    //saved with the dashboard, its inputs' DBC file named
+    QString path = dir.filePath("derived.sdash");
+    QString error;
+    QVERIFY(window.saveFile(path, &error));
+    DashLayout loaded;
+    QVERIFY(loaded.load(path, &error));
+    QCOMPARE(loaded.derived, QList<DerivedSignal>({power}));
+    QCOMPARE(loaded.usedDbcFiles(), QStringList({dbcName}));
+    QCOMPARE(loaded.pages.first().widgets.first().signalRefs.first(), power.ref());
+    QFile saved(path);
+    QVERIFY(saved.open(QIODevice::ReadOnly));
+    QJsonObject root = QJsonDocument::fromJson(saved.readAll()).object();
+    QCOMPARE(root.value("derived").toArray().first().toObject().value("expression").toString(), power.expression);
+    QCOMPARE(root.value("pages").toArray().first().toObject().value("widgets").toArray().first().toObject()
+                 .value("signals").toArray().first().toObject().value("derived").toString(), QString("Power"));
+
+    DashboardWindow again(&frames, dbc, 1);
+    QVERIFY(again.openFile(path, &error));
+    QCOMPARE(again.derivedSignals().count(), 1);
+    auto *reopened = qobject_cast<ValueWidget *>(again.canvas()->dashWidgets().first());
+    QCOMPARE(reopened->displayText(), QString("62.83 kW"));
+
+    //renamed: the widget follows it
+    DerivedSignal renamed = power;
+    renamed.name = "Engine power";
+    window.setDerivedSignals({renamed}, {{"Power", "Engine power"}});
+    QCOMPARE(value->config().signalRefs.first(), renamed.ref());
+    QCOMPARE(value->displayText(), QString("62.83 kW"));
+
+    //deleted: the widget says so, and the status line names it
+    window.setDerivedSignals({});
+    QVERIFY(!value->primaryValue().found);
+    QVERIFY(value->isMissing());
+    QVERIFY(window.statusText().contains("Engine power"));
+}
+
+void TestDashboard::testScreenshotPhase4()
+{
+    for (int i = 0; i <= 120; i++)
+    {
+        double t = i * 0.25;
+        frames << engineTorque(3000 + 2500 * std::sin(t / 3.0) + 400 * std::sin(t * 1.7), 120 + 90 * std::cos(t / 2.0),
+                               qint64(t * 1e6));
+    }
+    DashboardWindow window(&frames, dbc, 1);
+    window.resize(1200, 640);
+    window.setSignalsPanelVisible(true);
+    window.renamePage(0, "Review");
+    window.setDerivedSignals({powerSignal(ref("ENGINE", "RPM"), ref("ENGINE", "Torque"))});
+
+    DashWidgetConfig graph;
+    graph.type = "graph";
+    graph.setRect(QRect(0, 0, 8, 4));
+    graph.title = "Engine speed and power";
+    graph.signalRefs = {ref("ENGINE", "RPM"), SignalRef::derivedSignal("Power")};
+    window.addWidget(graph);
+    DashWidgetConfig gauge;
+    gauge.type = "gauge";
+    gauge.setRect(QRect(8, 0, 4, 4));
+    gauge.signalRefs = {SignalRef::derivedSignal("Power")};
+    gauge.setRange(0, 160);
+    gauge.setDecimals(1);
+    window.addWidget(gauge);
+    DashWidgetConfig stats;
+    stats.type = "stats";
+    stats.setRect(QRect(0, 4, 4, 3));
+    stats.signalRefs = {ref("ENGINE", "RPM")};
+    stats.setDecimals(0);
+    stats.setWindowSeconds(20);
+    window.addWidget(stats);
+    DashWidgetConfig table;
+    table.type = "table";
+    table.setRect(QRect(4, 4, 4, 3));
+    table.title = "Engine";
+    table.signalRefs = {ref("ENGINE", "RPM"), ref("ENGINE", "Torque"), ref("ENGINE", "Coolant"), ref("ENGINE", "Gear"),
+                        SignalRef::derivedSignal("Power")};
+    window.addWidget(table);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    window.gotCenterTimeID(256, 18.0);
+    QVERIFY(window.isReviewing());
+    QTest::qWait(250); //the throttled graph replot
+    const QString shots = qEnvironmentVariable("SAVVYCAN_SCREENSHOTS");
+    if (!shots.isEmpty()) window.grab().save(shots + "/dashboard-phase4.png");
 }
 
 QTEST_MAIN(TestDashboard)

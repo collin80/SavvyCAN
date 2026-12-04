@@ -2,12 +2,15 @@
 #include "dashboardcanvas.h"
 #include "dashwidget.h"
 #include "dashwidgetdialog.h"
+#include "deriveddialog.h"
 #include "signalhub.h"
 #include "signalpickerdialog.h"
 #include "dbc/dbchandler.h"
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QHBoxLayout>
 #include <QHideEvent>
+#include <QPushButton>
 #include <QInputDialog>
 #include <QKeyEvent>
 #include <QLabel>
@@ -21,6 +24,7 @@
 #include <QToolBar>
 #include <QToolButton>
 #include <QVBoxLayout>
+#include <cmath>
 
 namespace {
 QString tabLabel(const QString &name)
@@ -68,11 +72,29 @@ DashboardWindow::DashboardWindow(const QVector<CommFrame> *frames, DBCHandler *h
     signalsAction->setCheckable(true);
     signalsAction->setToolTip(tr("Show the loaded DBC files' signals, to drag onto the page"));
     connect(signalsAction, &QAction::toggled, this, &DashboardWindow::setSignalsPanelVisible);
+    QAction *derivedAction = toolbar->addAction(tr("Derived..."), this, &DashboardWindow::editDerivedSignals);
+    derivedAction->setToolTip(tr("Signals worked out from others with a formula, such as power from voltage and current"));
     toolbar->addSeparator();
     pauseAction = toolbar->addAction(tr("Pause"));
     pauseAction->setCheckable(true);
     pauseAction->setToolTip(tr("Freeze the values; capture carries on"));
     connect(pauseAction, &QAction::toggled, this, &DashboardWindow::setPaused);
+    auto *optionsButton = new QToolButton(toolbar);
+    optionsButton->setText(tr("Options"));
+    optionsButton->setPopupMode(QToolButton::InstantPopup);
+    auto *optionsMenu = new QMenu(optionsButton);
+    followAction = optionsMenu->addAction(tr("Follow the Time Cursor"));
+    followAction->setCheckable(true);
+    followAction->setToolTip(tr("Show the values at the frame picked in the frame list (double-click) or a graph "
+                                "window"));
+    connect(followAction, &QAction::toggled, this, &DashboardWindow::setFollowCursor);
+    fastAction = optionsMenu->addAction(tr("Fast Updates"));
+    fastAction->setCheckable(true);
+    fastAction->setToolTip(tr("Update as frames arrive (about 50 times a second) instead of 4 times a second"));
+    connect(fastAction, &QAction::toggled, this, &DashboardWindow::setFastUpdates);
+    optionsMenu->setToolTipsVisible(true);
+    optionsButton->setMenu(optionsMenu);
+    toolbar->addWidget(optionsButton);
     auto *spacer = new QWidget(toolbar);
     spacer->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
     toolbar->addWidget(spacer);
@@ -82,6 +104,24 @@ DashboardWindow::DashboardWindow(const QVector<CommFrame> *frames, DBCHandler *h
     fullScreenAction->setToolTip(tr("Fill the screen (F11; Esc to leave)"));
     toolbar->addAction(tr("Help"), this, [this]() { if (helpCallback) helpCallback(); });
     vbox->addWidget(toolbar);
+
+    reviewBanner = new QFrame(this);
+    reviewBanner->setAutoFillBackground(true);
+    QPalette bannerPalette = reviewBanner->palette();
+    QColor bannerColour = bannerPalette.color(QPalette::Highlight);
+    bannerColour.setAlphaF(0.18);
+    bannerPalette.setColor(QPalette::Window, bannerColour);
+    reviewBanner->setPalette(bannerPalette);
+    auto *bannerLayout = new QHBoxLayout(reviewBanner);
+    bannerLayout->setContentsMargins(8, 3, 4, 3);
+    reviewLabel = new QLabel(reviewBanner);
+    auto *liveButton = new QPushButton(tr("Live"), reviewBanner);
+    liveButton->setToolTip(tr("Back to the newest values"));
+    bannerLayout->addWidget(reviewLabel, 1);
+    bannerLayout->addWidget(liveButton);
+    connect(liveButton, &QPushButton::clicked, this, &DashboardWindow::endReview);
+    reviewBanner->hide();
+    vbox->addWidget(reviewBanner);
 
     splitter = new QSplitter(Qt::Horizontal, this);
     signalPanel = new QWidget(splitter);
@@ -124,7 +164,7 @@ DashboardWindow::DashboardWindow(const QVector<CommFrame> *frames, DBCHandler *h
     statusLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
     vbox->addWidget(statusLabel);
 
-    connect(hub, &SignalHub::valuesChanged, this, &DashboardWindow::repaintWidgets);
+    connect(hub, &SignalHub::valuesChanged, this, &DashboardWindow::valuesChanged);
     connect(hub, &SignalHub::signalsResolved, this, [this]() { repaintWidgets(); updateStatus(); });
     connect(&refreshTimer, &QTimer::timeout, this, &DashboardWindow::refresh);
     refreshTimer.setInterval(RefreshMs);
@@ -137,6 +177,8 @@ DashboardWindow::DashboardWindow(const QVector<CommFrame> *frames, DBCHandler *h
     QByteArray split = settings.value("Dashboard/Splitter").toByteArray();
     if (!split.isEmpty()) splitter->restoreState(split);
     setSignalsPanelVisible(settings.value("Dashboard/SignalsPanel", false).toBool());
+    setFollowCursor(settings.value("Dashboard/FollowCursor", true).toBool());
+    setFastUpdates(settings.value("Dashboard/FastUpdates", false).toBool());
 
     setDashLayout(DashLayout::blank());
     QString last = settings.value("Dashboard/LastFile").toString();
@@ -302,11 +344,16 @@ DashWidget *DashboardWindow::createWidget(const DashWidgetConfig &config, Dashbo
     connect(widget, &DashWidget::propertiesRequested, this, &DashboardWindow::editWidget);
     connect(widget, &DashWidget::duplicateRequested, this, &DashboardWindow::duplicateWidget);
     connect(widget, &DashWidget::deleteRequested, this, &DashboardWindow::removeWidget);
+    connect(widget, &DashWidget::timeClicked, this, [this](double seconds, quint32 id) {
+        reviewAt(seconds);
+        emit sendCenterTimeID(id, seconds); //the frame list picks the frame there
+    });
     return widget;
 }
 
 void DashboardWindow::stepAnimations(qint64 ms)
 {
+    if (repaintPending) repaintWidgets(); //fast updates: new values since the last step
     DashboardCanvas *shown = canvas();
     for (int i = 0; i < pageCount(); i++)
     {
@@ -337,6 +384,11 @@ void DashboardWindow::setDashLayout(const DashLayout &newLayout)
         tabs->removeTab(0);
         delete page;
     }
+    //the formulas first, so widgets showing derived signals find them
+    hub->setDerivedSignals(layout.derived);
+    signalTree->setDerivedSignals(layout.derived);
+    reviewing = false;
+    updateReviewBanner();
     for (const DashPage &page : layout.pages) createPage(page);
     tabs->setCurrentIndex(0);
     reloadValues();
@@ -430,7 +482,7 @@ void DashboardWindow::dropSignalsOn(DashWidget *widget, const QList<SignalRef> &
 {
     DashboardCanvas *page = canvasOf(widget);
     if (!page) return;
-    if (widget->config().type == "graph")
+    if (widget->config().type == "graph" || widget->config().type == "table")
     {
         DashWidgetConfig cfg = widget->config();
         for (const SignalRef &ref : refs)
@@ -453,6 +505,7 @@ void DashboardWindow::removeWidget(DashWidget *widget)
 void DashboardWindow::addOfType(const QString &type)
 {
     SignalPickerDialog picker(dbcHandler, this);
+    picker.setDerivedSignals(layout.derived);
     picker.setWindowTitle(tr("Choose a Signal for the %1").arg(DashWidget::typeName(type)));
     if (picker.exec() != QDialog::Accepted) return;
     SignalRef ref = picker.selected();
@@ -476,6 +529,7 @@ void DashboardWindow::editWidget(DashWidget *widget)
     DashboardCanvas *page = canvasOf(widget);
     if (!page) return;
     DashWidgetDialog dialog(widget->config(), dbcHandler, hub, numBuses, page->columns(), this);
+    dialog.setDerivedSignals(layout.derived);
     QList<QRect> others;
     for (DashWidget *w : page->dashWidgets())
         if (w != widget) others.append(w->config().rect());
@@ -500,7 +554,7 @@ DashWidget *DashboardWindow::applyConfig(DashWidget *widget, const DashWidgetCon
     else widget->setConfig(changed);
     page->relayout();
     setDirty(true);
-    if (signalsChanged || changed.type == "graph") reloadValues();
+    if (signalsChanged || changed.type == "graph" || changed.type == "stats") reloadValues(); //history to fill
     updateStatus();
     return widget;
 }
@@ -610,15 +664,22 @@ void DashboardWindow::setPaused(bool pause)
     if (paused == pause) return;
     paused = pause;
     if (pauseAction->isChecked() != pause) pauseAction->setChecked(pause);
-    if (!paused) reloadValues(); //catch up with what came in meanwhile
+    if (!paused)
+    {
+        //catch up with what came in meanwhile; a review ends, since values move on again
+        reviewing = false;
+        updateReviewBanner();
+        reloadValues();
+    }
     updateStatus();
 }
 
 void DashboardWindow::reloadValues()
 {
     reloadPending = false;
-    if (modelFrames) hub->reloadFromFrames(*modelFrames);
-    else hub->clearValues();
+    if (!modelFrames) hub->clearValues();
+    else if (reviewing) hub->reviewFrames(*modelFrames, qint64(std::llround(reviewSeconds * 1e6)));
+    else hub->reloadFromFrames(*modelFrames);
     repaintWidgets();
 }
 
@@ -631,15 +692,127 @@ void DashboardWindow::updatedFrames(int numFrames)
         reloadPending = true;
         return;
     }
+    if (reviewing && numFrames != 0)
+    {
+        //new frames, or the list cleared or replaced: back to live values
+        reviewing = false;
+        updateReviewBanner();
+        reloadValues();
+        return;
+    }
     if (reloadPending) reloadValues();
+    else if (fastUpdates && numFrames > 0) return; //receivedFrames() decoded them as they came
     else hub->framesUpdated(*modelFrames, numFrames);
+}
+
+void DashboardWindow::receivedFrames(const QVector<CommFrame> &frames, qint64 offsetUs)
+{
+    if (!fastUpdates || !modelFrames || frames.isEmpty()) return;
+    if (paused || !isVisible() || reviewing || reloadPending) return; //updatedFrames() catches up from the list
+    hub->processFrames(frames, 0, int(frames.count()), offsetUs);
+}
+
+void DashboardWindow::setFastUpdates(bool on)
+{
+    if (fastAction->isChecked() != on) fastAction->setChecked(on);
+    if (fastUpdates == on) return;
+    fastUpdates = on;
+    QSettings().setValue("Dashboard/FastUpdates", on);
+    //anything between the last list update and now would be missed or decoded twice: start from the list
+    if (isVisible()) reloadValues();
+}
+
+void DashboardWindow::gotCenterTimeID(uint32_t id, double seconds)
+{
+    Q_UNUSED(id); //the dashboard shows every signal at that moment, not just that frame's
+    if (followCursor) reviewAt(seconds);
+}
+
+void DashboardWindow::setFollowCursor(bool on)
+{
+    if (followAction->isChecked() != on) followAction->setChecked(on);
+    followCursor = on;
+    QSettings().setValue("Dashboard/FollowCursor", on);
+}
+
+void DashboardWindow::reviewAt(double seconds)
+{
+    if (!modelFrames || !std::isfinite(seconds)) return;
+    reviewing = true;
+    reviewSeconds = seconds;
+    reloadPending = false;
+    updateReviewBanner();
+    reloadValues();
+}
+
+void DashboardWindow::endReview()
+{
+    if (!reviewing) return;
+    reviewing = false;
+    updateReviewBanner();
+    reloadValues();
+}
+
+QString DashboardWindow::reviewText() const
+{
+    if (!reviewing) return QString();
+    return tr("Showing the log at %1 s. Click a graph for another moment; new frames or Live go back to the "
+              "newest values.").arg(reviewSeconds, 0, 'f', 3);
+}
+
+void DashboardWindow::updateReviewBanner()
+{
+    reviewLabel->setText(reviewText());
+    reviewBanner->setVisible(reviewing);
+}
+
+void DashboardWindow::valuesChanged()
+{
+    //fast updates bring values up to 50 times a second: repaint with the next animation step instead
+    if (fastUpdates && animationTimer.isActive()) repaintPending = true;
+    else repaintWidgets();
 }
 
 void DashboardWindow::repaintWidgets()
 {
+    repaintPending = false;
     //only the page on show; another page's widgets catch up when it's picked
     if (DashboardCanvas *page = canvas())
         for (DashWidget *w : page->dashWidgets()) w->refreshValues();
+}
+
+void DashboardWindow::setDerivedSignals(const QList<DerivedSignal> &list, const QHash<QString, QString> &renames)
+{
+    layout.derived = list;
+    hub->setDerivedSignals(list);
+    signalTree->setDerivedSignals(list);
+    //widgets showing a renamed derived signal show it under its new name
+    if (!renames.isEmpty())
+    {
+        for (DashWidget *widget : allWidgets())
+        {
+            DashWidgetConfig cfg = widget->config();
+            bool changed = false;
+            for (SignalRef &ref : cfg.signalRefs)
+            {
+                if (!ref.derived || !renames.contains(ref.signal)) continue;
+                ref = SignalRef::derivedSignal(renames.value(ref.signal));
+                changed = true;
+            }
+            if (changed) widget->setConfig(cfg);
+        }
+    }
+    setDirty(true);
+    reloadValues();
+    updateStatus();
+}
+
+void DashboardWindow::editDerivedSignals()
+{
+    DerivedSignalsDialog dialog(layout.derived, dbcHandler, this);
+    if (dialog.exec() != QDialog::Accepted) return;
+    if (dialog.derivedSignals() == layout.derived) return;
+    setDerivedSignals(dialog.derivedSignals(), dialog.renames());
 }
 
 void DashboardWindow::refresh()
@@ -666,8 +839,14 @@ QString DashboardWindow::statusText() const
         parts << tr("Not loaded: %1. Load it in File > DBC File Manager.").arg(notLoaded.join(", "));
 
     QStringList missing;
+    QStringList badFormulas;
     for (const SignalRef &ref : hub->missingSignals())
     {
+        if (ref.derived)
+        {
+            badFormulas << tr("%1: %2.").arg(ref.signal, hub->problem(ref));
+            continue;
+        }
         bool fileLoaded = dbcHandler && dbcHandler->getFileByName(ref.file);
         if (fileLoaded && !missing.contains(ref.signal)) missing << ref.signal;
     }
@@ -676,6 +855,8 @@ QString DashboardWindow::statusText() const
         missing.sort();
         parts << tr("Not in the loaded DBC files: %1.").arg(missing.join(", "));
     }
+    badFormulas.sort();
+    parts << badFormulas;
     return parts.join("  ");
 }
 

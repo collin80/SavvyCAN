@@ -13,16 +13,23 @@ class DBC_SIGNAL;
 //A DBC signal named the way a dashboard file stores it: by file, message and signal name, never by pointer.
 //DBC_SIGNAL pointers die when a DBC is removed, reloaded or edited, so they're looked up again each time
 //they're needed (see resolveSignal).
+//
+//Or a derived signal: one the dashboard works out from others with a formula, named by signal alone.
 struct SignalRef
 {
     QString file;    //DBC file name with its extension, as the DBC Manager lists it
     QString message; //message name (matched without regard to case, as DBCMessageHandler does)
-    QString signal;  //signal name (exact)
+    QString signal;  //signal name (exact); a derived signal's name
     int bus = -1;    //-1: the bus the DBC file is attached to; 0 and up: only frames from that bus
+    bool derived = false; //defined in the dashboard file, not in a DBC (file, message and bus unused)
 
-    bool isValid() const { return !file.isEmpty() && !message.isEmpty() && !signal.isEmpty(); }
+    static SignalRef derivedSignal(const QString &name);
+    bool isValid() const
+    {
+        return derived ? !signal.isEmpty() : (!file.isEmpty() && !message.isEmpty() && !signal.isEmpty());
+    }
     QString displayName() const; //"Signal" for titles
-    QString fullName() const;    //"file / message / signal" plus the bus when one is set
+    QString fullName() const;    //"file / message / signal" plus the bus when one is set; "Derived / name"
 
     QJsonObject toJson() const;
     static SignalRef fromJson(const QJsonObject &obj);

@@ -189,6 +189,7 @@ DashWidgetDialog::DashWidgetDialog(const DashWidgetConfig &config, DBCHandler *h
     rows["signals"] = listRow;
     connect(addSignal, &QPushButton::clicked, this, [this]() {
         SignalPickerDialog picker(dbcHandler, this);
+        picker.setDerivedSignals(derivedList);
         if (picker.exec() != QDialog::Accepted || !picker.selected().isValid()) return;
         SignalRef ref = picker.selected();
         if (!graphSignals.contains(ref)) graphSignals.append(ref);
@@ -384,18 +385,20 @@ void DashWidgetDialog::updateRows()
     const QString type = currentType();
     const bool dial = type == "gauge" || type == "bar";
     const bool graph = type == "graph";
-    //a graph shows a list of signals; carry the signal across when switching to or from one
-    if (graph && graphSignals.isEmpty() && signal.isValid())
+    const bool multi = graph || type == "table";
+    //a graph or table shows a list of signals; carry the signal across when switching to or from one
+    if (multi && graphSignals.isEmpty() && signal.isValid())
     {
         SignalRef plain = signal;
         plain.bus = -1;
         graphSignals.append(plain);
         updateSignalList();
     }
-    if (!graph && !signal.isValid() && !graphSignals.isEmpty()) signal = graphSignals.first();
-    form->setRowVisible(rows["signal"], !graph);
-    form->setRowVisible(rows["signals"], graph);
-    form->setRowVisible(rows["seconds"], graph);
+    if (!multi && !signal.isValid() && !graphSignals.isEmpty()) signal = graphSignals.first();
+    form->setRowVisible(rows["signal"], !multi);
+    form->setRowVisible(rows["signals"], multi);
+    form->setRowVisible(rows["seconds"], graph || type == "stats");
+    if (!original.extra.contains("seconds")) secondsSpin->setValue(type == "stats" ? 60 : 30); //each type's default
     form->setRowVisible(rows["decimals"], true);
     form->setRowVisible(rows["unit"], !graph);
     form->setRowVisible(rows["zones"], !graph);
@@ -438,6 +441,7 @@ void DashWidgetDialog::setSignal(const SignalRef &ref)
 void DashWidgetDialog::chooseSignal()
 {
     SignalPickerDialog picker(dbcHandler, this);
+    picker.setDerivedSignals(derivedList);
     picker.setCurrent(signal);
     if (picker.exec() != QDialog::Accepted) return;
     SignalRef chosen = picker.selected();
@@ -490,7 +494,8 @@ void DashWidgetDialog::updateSignal()
         maxSpin->setValue(hi);
     }
     zoneEdit->setRangeHint(lo, hi);
-    buttons->button(QDialogButtonBox::Ok)->setEnabled(graph ? !graphSignals.isEmpty() : signal.isValid());
+    const bool multi = graph || currentType() == "table";
+    buttons->button(QDialogButtonBox::Ok)->setEnabled(multi ? !graphSignals.isEmpty() : signal.isValid());
 }
 
 DashWidgetConfig DashWidgetDialog::config() const
@@ -500,23 +505,26 @@ DashWidgetConfig DashWidgetDialog::config() const
     cfg.type = type;
     const int bus = busBox->currentData().toInt();
     cfg.signalRefs.clear();
-    if (type == "graph")
+    if (type == "graph" || type == "table")
     {
         for (SignalRef ref : graphSignals)
         {
-            ref.bus = bus;
+            if (!ref.derived) ref.bus = bus;
             cfg.signalRefs.append(ref);
         }
-        cfg.setWindowSeconds(secondsSpin->value());
-        if (rangeAuto->isChecked()) cfg.clearRange();
-        else cfg.setRange(minSpin->value(), maxSpin->value());
     }
     else
     {
         SignalRef ref = signal;
-        ref.bus = bus;
+        if (!ref.derived) ref.bus = bus;
         if (ref.isValid()) cfg.signalRefs.append(ref);
     }
+    if (type == "graph")
+    {
+        if (rangeAuto->isChecked()) cfg.clearRange();
+        else cfg.setRange(minSpin->value(), maxSpin->value());
+    }
+    if (type == "graph" || type == "stats") cfg.setWindowSeconds(secondsSpin->value());
     cfg.title = titleEdit->text().trimmed();
     cfg.setDecimals(decimalsSpin->value());
     cfg.setShowUnit(unitCheck->isChecked());

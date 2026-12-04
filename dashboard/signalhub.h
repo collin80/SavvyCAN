@@ -10,6 +10,8 @@
 #include <QVector>
 #include <functional>
 #include "can_structs.h"
+#include "dashexpr.h"
+#include "dashlayout.h"
 #include "signalref.h"
 
 //What a widget needs to know about a signal's definition, copied from the DBC each time the signals are
@@ -29,11 +31,12 @@ struct SignalInfo
     bool hasValueTable = false; //integer values with names (VAL_)
     quint32 messageId = 0;
     int fileBus = -1;           //the bus the DBC file is attached to
+    QString formula;            //a derived signal's
 };
 
 struct SignalValue
 {
-    bool found = false;     //the signal is in a loaded DBC file
+    bool found = false;     //the signal is in a loaded DBC file (a derived one: its formula and inputs are good)
     bool hasValue = false;  //decoded at least once since the frames were last cleared
     double value = 0.0;
     QString text;           //the value-table name, or a string signal's text; empty otherwise
@@ -46,6 +49,9 @@ struct SignalValue
 //Decodes frames for the signals a dashboard shows and keeps each one's latest value. One per Dashboard
 //window. Signals are looked up by name at the start of every batch of frames, so a DBC that was removed,
 //reloaded or edited in between can never leave a stale pointer behind.
+//
+//Derived signals are worked out here too, every time one of their inputs gets a new value. The hub decodes
+//their inputs itself, whether or not a widget shows them.
 class SignalHub : public QObject
 {
     Q_OBJECT
@@ -56,18 +62,28 @@ public:
     void addSignal(const SignalRef &ref);
     void removeSignal(const SignalRef &ref);
     void clearSignals();
-    QList<SignalRef> signalRefs() const { return entries.keys(); }
+    QList<SignalRef> signalRefs() const; //what the widgets show (not the inputs only derived signals use)
+
+    //the dashboard's derived signals; widgets show them by SignalRef::derivedSignal(name)
+    void setDerivedSignals(const QList<DerivedSignal> &list);
+    QList<DerivedSignal> derivedSignals() const;
 
     SignalValue value(const SignalRef &ref) const;
     bool isStale(const SignalRef &ref, int staleMs) const;
-    QList<SignalRef> missingSignals() const; //not in any loaded DBC file
+    QList<SignalRef> missingSignals() const; //shown by a widget, and not in any loaded DBC file (or a bad formula)
+    QString problem(const SignalRef &ref) const; //why it can't have a value (not in the DBC files, bad formula); empty if fine
 
     //MainWindow::framesUpdated: a count of new frames at the end of the list, -1 all cleared, -2 all replaced
     void framesUpdated(const QVector<CommFrame> &frames, int numFrames);
-    //decode frames [from, to) in order, as they arrive
-    void processFrames(const QVector<CommFrame> &frames, int from, int to);
+    //decode frames [from, to) in order, as they arrive. offsetUs is taken off each timestamp: frames straight
+    //from the connections carry their own time, the frame list the time since the capture started.
+    void processFrames(const QVector<CommFrame> &frames, int from, int to, qint64 offsetUs = 0);
     //the whole list changed: start again from the newest frames, walking back only until every signal has a value
     void reloadFromFrames(const QVector<CommFrame> &frames);
+    //log review: the values at a moment in the list (each signal's last value at or before it), and graphs'
+    //history around it. Ends with the next reloadFromFrames() or new frames.
+    void reviewFrames(const QVector<CommFrame> &frames, qint64 atUs);
+    bool isReviewing() const { return reviewing; }
     void clearValues();
 
     //look every signal up again; emits signalsResolved() when which ones are missing changed
@@ -77,9 +93,11 @@ public:
     //The history only fills from frames that arrive afterwards or from the next reloadFromFrames().
     void requestHistory(const SignalRef &ref, int ms);
     void releaseHistory(const SignalRef &ref, int ms);
-    //(frame time in seconds, value), oldest first, within the requested time of the newest frame
+    //(frame time in seconds, value), oldest first: the requested time up to the newest frame, or when reviewing,
+    //the requested time centred on the moment reviewed
     QVector<QPointF> history(const SignalRef &ref) const;
     int historyMs(const SignalRef &ref) const;
+    //the newest frame's time; when reviewing, the moment reviewed
     qint64 newestFrameTimeUs() const { return newestFrameUs; }
 
     void setClock(std::function<qint64()> clock) { msClock = std::move(clock); } //for tests
@@ -91,10 +109,12 @@ signals:
 private:
     struct Entry
     {
-        int users = 0;
+        int users = 0;                //widgets showing it
+        int inputUsers = 0;           //derived signals working it out from it
         SignalValue value;
         QList<int> historyRequests;
-        int historyMs = 0;            //the longest request
+        int inputHistoryMs = 0;       //the longest history a derived signal using it keeps
+        int historyMs = 0;            //the longest of both
         QVector<QPointF> history;     //points before historyStart are old and waiting to be dropped
         int historyStart = 0;
     };
@@ -103,6 +123,13 @@ private:
         SignalRef ref;
         ResolvedSignal resolved;
         int bus = -1; //-1: any bus
+    };
+    struct Derived
+    {
+        DerivedSignal def;
+        DashExpression expr;
+        QString error;             //the formula doesn't parse, or a name in it isn't tied to a signal
+        QVector<SignalRef> inputs; //in the order of expr.variables()
     };
 
     //calls found(route, value, text) for every subscribed signal the frame carries
@@ -115,11 +142,24 @@ private:
     void clearHistories();
     static constexpr qint64 BackJumpUs = 1000000;
     int maxHistoryMs() const;
+    static void updateHistoryMs(Entry &entry);
     qint64 now() const;
     static qint64 frameTimeUs(const CommFrame &frame);
 
+    //latest values from frames [0, end) walking back from end; history from [sinceJump, historyEnd), each signal
+    //keeping the points within its own time of newestFrameUs (before it, or centred on it when reviewing).
+    //True when any signal got a value.
+    bool walkBack(const QVector<CommFrame> &frames, int end, int historyEnd, int sinceJump);
+    void syncInputs(); //derived signals' inputs into entries, counted, with the history they need
+    bool evaluateDerived(const QString &name, qint64 frameUs, bool withHistory);
+    void rebuildDerived(); //after a reload: latest values and history from the inputs'
+    qint64 historyFromUs(int ms) const; //the oldest a history of ms keeps
+    qint64 historyToUs(int ms) const;   //the newest
+
     DBCHandler *dbcHandler;
     QHash<SignalRef, Entry> entries;
+    QHash<QString, Derived> derived;
+    QMultiHash<SignalRef, QString> dependents; //input -> the derived signals shown that use it
 
     //rebuilt by resolve(); the pointers in it are only used inside one call
     QVector<Route> routes;
@@ -127,7 +167,8 @@ private:
     QVector<int> otherRoutes;             //J1939 and GMLAN files: their own matching decides
 
     qint64 newestFrameUs = 0;
-    bool live = false; //values came in frame by frame (capture or playback), not from a list loaded at once
+    bool live = false;      //values came in frame by frame (capture or playback), not from a list loaded at once
+    bool reviewing = false; //showing a moment in the list (newestFrameUs is that moment)
     QElapsedTimer elapsed;
     std::function<qint64()> msClock;
 };

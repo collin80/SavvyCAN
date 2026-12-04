@@ -13,7 +13,7 @@ each showing one or more DBC signals, and saves the layout to a file so it can b
 | 1: window, signal hub, value widget, save and load | Built on `dashboard-phase1` (2026-11-29): `TestDashboard` 37/37 under ASan/UBSan in the `savvycan-test:qt6.10` image; not yet tried on Windows or with a live bus |
 | 2: gauge, bar and indicator widgets, properties dialog, colour zones | Built on `dashboard-phase2-widgets` (2026-11-29, stacked on phase 1): `TestDashboard` 56/56 under ASan/UBSan; not yet tried on Windows or with a live bus |
 | 3: live graph widget, drag and resize edit mode, pages | Built on `dashboard-phase3-layout` (2026-11-29, stacked on phase 2): `TestDashboard` 70/70 under ASan/UBSan; not yet tried on Windows or with a live bus |
-| 4: log review (values at the graph cursor), derived signals, faster updates | Planned, depends on answers in section 8 |
+| 4: log review (values at the graph cursor), derived signals, faster updates | Built on `dashboard-phase4` (2026-11-29, stacked on phase 3): `TestDashboard` 84/84 under ASan/UBSan; the user said "Start Phase 4" without answering section 8, so it was built with the defaults below. Not yet tried on Windows or with a live bus |
 
 ---
 
@@ -247,6 +247,34 @@ Each item is optional and depends on section 8.
 - **Faster updates:** an optional "low latency" source on `CANConManager::framesReceived` for live capture,
   so values update with every batch instead of every 250 ms. Loaded logs and playback keep using `framesUpdated`.
 - Min/max/average statistic widget, and a table widget of many signals.
+- Built with these choices:
+  - **Menu:** the window moved from RE Tools to its own **Dashboard** menu on the main window (Show Dashboard, New
+    Dashboard, Open Dashboard..., Derived Signals...), as the user asked.
+  - **Derived signals** use a small formula parser of our own (`dashboard/dashexpr.*`) instead of `QJSEngine`: it
+    is parsed once and evaluated as a tree of numbers, so it is fast enough to run on every input frame and can't
+    loop or hang the GUI. Each name in a formula is tied to a DBC signal when it's written (`DerivedInput`), so the
+    formula keeps its meaning when files change. Formulas live in the `.sdash` file (`derived`), widgets refer to
+    them by name (`{"derived": "Power"}`), and the hub decodes their inputs itself. Two inputs in one frame give one
+    new value; a result that isn't a number (division by 0) keeps the last value. A formula can't use another
+    derived signal.
+  - **Log review** follows `sendCenterTimeID` from the frame list (double-click) and graph or flow windows (through
+    `MainWindow::gotCenterTimeID`), and a click on a dashboard graph sends one back so the frame list selects that
+    frame. The hub shows each signal's last value at or before the moment, and history centred on it; graphs draw
+    a line at it. New frames, unpausing or Live end it. Options > Follow the Time Cursor turns following off (on by
+    default). Playback already drove the dashboard live, so it needed nothing more.
+  - **Fast updates** (Options, off by default): frames from `CANConManager::framesReceived`, with the frame list's
+    time offset taken off, decoded as they arrive; the frame list's own updates then only handle clears and
+    reloads. Repaints follow the 33 ms animation step, and graphs replot at most 10 times a second in either mode.
+    Playback with no connection also comes through `framesReceived`, so it is fast too.
+  - **Statistic** (min, average, max over its time; 60 s by default) and **Table** (rows of name and value; drop
+    signals on it to add rows) widgets.
+- Tests: 11 more in `TestDashboard` (84 in all): the formula parser (precedence, functions, errors, deep nesting,
+  quoting); derived signals in the hub (inputs counted apart from widgets, one value per frame, problems, division
+  by 0, history live and after a reload); review in the hub and the window (frame list cursor, a real click on a
+  graph, Live, pause, new frames, following off); fast updates (offset, no double decoding, pause, clear);
+  statistic and table widgets; the derived signals dialog (tying names, ambiguous names across files, Insert
+  Signal, errors, renames); derived signals saved, reopened, renamed and deleted in the window. A fourth
+  screenshot, `dashboard-phase4.png`.
 
 ---
 
@@ -273,6 +301,9 @@ Each item is optional and depends on section 8.
 ---
 
 ## 8. Open questions for the user
+
+Phase 4 was built without answers: fast updates are an option (off by default), log review and derived signals are
+in, and it stays one window with pages. Question 5 is still open.
 
 1. Is a value update 4 times a second (the main GUI tick) good enough for live use, or is the phase 4 faster
    source needed early (for example for a dashboard in a moving car)?

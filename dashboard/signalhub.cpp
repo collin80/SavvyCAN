@@ -19,29 +19,119 @@ qint64 SignalHub::frameTimeUs(const CommFrame &frame)
     return frame.timeStamp().seconds() * 1000000 + frame.timeStamp().microSeconds();
 }
 
+// ---------- signals ----------
+
 void SignalHub::addSignal(const SignalRef &ref)
 {
     if (!ref.isValid()) return;
     bool isNew = !entries.contains(ref);
     entries[ref].users++;
-    if (isNew) resolve();
+    if (!isNew) return; //already decoded, perhaps as a derived signal's input
+    if (ref.derived) syncInputs();
+    resolve();
 }
 
 void SignalHub::removeSignal(const SignalRef &ref)
 {
     auto it = entries.find(ref);
-    if (it == entries.end()) return;
-    if (--it->users <= 0)
-    {
-        entries.erase(it);
-        resolve();
-    }
+    if (it == entries.end() || it->users <= 0) return;
+    if (--it->users > 0) return;
+    if (it->inputUsers > 0) return; //a derived signal still needs it
+    entries.erase(it);
+    if (ref.derived) syncInputs();
+    resolve();
 }
 
 void SignalHub::clearSignals()
 {
     entries.clear();
+    dependents.clear();
     resolve();
+}
+
+QList<SignalRef> SignalHub::signalRefs() const
+{
+    QList<SignalRef> list;
+    for (auto it = entries.constBegin(); it != entries.constEnd(); ++it)
+        if (it->users > 0) list.append(it.key());
+    return list;
+}
+
+void SignalHub::setDerivedSignals(const QList<DerivedSignal> &list)
+{
+    derived.clear();
+    for (const DerivedSignal &def : list)
+    {
+        if (def.name.isEmpty()) continue;
+        Derived d;
+        d.def = def;
+        QString error;
+        if (!d.expr.parse(def.expression, &error)) d.error = error;
+        else
+        {
+            for (const QString &name : d.expr.variables())
+            {
+                auto input = std::find_if(def.inputs.cbegin(), def.inputs.cend(),
+                                          [&](const DerivedInput &in) { return in.name == name; });
+                if (input == def.inputs.cend())
+                {
+                    d.error = tr("\"%1\" isn't tied to a signal").arg(name);
+                    d.inputs.clear();
+                    break;
+                }
+                d.inputs.append(input->ref);
+            }
+        }
+        derived.insert(def.name, d);
+    }
+    syncInputs();
+    resolve();
+}
+
+QList<DerivedSignal> SignalHub::derivedSignals() const
+{
+    QList<DerivedSignal> list;
+    for (const Derived &d : derived) list.append(d.def);
+    std::sort(list.begin(), list.end(), [](const DerivedSignal &a, const DerivedSignal &b) {
+        return a.name.compare(b.name, Qt::CaseInsensitive) < 0;
+    });
+    return list;
+}
+
+void SignalHub::syncInputs()
+{
+    //what every derived signal on show needs: its inputs decoded, with as much history as it keeps
+    QHash<SignalRef, int> count;
+    QHash<SignalRef, int> historyNeeded;
+    dependents.clear();
+    for (auto it = entries.constBegin(); it != entries.constEnd(); ++it)
+    {
+        if (!it.key().derived || it->users <= 0) continue;
+        auto d = derived.constFind(it.key().signal);
+        if (d == derived.constEnd() || !d->error.isEmpty()) continue;
+        QSet<SignalRef> seen;
+        for (const SignalRef &in : d->inputs)
+        {
+            if (seen.contains(in)) continue;
+            seen.insert(in);
+            count[in]++;
+            historyNeeded[in] = std::max(historyNeeded.value(in), it->historyMs);
+            dependents.insert(in, it.key().signal);
+        }
+    }
+    for (auto c = count.constBegin(); c != count.constEnd(); ++c)
+        if (!entries.contains(c.key())) entries.insert(c.key(), Entry());
+    for (auto it = entries.begin(); it != entries.end();)
+    {
+        if (!it.key().derived)
+        {
+            it->inputUsers = count.value(it.key());
+            it->inputHistoryMs = historyNeeded.value(it.key());
+            updateHistoryMs(*it);
+        }
+        if (it->users <= 0 && it->inputUsers <= 0) it = entries.erase(it);
+        else ++it;
+    }
 }
 
 SignalValue SignalHub::value(const SignalRef &ref) const
@@ -67,9 +157,31 @@ QList<SignalRef> SignalHub::missingSignals() const
     QList<SignalRef> missing;
     for (auto it = entries.constBegin(); it != entries.constEnd(); ++it)
     {
-        if (!it->value.found) missing.append(it.key());
+        if (it->users > 0 && !it->value.found) missing.append(it.key());
     }
     return missing;
+}
+
+QString SignalHub::problem(const SignalRef &ref) const
+{
+    auto it = entries.constFind(ref);
+    if (!ref.derived)
+    {
+        if (it != entries.constEnd() && it->value.found) return QString();
+        return tr("Not in any loaded DBC file");
+    }
+    auto d = derived.constFind(ref.signal);
+    if (d == derived.constEnd()) return tr("This dashboard has no derived signal called \"%1\"").arg(ref.signal);
+    if (!d->error.isEmpty()) return d->error;
+    for (int k = 0; k < d->inputs.size(); k++)
+    {
+        auto in = entries.constFind(d->inputs[k]);
+        const QString name = d->expr.variables().value(k);
+        if (in == entries.constEnd() || !in->value.found)
+            return tr("%1 isn't in the loaded DBC files (%2)").arg(name, d->inputs[k].fullName());
+        if (in->value.info.isString) return tr("%1 is a text signal, not a number").arg(name);
+    }
+    return QString();
 }
 
 void SignalHub::resolve()
@@ -81,6 +193,7 @@ void SignalHub::resolve()
 
     for (auto it = entries.begin(); it != entries.end(); ++it)
     {
+        if (it.key().derived) continue;
         ResolvedSignal resolved = resolveSignal(it.key(), dbcHandler);
         SignalValue &v = it->value;
         if (v.found != resolved.ok()) changed = true;
@@ -126,9 +239,44 @@ void SignalHub::resolve()
         else otherRoutes.append(idx);
     }
 
+    //derived signals, now their inputs are looked up
+    for (auto it = entries.begin(); it != entries.end(); ++it)
+    {
+        if (!it.key().derived) continue;
+        SignalValue &v = it->value;
+        auto d = derived.constFind(it.key().signal);
+        bool ok = d != derived.constEnd() && d->error.isEmpty();
+        SignalInfo info;
+        if (d != derived.constEnd())
+        {
+            info.unit = d->def.unit;
+            info.formula = d->def.expression;
+            info.factor = 0.01; //two decimal places unless the widget says otherwise
+            if (d->def.hasRange)
+            {
+                info.min = d->def.min;
+                info.max = d->def.max;
+            }
+            for (const SignalRef &in : d->inputs)
+            {
+                auto input = entries.constFind(in);
+                if (input == entries.constEnd() || !input->value.found || input->value.info.isString)
+                {
+                    ok = false;
+                    continue;
+                }
+                if (info.messageId == 0) info.messageId = input->value.info.messageId;
+            }
+        }
+        if (v.found != ok) changed = true;
+        v.found = ok;
+        v.info = info;
+    }
+
     if (changed) emit signalsResolved();
 }
 
+// ---------- decoding ----------
 
 bool SignalHub::decodeRoute(const Route &route, const CommFrame &frame, double *value, QString *text)
 {
@@ -181,12 +329,121 @@ void SignalHub::store(Entry &entry, double value, const QString &text, qint64 fr
     v.updates++;
 }
 
+bool SignalHub::evaluateDerived(const QString &name, qint64 frameUs, bool withHistory)
+{
+    auto d = derived.constFind(name);
+    if (d == derived.constEnd() || !d->error.isEmpty()) return false;
+    auto e = entries.find(d->def.ref());
+    if (e == entries.end()) return false;
+    QVector<double> values;
+    values.reserve(d->inputs.size());
+    for (const SignalRef &in : d->inputs)
+    {
+        auto input = entries.constFind(in);
+        if (input == entries.constEnd() || !input->value.hasValue || input->value.info.isString) return false;
+        values.append(input->value.value);
+    }
+    const double result = d->expr.evaluate(values);
+    if (!std::isfinite(result)) return false; //0/0, or dividing by an input that's 0: keep the last value
+    store(*e, result, QString(), frameUs);
+    if (withHistory) appendHistory(*e, result, frameUs);
+    return true;
+}
+
+void SignalHub::rebuildDerived()
+{
+    for (auto d = derived.constBegin(); d != derived.constEnd(); ++d)
+    {
+        auto e = entries.find(d->def.ref());
+        if (e == entries.end() || e->users <= 0 || !d->error.isEmpty() || d->inputs.isEmpty()) continue;
+
+        //the latest value, from the inputs' latest
+        QVector<double> values;
+        qint64 latest = 0;
+        bool all = true;
+        for (const SignalRef &in : d->inputs)
+        {
+            auto input = entries.constFind(in);
+            if (input == entries.constEnd() || !input->value.hasValue || input->value.info.isString)
+            {
+                all = false;
+                break;
+            }
+            values.append(input->value.value);
+            latest = std::max(latest, input->value.frameTimeUs);
+        }
+        if (all)
+        {
+            const double result = d->expr.evaluate(values);
+            if (std::isfinite(result))
+            {
+                store(*e, result, QString(), latest);
+                e->value.updates = 1;
+            }
+        }
+
+        //history: every time an input changed, once all of them have a value
+        e->history.clear();
+        e->historyStart = 0;
+        if (e->historyMs <= 0) continue;
+        struct Event
+        {
+            double x;
+            int input;
+            double value;
+        };
+        QVector<Event> events;
+        for (int k = 0; k < d->inputs.size(); k++)
+        {
+            auto input = entries.constFind(d->inputs[k]);
+            if (input == entries.constEnd()) continue;
+            for (int i = input->historyStart; i < input->history.size(); i++)
+                events.append({input->history[i].x(), k, input->history[i].y()});
+        }
+        std::stable_sort(events.begin(), events.end(), [](const Event &a, const Event &b) { return a.x < b.x; });
+        QVector<double> held(d->inputs.size(), 0.0);
+        QVector<bool> have(d->inputs.size(), false);
+        int haveCount = 0;
+        const double fromS = double(historyFromUs(e->historyMs)) / 1e6;
+        const double toS = double(historyToUs(e->historyMs)) / 1e6;
+        for (int j = 0; j < events.size();)
+        {
+            const double x = events[j].x;
+            for (; j < events.size() && events[j].x == x; j++)
+            {
+                const Event &ev = events[j];
+                held[ev.input] = ev.value;
+                if (!have[ev.input])
+                {
+                    have[ev.input] = true;
+                    haveCount++;
+                }
+            }
+            if (haveCount < d->inputs.size() || x < fromS || x > toS) continue;
+            const double result = d->expr.evaluate(held);
+            if (std::isfinite(result)) e->history.append(QPointF(x, result));
+        }
+    }
+}
+
+// ---------- history ----------
+
+qint64 SignalHub::historyFromUs(int ms) const
+{
+    return reviewing ? newestFrameUs - qint64(ms) * 500 : newestFrameUs - qint64(ms) * 1000;
+}
+
+qint64 SignalHub::historyToUs(int ms) const
+{
+    return reviewing ? newestFrameUs + qint64(ms) * 500 : newestFrameUs;
+}
+
 void SignalHub::appendHistory(Entry &entry, double value, qint64 frameUs)
 {
     if (entry.historyMs <= 0 || entry.value.info.isString) return;
     entry.history.append(QPointF(double(frameUs) / 1e6, value));
     //drop what's older than the window, measured from the newest frame of any signal
-    const double oldest = double(newestFrameUs) / 1e6 - entry.historyMs / 1000.0;
+    const double oldest = double(historyFromUs(entry.historyMs)) / 1e6;
     while (entry.historyStart < entry.history.size() && entry.history[entry.historyStart].x() < oldest)
         entry.historyStart++;
     if (entry.historyStart > 1024 && entry.historyStart * 2 > entry.history.size())
@@ -220,12 +477,25 @@ void SignalHub::clearHistories()
     }
 }
 
+void SignalHub::updateHistoryMs(Entry &entry)
+{
+    int ms = entry.inputHistoryMs;
+    for (int request : entry.historyRequests) ms = std::max(ms, request);
+    entry.historyMs = ms;
+    if (ms == 0)
+    {
+        entry.history.clear();
+        entry.historyStart = 0;
+    }
+}
+
 void SignalHub::requestHistory(const SignalRef &ref, int ms)
 {
     auto it = entries.find(ref);
     if (it == entries.end() || ms <= 0) return;
     it->historyRequests.append(ms);
-    it->historyMs = *std::max_element(it->historyRequests.cbegin(), it->historyRequests.cend());
+    updateHistoryMs(*it);
+    if (ref.derived) syncInputs(); //its inputs keep as much
 }
 
 void SignalHub::releaseHistory(const SignalRef &ref, int ms)
@@ -233,13 +503,8 @@ void SignalHub::releaseHistory(const SignalRef &ref, int ms)
     auto it = entries.find(ref);
     if (it == entries.end()) return;
     it->historyRequests.removeOne(ms);
-    it->historyMs = it->historyRequests.isEmpty()
-                        ? 0 : *std::max_element(it->historyRequests.cbegin(), it->historyRequests.cend());
-    if (it->historyMs == 0)
-    {
-        it->history.clear();
-        it->historyStart = 0;
-    }
+    updateHistoryMs(*it);
+    if (ref.derived) syncInputs();
 }
 
 int SignalHub::historyMs(const SignalRef &ref) const
@@ -258,36 +523,93 @@ QVector<QPointF> SignalHub::history(const SignalRef &ref) const
 {
     auto it = entries.constFind(ref);
     if (it == entries.constEnd() || it->historyMs <= 0) return {};
-    const double oldest = double(newestFrameUs) / 1e6 - it->historyMs / 1000.0;
+    const double oldest = double(historyFromUs(it->historyMs)) / 1e6;
     int start = it->historyStart;
     while (start < it->history.size() && it->history[start].x() < oldest) start++;
     return it->history.mid(start);
 }
 
-void SignalHub::processFrames(const QVector<CommFrame> &frames, int from, int to)
+// ---------- frames ----------
+
+void SignalHub::processFrames(const QVector<CommFrame> &frames, int from, int to, qint64 offsetUs)
 {
     resolve();
+    reviewing = false; //new frames: back to live
     from = std::max(0, from);
     to = std::min(int(frames.count()), to);
     if (from >= to) return;
 
     bool any = false;
+    QVector<QString> changedDerived;
     for (int i = from; i < to; i++)
     {
         const CommFrame &frame = frames.at(i);
-        const qint64 us = frameTimeUs(frame);
+        const qint64 us = frameTimeUs(frame) - offsetUs;
         if (advanceClock(newestFrameUs, us)) clearHistories(); //playback started again: so do the graphs
         if (routes.isEmpty()) continue;
+        changedDerived.clear();
         decode(frame, [&](const Route &route, double value, const QString &text) {
             auto it = entries.find(route.ref);
             if (it == entries.end()) return;
             store(*it, value, text, us);
             appendHistory(*it, value, us);
             any = true;
+            if (dependents.isEmpty()) return;
+            for (auto dep = dependents.constFind(route.ref); dep != dependents.constEnd() && dep.key() == route.ref; ++dep)
+                if (!changedDerived.contains(dep.value())) changedDerived.append(dep.value());
         });
+        //once per frame, after all of its signals: two inputs in the same frame give one new value, not two
+        for (const QString &name : changedDerived) evaluateDerived(name, us, true);
     }
     live = true;
     if (any) emit valuesChanged();
+}
+
+bool SignalHub::walkBack(const QVector<CommFrame> &frames, int end, int historyEnd, int sinceJump)
+{
+    QSet<SignalRef> needed;
+    for (const Route &route : routes) needed.insert(route.ref);
+    const int longest = maxHistoryMs();
+    const bool wantHistory = longest > 0;
+    const qint64 fromUs = historyFromUs(longest), toUs = historyToUs(longest);
+    QHash<SignalRef, QVector<QPointF>> backwards;
+
+    bool any = false;
+    for (int i = historyEnd - 1; i >= 0; i--)
+    {
+        const CommFrame &frame = frames.at(i);
+        const qint64 us = frameTimeUs(frame);
+        const bool forValue = i < end;
+        const bool inHistory = wantHistory && i >= sinceJump && us >= fromUs && us <= toUs;
+        if (!inHistory)
+        {
+            if (!forValue) continue;
+            if (needed.isEmpty()) break;
+        }
+        decode(frame, [&](const Route &route, double value, const QString &text) {
+            auto it = entries.find(route.ref);
+            if (it == entries.end()) return;
+            if (forValue && needed.remove(route.ref))
+            {
+                store(*it, value, text, us);
+                it->value.updates = 1;
+                any = true;
+            }
+            if (inHistory && it->historyMs > 0 && !it->value.info.isString
+                && us >= historyFromUs(it->historyMs) && us <= historyToUs(it->historyMs))
+                backwards[route.ref].append(QPointF(double(us) / 1e6, value));
+        });
+    }
+    for (auto it = backwards.begin(); it != backwards.end(); ++it)
+    {
+        auto entry = entries.find(it.key());
+        if (entry == entries.end()) continue;
+        QVector<QPointF> points = it.value();
+        std::reverse(points.begin(), points.end());
+        entry->history = points;
+        entry->historyStart = 0;
+    }
+    return any;
 }
 
 void SignalHub::reloadFromFrames(const QVector<CommFrame> &frames)
@@ -304,43 +626,47 @@ void SignalHub::reloadFromFrames(const QVector<CommFrame> &frames)
         if (advanceClock(newestFrameUs, frameTimeUs(frames.at(i)))) sinceJump = i;
 
     //walk back from the newest frame until every signal has its latest value and graphs have their history
-    QSet<SignalRef> needed;
-    for (const Route &route : routes) needed.insert(route.ref);
-    const qint64 historyFromUs = newestFrameUs - qint64(maxHistoryMs()) * 1000;
-    const bool wantHistory = maxHistoryMs() > 0;
-    QHash<SignalRef, QVector<QPointF>> backwards;
-
-    bool any = false;
-    for (int i = frames.count() - 1; i >= 0; i--)
-    {
-        const CommFrame &frame = frames.at(i);
-        const qint64 us = frameTimeUs(frame);
-        const bool inHistory = wantHistory && i >= sinceJump && us >= historyFromUs && us <= newestFrameUs;
-        if (needed.isEmpty() && !inHistory) break;
-        decode(frame, [&](const Route &route, double value, const QString &text) {
-            auto it = entries.find(route.ref);
-            if (it == entries.end()) return;
-            if (needed.remove(route.ref))
-            {
-                store(*it, value, text, us);
-                it->value.updates = 1;
-                any = true;
-            }
-            if (inHistory && it->historyMs > 0 && !it->value.info.isString
-                && us >= newestFrameUs - qint64(it->historyMs) * 1000)
-                backwards[route.ref].append(QPointF(double(us) / 1e6, value));
-        });
-    }
-    for (auto it = backwards.begin(); it != backwards.end(); ++it)
-    {
-        auto entry = entries.find(it.key());
-        if (entry == entries.end()) continue;
-        QVector<QPointF> points = it.value();
-        std::reverse(points.begin(), points.end());
-        entry->history = points;
-        entry->historyStart = 0;
-    }
+    bool any = walkBack(frames, frames.count(), frames.count(), sinceJump);
+    rebuildDerived();
     if (any) emit valuesChanged();
+}
+
+void SignalHub::reviewFrames(const QVector<CommFrame> &frames, qint64 atUs)
+{
+    clearValues();
+    resolve();
+    live = false;
+    reviewing = true;
+    newestFrameUs = atUs;
+    if (frames.isEmpty()) return;
+
+    //the moment is where the list first goes past it, so in a list that plays the same log twice it's the first time
+    int end = frames.count();
+    for (int i = 0; i < frames.count(); i++)
+    {
+        if (frameTimeUs(frames.at(i)) > atUs)
+        {
+            end = i;
+            break;
+        }
+    }
+    qint64 clock = 0;
+    int sinceJump = 0;
+    for (int i = 0; i < end; i++)
+        if (advanceClock(clock, frameTimeUs(frames.at(i)))) sinceJump = i;
+    //graphs also show what came after the moment, up to half their time, unless the clock jumps back first
+    const qint64 toUs = historyToUs(maxHistoryMs());
+    int historyEnd = end;
+    while (historyEnd < frames.count())
+    {
+        const qint64 us = frameTimeUs(frames.at(historyEnd));
+        if (us > toUs || advanceClock(clock, us)) break;
+        historyEnd++;
+    }
+
+    walkBack(frames, end, historyEnd, sinceJump);
+    rebuildDerived();
+    emit valuesChanged();
 }
 
 void SignalHub::clearValues()
@@ -359,6 +685,7 @@ void SignalHub::clearValues()
     }
     newestFrameUs = 0;
     live = false;
+    reviewing = false;
     emit valuesChanged();
 }
 

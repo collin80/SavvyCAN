@@ -10,7 +10,8 @@ namespace {
 //fields read into named members; everything else stays in extra
 const QStringList widgetKeys = {"type", "x", "y", "w", "h", "title", "signals", "staleMs"};
 const QStringList pageKeys = {"name", "columns", "widgets"};
-const QStringList layoutKeys = {"format", "version", "dbcFiles", "pages"};
+const QStringList layoutKeys = {"format", "version", "dbcFiles", "pages", "derived"};
+const QStringList derivedKeys = {"name", "expression", "unit", "inputs", "min", "max"};
 
 QJsonObject without(const QJsonObject &obj, const QStringList &keys)
 {
@@ -117,6 +118,53 @@ DashWidgetConfig DashWidgetConfig::fromJson(const QJsonObject &obj)
     return cfg;
 }
 
+QJsonObject DerivedSignal::toJson() const
+{
+    QJsonObject obj;
+    obj["name"] = name;
+    obj["expression"] = expression;
+    if (!unit.isEmpty()) obj["unit"] = unit;
+    QJsonArray list;
+    for (const DerivedInput &input : inputs)
+    {
+        QJsonObject in = input.ref.toJson();
+        in["name"] = input.name;
+        list.append(in);
+    }
+    obj["inputs"] = list;
+    if (hasRange)
+    {
+        obj["min"] = min;
+        obj["max"] = max;
+    }
+    mergeInto(obj, extra);
+    return obj;
+}
+
+DerivedSignal DerivedSignal::fromJson(const QJsonObject &obj)
+{
+    DerivedSignal d;
+    d.name = obj.value("name").toString().trimmed();
+    d.expression = obj.value("expression").toString();
+    d.unit = obj.value("unit").toString();
+    for (const QJsonValue &v : obj.value("inputs").toArray())
+    {
+        QJsonObject in = v.toObject();
+        DerivedInput input;
+        input.name = in.value("name").toString();
+        input.ref = SignalRef::fromJson(in);
+        if (!input.name.isEmpty() && input.ref.isValid() && !input.ref.derived) d.inputs.append(input);
+    }
+    d.hasRange = obj.contains("min") && obj.contains("max");
+    if (d.hasRange)
+    {
+        d.min = obj.value("min").toDouble();
+        d.max = obj.value("max").toDouble();
+    }
+    d.extra = without(obj, derivedKeys);
+    return d;
+}
+
 QJsonObject DashPage::toJson() const
 {
     QJsonObject obj;
@@ -167,8 +215,12 @@ QList<SignalRef> DashLayout::allSignals() const
 QStringList DashLayout::usedDbcFiles() const
 {
     QStringList files;
-    for (const SignalRef &ref : allSignals())
+    QList<SignalRef> refs = allSignals();
+    for (const DerivedSignal &d : derived)
+        for (const DerivedInput &input : d.inputs) refs.append(input.ref);
+    for (const SignalRef &ref : refs)
     {
+        if (ref.derived) continue;
         bool have = false;
         for (const QString &f : files) have = have || f.compare(ref.file, Qt::CaseInsensitive) == 0;
         if (!have) files.append(ref.file);
@@ -186,6 +238,12 @@ QByteArray DashLayout::toJson() const
     QJsonArray list;
     for (const DashPage &page : pages) list.append(page.toJson());
     obj["pages"] = list;
+    if (!derived.isEmpty())
+    {
+        QJsonArray formulas;
+        for (const DerivedSignal &d : derived) formulas.append(d.toJson());
+        obj["derived"] = formulas;
+    }
     mergeInto(obj, extra);
     return QJsonDocument(obj).toJson(QJsonDocument::Indented);
 }
@@ -225,6 +283,14 @@ bool DashLayout::fromJson(const QByteArray &data, QString *error)
         if (v.isObject()) loaded.pages.append(DashPage::fromJson(v.toObject()));
     }
     if (loaded.pages.isEmpty()) loaded.pages = blank().pages;
+    for (const QJsonValue &v : obj.value("derived").toArray())
+    {
+        if (!v.isObject()) continue;
+        DerivedSignal d = DerivedSignal::fromJson(v.toObject());
+        bool taken = false;
+        for (const DerivedSignal &other : loaded.derived) taken = taken || other.name == d.name;
+        if (!d.name.isEmpty() && !taken) loaded.derived.append(d); //names are what widgets refer to them by
+    }
     loaded.extra = without(obj, layoutKeys);
     *this = loaded;
     return true;

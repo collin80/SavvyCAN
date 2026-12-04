@@ -85,6 +85,8 @@ signals:
     void propertiesRequested(DashWidget *widget);
     void duplicateRequested(DashWidget *widget);
     void deleteRequested(DashWidget *widget);
+    //clicked at a moment in time (a graph): show the log there. messageId: the first signal's message
+    void timeClicked(double seconds, quint32 messageId);
 
 protected:
     void contextMenuEvent(QContextMenuEvent *event) override;
@@ -103,10 +105,17 @@ protected:
     void paintValueText(QPainter &p, const QRect &rect, const SignalValue &v, const QColor &colour,
                         double maxPixelSize = 400) const;
 
+    //widgets that show values over time (graph, statistic) ask the hub to keep windowSeconds() of them
+    void holdHistory();
+    void releaseHistory();
+
     SignalHub *hub;
     DashWidgetConfig cfg;
 
 private:
+    QList<SignalRef> historyRefs;
+    int historyMs = 0;
+
     void subscribe();
     void unsubscribe();
 

@@ -105,11 +105,14 @@ SOURCES += main.cpp\
     re/obd2window.cpp \
     dashboard/dashboardcanvas.cpp \
     dashboard/dashboardwindow.cpp \
+    dashboard/dashexpr.cpp \
     dashboard/dashgauges.cpp \
     dashboard/dashgraph.cpp \
     dashboard/dashlayout.cpp \
+    dashboard/dashpanels.cpp \
     dashboard/dashwidget.cpp \
     dashboard/dashwidgetdialog.cpp \
+    dashboard/deriveddialog.cpp \
     dashboard/signalhub.cpp \
     dashboard/signalpickerdialog.cpp \
     dashboard/signalref.cpp \
@@ -235,11 +238,14 @@ HEADERS  += mainwindow.h \
     re/obd2window.h \
     dashboard/dashboardcanvas.h \
     dashboard/dashboardwindow.h \
+    dashboard/dashexpr.h \
     dashboard/dashgauges.h \
     dashboard/dashgraph.h \
     dashboard/dashlayout.h \
+    dashboard/dashpanels.h \
     dashboard/dashwidget.h \
     dashboard/dashwidgetdialog.h \
+    dashboard/deriveddialog.h \
     dashboard/signalhub.h \
     dashboard/signalpickerdialog.h \
     dashboard/signalref.h \

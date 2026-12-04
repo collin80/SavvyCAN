@@ -1,5 +1,14 @@
 #include "signalref.h"
 #include "dbc/dbchandler.h"
+#include <QObject>
+
+SignalRef SignalRef::derivedSignal(const QString &name)
+{
+    SignalRef ref;
+    ref.signal = name;
+    ref.derived = true;
+    return ref;
+}
 
 QString SignalRef::displayName() const
 {
@@ -8,6 +17,7 @@ QString SignalRef::displayName() const
 
 QString SignalRef::fullName() const
 {
+    if (derived) return QObject::tr("Derived / %1").arg(signal);
     QString name = file + " / " + message + " / " + signal;
     if (bus >= 0) name += QString(" (bus %1)").arg(bus);
     return name;
@@ -16,6 +26,11 @@ QString SignalRef::fullName() const
 QJsonObject SignalRef::toJson() const
 {
     QJsonObject obj;
+    if (derived)
+    {
+        obj["derived"] = signal;
+        return obj;
+    }
     obj["file"] = file;
     obj["message"] = message;
     obj["signal"] = signal;
@@ -25,6 +40,7 @@ QJsonObject SignalRef::toJson() const
 
 SignalRef SignalRef::fromJson(const QJsonObject &obj)
 {
+    if (obj.contains("derived")) return derivedSignal(obj.value("derived").toString());
     SignalRef ref;
     ref.file = obj.value("file").toString();
     ref.message = obj.value("message").toString();
@@ -36,6 +52,8 @@ SignalRef SignalRef::fromJson(const QJsonObject &obj)
 
 bool SignalRef::operator==(const SignalRef &other) const
 {
+    if (derived != other.derived) return false;
+    if (derived) return signal == other.signal;
     return bus == other.bus
         && file.compare(other.file, Qt::CaseInsensitive) == 0
         && message.compare(other.message, Qt::CaseInsensitive) == 0
@@ -44,14 +62,14 @@ bool SignalRef::operator==(const SignalRef &other) const
 
 size_t qHash(const SignalRef &ref, size_t seed)
 {
+    if (ref.derived) return qHashMulti(seed, ref.signal, true);
     return qHashMulti(seed, ref.file.toLower(), ref.message.toLower(), ref.signal, ref.bus);
 }
 
 ResolvedSignal resolveSignal(const SignalRef &ref, DBCHandler *handler)
 {
     ResolvedSignal result;
-    if (!handler || !ref.isValid()) return result;
-
+    if (!handler || !ref.isValid() || ref.derived) return result;
     DBCFile *file = handler->getFileByName(ref.file);
     if (!file || !file->messageHandler) return result;
     DBC_MESSAGE *msg = file->messageHandler->findMsgByName(ref.message);

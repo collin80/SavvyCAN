@@ -231,11 +231,14 @@ set(TEST_SOURCES_DASHBOARD
     test_dashboard.cpp
     ../dashboard/dashboardcanvas.cpp  # the code under test
     ../dashboard/dashboardwindow.cpp
+    ../dashboard/dashexpr.cpp
     ../dashboard/dashgauges.cpp
     ../dashboard/dashgraph.cpp
     ../dashboard/dashlayout.cpp
+    ../dashboard/dashpanels.cpp
     ../dashboard/dashwidget.cpp
     ../dashboard/dashwidgetdialog.cpp
+    ../dashboard/deriveddialog.cpp
     ../dashboard/signalhub.cpp
     ../dashboard/signalpickerdialog.cpp
     ../dashboard/signalref.cpp

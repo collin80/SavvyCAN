@@ -1,9 +1,15 @@
 Dashboard
 =========
 
-RE Tools > Dashboard shows the live values of DBC signals as numbers, gauges, bars, indicator lamps and graphs laid
-out on pages. Pick the signals you want to watch, arrange them, and save the layout to a `.sdash` file so the same
-dashboard opens again next time.
+The **Dashboard** menu in the main window opens a window that shows DBC signals as numbers, gauges, bars, indicator
+lamps, graphs, statistics and tables laid out on pages. Pick the signals you want to watch, arrange them, and save
+the layout to a `.sdash` file so the same dashboard opens again next time.
+
+The Dashboard menu has:
+
+- **Show Dashboard**: opens the window, or brings it to the front.
+- **New Dashboard** and **Open Dashboard...**: the same as New and Open in the window's toolbar.
+- **Derived Signals...**: the formulas described under Derived Signals below.
 
 The dashboard reads the same frames as the main frame list: live capture, a loaded log, and playback all work. When
 "Use filtered frames in sub-windows" is on in the preferences, it reads only the frames the filters let through.
@@ -26,6 +32,9 @@ Adding Widgets
    - **Indicator**: a lamp that lights up, for switches, states and warnings.
    - **Graph**: one or more signals over the last 30 seconds (or however long you set), with each signal's current
      value in the legend.
+   - **Statistic**: one signal's value, with its lowest, average and highest over the last 60 seconds (or however
+     long you set).
+   - **Table**: many signals as rows of name and value, for a compact overview.
 2. Find the signal. The search box matches signal names, message names and comments, so typing part of a name is
    usually enough. Double-click the signal, or select it and click OK.
 3. The widget goes into the first free space on the page.
@@ -34,7 +43,7 @@ Or drag signals straight onto the page from the **Signals** panel (the Signals b
 hides it). Select several with Ctrl or Shift to drag them together:
 
 - dropped on an empty part of the page, each becomes a value there, side by side;
-- dropped on a graph, they're added to it as more lines;
+- dropped on a graph or a table, they're added to it as more lines or rows;
 - dropped on any other widget, they go into the first free space.
 
 Double-clicking a signal in the panel adds it as a value. The panel keeps up when DBC files are loaded or removed.
@@ -53,8 +62,9 @@ Double-click a widget, or right-click it and pick **Properties...**. Only the se
 - **Type**: turn a value into a gauge, bar, indicator or graph, or back. Its signal, zones and place are kept;
   a graph turned into anything else keeps its first signal.
 - **Signal**: click Change... to pick another one.
-- **Signals** (graph): Add... and Remove the lines on the graph.
-- **Time shown** (graph): how many seconds the graph spans, ending at the newest frame.
+- **Signals** (graph, table): Add... and Remove the lines on the graph, or the rows in the table.
+- **Time shown** (graph, statistic): how many seconds the graph spans, ending at the newest frame, or the statistic
+  covers.
 - **Bus**: "Same as its DBC file" decodes frames from whatever bus the DBC file is attached to in the DBC File
   Manager. Pick one bus to show the signal from that bus only, for example when the same DBC is used for two buses.
 - **Title**: shown at the top. Left empty, it's the signal's name.
@@ -140,6 +150,8 @@ Stale and Missing Values
 - **stale** (grey): the signal hasn't changed for longer than its Stale after time while other frames kept coming,
   or nothing at all has come in for that long during a live capture. A loaded log doesn't go stale just because
   time passes; only signals that stopped before the end of the log do.
+- **error** (a derived signal): the formula has a mistake, or one of its signals isn't in the loaded DBC files. The
+  line below the page says which.
 - **not found**: the signal isn't in any loaded DBC file. The line below the page says which DBC files the
   dashboard needs but aren't loaded, and which signals are missing from the ones that are. Load the DBC file, or
   pick the signal again if it was renamed. The dashboard picks it up within half a second.
@@ -150,6 +162,57 @@ Pause
 
 **Pause** freezes the values while capture carries on. Unpause, and the dashboard catches up with the newest
 values from the frame list.
+
+
+Derived Signals
+===============
+
+A derived signal is worked out from other signals with a formula, for example battery power from pack voltage and
+current. Click **Derived...** in the toolbar (or Dashboard > Derived Signals... in the main window) to make one:
+
+1. Click **New** and give it a name, for example `Power`.
+2. Write the formula, for example `Pack_V * Pack_I / 1000`. Write signals by name. When more than one message has a
+   signal by that name, write the message too: `BMS.Pack_V`. A name with spaces or other symbols goes in brackets:
+   `[Pack V]`. **Insert Signal...** picks a signal from the list and writes it in for you.
+3. Give it a unit, and a range if gauges and bars should use one.
+
+The line under the formula says which signal each name stands for, or what's wrong with the formula. Each name is
+tied to its signal when you write it, so the formula keeps meaning the same signal.
+
+Formulas can use:
+
+- `+ - * / %` and `^` for powers;
+- comparisons `< <= > >= == !=` and logic `&& || !`, which give 1 or 0, and `a ? b : c`;
+- `& | << >>` on whole numbers, for bits packed into a signal;
+- `abs min max sqrt pow round floor ceil clamp log log10 exp sin cos tan atan2 sign if`, and `pi` and `e`.
+
+Derived signals show in the Signals panel under **Derived signals** and in the signal lists, and work in every kind
+of widget. The value is worked out each time one of its signals changes, once all of them have had a value; a
+division by 0 keeps the last value. Derived signals are saved in the `.sdash` file. Renaming one in the dialog
+renames it in the widgets too.
+
+
+Reviewing a Log
+===============
+
+The dashboard can show the values at any moment of a loaded log:
+
+- **Double-click a frame** in the main frame list, or click in a graph window: the dashboard shows each signal's
+  value at that frame. This follows **Options > Follow the Time Cursor**, which is on unless you turn it off.
+- **Click on a dashboard graph**: the dashboard shows that moment, and the main frame list selects the frame there.
+
+A bar across the top says which moment is on show. Graphs show their time centred on it with a dashed line at it,
+and statistics cover their time around it. Click another point on a graph to move. New frames, Pause and unpause,
+or the **Live** button go back to the newest values.
+
+
+Fast Updates
+============
+
+The dashboard normally updates 4 times a second, with the main frame list. **Options > Fast Updates** makes it
+update as frames arrive from the connections or playback, about 50 times a second, for a smoother view. Graphs
+still redraw at most 10 times a second. Fast updates read every frame, including ones hidden by the main window's
+filters. A loaded log works the same either way.
 
 
 Saving and Opening

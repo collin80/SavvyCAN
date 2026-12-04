@@ -56,6 +56,7 @@ public:
     bool isRowShown(const QString &setting) const; //for tests: "range", "sweep", "orientation", "lit", ...
     DashZoneEditor *zoneEditor() const { return zoneEdit; }
     QList<SignalRef> graphSignalList() const;
+    void setDerivedSignals(const QList<DerivedSignal> &list) { derivedList = list; } //offered by Change... and Add...
 
 public slots:
     void accept() override;
@@ -71,6 +72,7 @@ private:
     DashWidgetConfig original;
     SignalRef signal;
     QList<SignalRef> graphSignals; //bus -1; the bus box sets it
+    QList<DerivedSignal> derivedList;
     DBCHandler *dbcHandler;
     SignalHub *hub;
     QList<QRect> occupied;

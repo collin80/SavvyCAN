@@ -20,6 +20,7 @@ README notice again (`e56f5a3`); they stay on `fork-ci` only.
 | Signal dashboard, phase 1: RE Tools > Dashboard shows DBC signals as large values on a grid, saved to `.sdash` files | `dashboard-phase1` | not offered yet |
 | Signal dashboard, phase 2: gauges, bars and indicator lamps, colour zones, needles that ease to new values, Duplicate, change a widget's type | `dashboard-phase2-widgets` | not offered yet |
 | Signal dashboard, phase 3: live graphs, pages, drag-and-drop layout editing, a Signals panel to drag from, full screen | `dashboard-phase3-layout` | not offered yet |
+| Signal dashboard, phase 4: its own Dashboard menu, derived signals (formulas), log review at the time cursor, fast updates, statistic and table widgets | `dashboard-phase4` | not offered yet |
 | This file and the README notice | `fork-ci` only | removed upstream (`e56f5a3`) |
 
 **Builds:** every push to `fork-ci` builds a Linux x64 AppImage and a Windows x64 package. Download them from the
@@ -157,6 +158,21 @@ LilyGO T-2CAN-FD hardware.
 ---
 
 ## Change log
+
+### 2026-11-29: signal dashboard, phase 4 (`dashboard-phase4`)
+
+- **Dashboard menu** on the main window, in place of RE Tools > Dashboard: Show Dashboard, New Dashboard, Open
+  Dashboard..., Derived Signals....
+- **Derived signals** (toolbar Derived...): a name, a formula over DBC signals (`Pack_V * Pack_I / 1000`), a unit
+  and an optional range. Arithmetic, comparisons, logic, bit operations and common functions; Insert Signal picks
+  a signal exactly. They show in the Signals panel and work in every widget, and are saved in the `.sdash` file.
+- **Log review**: double-click a frame in the frame list (or click in a graph window) and the dashboard shows every
+  signal's value at that moment, with graphs centred on it; click a dashboard graph to move, and the frame list
+  follows. New frames or Live go back to the newest values. Options > Follow the Time Cursor.
+- **Fast updates** (Options, off by default): values update as frames arrive, about 50 times a second.
+- **Statistic** (min, average, max over the last N seconds) and **Table** (many signals as rows) widgets.
+- **Checked:** `TestDashboard` now has 84 tests, under AddressSanitizer and UBSan, in the `savvycan-test:qt6.10`
+  image. Help page updated. Not yet tried on Windows or with a live bus.
 
 ### 2026-11-29: signal dashboard, phase 3 (`dashboard-phase3-layout`)
 

@@ -1,6 +1,7 @@
 #include "dashwidget.h"
 #include "dashgauges.h"
 #include "dashgraph.h"
+#include "dashpanels.h"
 #include <QContextMenuEvent>
 #include <QHelpEvent>
 #include <QMenu>
@@ -164,6 +165,7 @@ DashWidget::DashWidget(const DashWidgetConfig &config, SignalHub *hub, QWidget *
 
 DashWidget::~DashWidget()
 {
+    releaseHistory();
     unsubscribe();
 }
 
@@ -179,9 +181,27 @@ void DashWidget::unsubscribe()
     for (const SignalRef &ref : cfg.signalRefs) hub->removeSignal(ref);
 }
 
+void DashWidget::holdHistory()
+{
+    releaseHistory();
+    if (!hub) return;
+    historyRefs = cfg.signalRefs;
+    historyMs = cfg.windowSeconds() * 1000;
+    for (const SignalRef &ref : historyRefs) hub->requestHistory(ref, historyMs);
+}
+
+void DashWidget::releaseHistory()
+{
+    if (hub)
+        for (const SignalRef &ref : historyRefs) hub->releaseHistory(ref, historyMs);
+    historyRefs.clear();
+    historyMs = 0;
+}
+
 void DashWidget::detachFromHub()
 {
     aboutToDetach();
+    releaseHistory();
     unsubscribe();
     hub = nullptr;
 }
@@ -274,7 +294,7 @@ bool DashWidget::isMissing() const
 
 QStringList DashWidget::types()
 {
-    return {"value", "gauge", "bar", "indicator", "graph"};
+    return {"value", "gauge", "bar", "indicator", "graph", "stats", "table"};
 }
 
 QString DashWidget::typeName(const QString &type)
@@ -284,6 +304,8 @@ QString DashWidget::typeName(const QString &type)
     if (type == "bar") return tr("Bar");
     if (type == "indicator") return tr("Indicator");
     if (type == "graph") return tr("Graph");
+    if (type == "stats") return tr("Statistic");
+    if (type == "table") return tr("Table");
     return type;
 }
 
@@ -293,6 +315,8 @@ QSize DashWidget::defaultSize(const QString &type)
     if (type == "gauge") return QSize(3, 3);
     if (type == "bar") return QSize(4, 2);
     if (type == "indicator") return QSize(2, 2);
+    if (type == "stats") return QSize(3, 3);
+    if (type == "table") return QSize(4, 4);
     return QSize(3, 2);
 }
 
@@ -302,6 +326,8 @@ DashWidget *DashWidget::create(const DashWidgetConfig &config, SignalHub *hub, Q
     if (config.type == "bar") return new BarWidget(config, hub, parent);
     if (config.type == "indicator") return new IndicatorWidget(config, hub, parent);
     if (config.type == "graph") return new GraphWidget(config, hub, parent);
+    if (config.type == "stats") return new StatsWidget(config, hub, parent);
+    if (config.type == "table") return new TableWidget(config, hub, parent);
     //value, and unknown types (from a newer version) so the file keeps them on save
     return new ValueWidget(config, hub, parent);
 }
@@ -333,12 +359,13 @@ QString DashWidget::tooltipText() const
     {
         SignalValue v = hub ? hub->value(ref) : SignalValue();
         lines << "<b>" + ref.fullName().toHtmlEscaped() + "</b>";
+        if (!v.info.formula.isEmpty()) lines << tr("= %1").arg(v.info.formula.toHtmlEscaped());
         if (!v.found)
         {
-            lines << tr("Not in any loaded DBC file");
+            lines << (hub ? hub->problem(ref) : tr("Not in any loaded DBC file")).toHtmlEscaped();
             continue;
         }
-        lines << tr("Message ID 0x%1").arg(QString::number(v.info.messageId, 16).toUpper());
+        if (!ref.derived) lines << tr("Message ID 0x%1").arg(QString::number(v.info.messageId, 16).toUpper());
         if (!v.info.unit.isEmpty()) lines << tr("Unit: %1").arg(v.info.unit.toHtmlEscaped());
         if (v.hasValue)
         {
@@ -389,7 +416,7 @@ QRect DashWidget::paintTitle(QPainter &p, const QRect &area) const
     QFontMetrics tfm(font());
     p.setFont(font());
     QRect titleRect(area.left(), area.top(), area.width(), tfm.height());
-    QString tag = missing ? tr("not found") : (stale ? tr("stale") : QString());
+    QString tag = missing ? (primarySignal().derived ? tr("error") : tr("not found")) : (stale ? tr("stale") : QString());
     int tagWidth = 0;
     if (!tag.isEmpty())
     {

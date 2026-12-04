@@ -3,6 +3,7 @@
 
 #include <QDialog>
 #include <QElapsedTimer>
+#include <QHash>
 #include <QTimer>
 #include <QVector>
 #include <functional>
@@ -18,8 +19,9 @@ class DashWidget;
 class SignalHub;
 class SignalTree;
 
-//RE Tools > Dashboard: DBC signals as values, gauges, bars, lamps and graphs laid out on pages, saved to and
-//opened from .sdash files. Knows nothing about MainWindow: frames come in through updatedFrames() and help
+//The Dashboard menu's window: DBC signals as values, gauges, bars, lamps, graphs, statistics and tables laid out on
+//pages, saved to and opened from .sdash files. Knows nothing about MainWindow: frames come in through
+//updatedFrames() (and receivedFrames() for fast updates), the time cursor through gotCenterTimeID(), and help
 //through a callback.
 class DashboardWindow : public QDialog
 {
@@ -57,9 +59,27 @@ public:
     void renamePage(int index, const QString &name);
     void movePage(int from, int to);
 
-    //what dropping signals from the Signals panel does: onto a graph, add them as lines; elsewhere, one value each
+    //what dropping signals from the Signals panel does: onto a graph or table, add them to it; elsewhere, a value each
     void dropSignals(DashboardCanvas *page, const QList<SignalRef> &refs, const QPoint &cell);
     void dropSignalsOn(DashWidget *widget, const QList<SignalRef> &refs);
+
+    //derived signals: what OK in the Derived Signals dialog does. Widgets showing a renamed one follow it.
+    void setDerivedSignals(const QList<DerivedSignal> &list, const QHash<QString, QString> &renames = {});
+    QList<DerivedSignal> derivedSignals() const { return layout.derived; }
+
+    //log review: the values at a moment in the frame list, until new frames come in or Live is clicked
+    void reviewAt(double seconds);
+    void endReview();
+    bool isReviewing() const { return reviewing; }
+    double reviewTime() const { return reviewSeconds; }
+    //follow the time cursor of the frame list and graph windows (gotCenterTimeID); on by default
+    void setFollowCursor(bool on);
+    bool isFollowingCursor() const { return followCursor; }
+
+    //fast updates: decode frames as the connections hand them over (receivedFrames), about 50 times a second,
+    //instead of with the frame list's 4 updates a second. Off by default.
+    void setFastUpdates(bool on);
+    bool isFastUpdates() const { return fastUpdates; }
 
     void setEditMode(bool on);
     bool isEditMode() const { return editing; }
@@ -73,6 +93,7 @@ public:
     void setPaused(bool pause);
     QString fileName() const { return filePath; }
     QString statusText() const;
+    QString reviewText() const; //the banner shown while reviewing
 
     SignalHub *signalHub() const { return hub; }
 
@@ -80,7 +101,19 @@ public:
     static constexpr int AnimationMs = 33; //gauge needles and bars easing to new values
 
 public slots:
+    //the toolbar's New, Open and Derived (also in MainWindow's Dashboard menu)
+    void newDashboard();
+    void openDashboard();
+    void editDerivedSignals();
     void updatedFrames(int numFrames); //MainWindow::framesUpdated
+    //CANConManager::framesReceived, for fast updates. offsetUs: what the frame list takes off each timestamp.
+    void receivedFrames(const QVector<CommFrame> &frames, qint64 offsetUs = 0);
+    //another window's time cursor: the frame list's double-click, a graph window's click (seconds of frame time)
+    void gotCenterTimeID(uint32_t id, double seconds);
+
+signals:
+    //a click on one of the dashboard's graphs, for the frame list and other windows to follow
+    void sendCenterTimeID(uint32_t id, double seconds);
 
 protected:
     void hideEvent(QHideEvent *event) override;
@@ -88,8 +121,6 @@ protected:
     void showEvent(QShowEvent *event) override;
 
 private slots:
-    void newDashboard();
-    void openDashboard();
     bool saveDashboard();
     bool saveDashboardAs();
     void addOfType(const QString &type);
@@ -110,6 +141,8 @@ private:
     void updateTitle();
     void reloadValues();
     void repaintWidgets();
+    void valuesChanged();
+    void updateReviewBanner();
 
     const QVector<CommFrame> *modelFrames;
     DBCHandler *dbcHandler;
@@ -121,6 +154,11 @@ private:
     bool paused = false;
     bool editing = false;
     bool reloadPending = false;
+    bool reviewing = false;
+    double reviewSeconds = 0.0;
+    bool followCursor = true;
+    bool fastUpdates = false;
+    bool repaintPending = false; //fast updates: values changed, repainted with the next animation step
     QString openError;
 
     QSplitter *splitter;
@@ -128,10 +166,14 @@ private:
     SignalTree *signalTree;
     QTabWidget *tabs;
     QLabel *statusLabel;
+    QWidget *reviewBanner;
+    QLabel *reviewLabel;
     QAction *pauseAction;
     QAction *editAction;
     QAction *signalsAction;
     QAction *fullScreenAction;
+    QAction *followAction;
+    QAction *fastAction;
     QTimer refreshTimer;
     QTimer animationTimer;
     QElapsedTimer animationClock;

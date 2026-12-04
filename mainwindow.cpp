@@ -171,6 +171,9 @@ MainWindow::MainWindow(QWidget *parent) :
     connect(ui->actionCapture_Bisector, &QAction::triggered, this, &MainWindow::showBisectWindow);
     connect(ui->actionSignal_Viewer, &QAction::triggered, this, &MainWindow::showSignalViewer);
     connect(ui->actionDashboard, &QAction::triggered, this, &MainWindow::showDashboard);
+    connect(ui->actionDashboard_New, &QAction::triggered, this, [this]() { showDashboard(); dashboardWindow->newDashboard(); });
+    connect(ui->actionDashboard_Open, &QAction::triggered, this, [this]() { showDashboard(); dashboardWindow->openDashboard(); });
+    connect(ui->actionDashboard_Derived, &QAction::triggered, this, [this]() { showDashboard(); dashboardWindow->editDerivedSignals(); });
     connect(ui->actionSave_Continuous_Logfile, &QAction::triggered, this, &MainWindow::handleContinousLogging);
     connect(ui->actionSave_Continuous_Filtered_Logfile, &QAction::triggered, this, &MainWindow::handleContinousLoggingFiltered);
     connect(ui->actionTemporal_Graph, &QAction::triggered, this, &MainWindow::showTemporalGraphWindow);
@@ -1542,6 +1545,8 @@ void MainWindow::addFrameToDisplay(CommFrame &frame, bool autoRefresh = false)
 //try to find the relevant frame in the list and focus on it.
 void MainWindow::gotCenterTimeID(uint32_t ID, double timestamp)
 {
+    //a graph or flow window's cursor: the dashboard shows that moment too
+    if (dashboardWindow && sender() != dashboardWindow) dashboardWindow->gotCenterTimeID(ID, timestamp);
     int idx = model->getIndexFromTimeID(ID, timestamp);
     if (idx > -1)
     {
@@ -3171,6 +3176,14 @@ void MainWindow::showDashboard()
         dashboardWindow = new DashboardWindow(frames, dbcHandler, CANConManager::getInstance()->getNumBuses());
         dashboardWindow->setHelpCallback([]() { HelpWindow::getRef()->showHelp("dashboard.md"); });
         connect(this, &MainWindow::framesUpdated, dashboardWindow, &DashboardWindow::updatedFrames);
+        //fast updates: frames as the connections hand them over, timed like the frame list's
+        connect(CANConManager::getInstance(), &CANConManager::framesReceived, dashboardWindow,
+                [this](CANConnection *, QVector<CommFrame> &frames) {
+                    if (dashboardWindow) dashboardWindow->receivedFrames(frames, model->getTimeOffset());
+                });
+        //log review: the frame list's double-click shows that moment, and a click on a dashboard graph picks the frame
+        connect(this, &MainWindow::sendCenterTimeID, dashboardWindow, &DashboardWindow::gotCenterTimeID);
+        connect(dashboardWindow, &DashboardWindow::sendCenterTimeID, this, &MainWindow::gotCenterTimeID);
     }
     raiseChildWindow(dashboardWindow);
 }

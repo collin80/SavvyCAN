@@ -3,6 +3,7 @@
 
 #include <QDialog>
 #include <QTreeWidget>
+#include "dashlayout.h"
 #include "signalref.h"
 
 class QDialogButtonBox;
@@ -31,6 +32,7 @@ public:
 
     void populate(); //again from the loaded DBC files, keeping the search
     void populateIfChanged(); //only when files, messages or signals were added or removed since
+    void setDerivedSignals(const QList<DerivedSignal> &list); //listed under "Derived signals" (repopulates)
     static QString dbcSignature(DBCHandler *handler);
 
     void setFilterText(const QString &text);
@@ -40,6 +42,8 @@ public:
     QList<SignalRef> selectedSignals() const;
     void setDragEnabled(bool on);
     void setMultiSelect(bool on);
+    //the "Derived signals" node; null when there are none
+    QTreeWidgetItem *derivedItem() const;
     SignalTreeView *view() const { return tree; }
 
 signals:
@@ -49,10 +53,13 @@ signals:
 private:
     void applyFilter(const QString &text);
 
+    QString currentSignature() const;
+
     DBCHandler *dbcHandler;
     QLineEdit *search;
     SignalTreeView *tree;
     QString signature;
+    QList<DerivedSignal> derivedList;
 };
 
 //Choose one signal from the loaded DBC files
@@ -61,6 +68,7 @@ class SignalPickerDialog : public QDialog
     Q_OBJECT
 public:
     explicit SignalPickerDialog(DBCHandler *handler, QWidget *parent = nullptr);
+    void setDerivedSignals(const QList<DerivedSignal> &list) { tree->setDerivedSignals(list); }
 
     void setCurrent(const SignalRef &ref) { tree->setCurrent(ref); }
     SignalRef selected() const { return tree->selected(); }

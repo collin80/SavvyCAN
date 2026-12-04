@@ -63,11 +63,44 @@ struct DashWidgetConfig
     void setLitColour(const QColor &colour);
     bool showValue() const { return extra.value("showValue").toBool(true); } //indicator text under the lamp
     void setShowValue(bool show) { extra["showValue"] = show; }
-    int windowSeconds() const { return std::clamp(extra.value("seconds").toInt(30), 1, 3600); } //graph time span
+    //graph time span; a statistic's too (60 s unless set)
+    int windowSeconds() const
+    {
+        return std::clamp(extra.value("seconds").toInt(type == "stats" ? 60 : 30), 1, 3600);
+    }
     void setWindowSeconds(int s) { extra["seconds"] = std::clamp(s, 1, 3600); }
 
     QJsonObject toJson() const;
     static DashWidgetConfig fromJson(const QJsonObject &obj);
+};
+
+//A signal worked out from others with a formula ("Pack_V * Pack_I / 1000"). Each name in the formula is tied
+//to a DBC signal when the formula is written, so it keeps meaning the same signal however the files change.
+struct DerivedInput
+{
+    QString name; //as written in the formula
+    SignalRef ref;
+    bool operator==(const DerivedInput &o) const { return name == o.name && ref == o.ref; }
+};
+
+struct DerivedSignal
+{
+    QString name;
+    QString expression;
+    QString unit;
+    QList<DerivedInput> inputs;
+    bool hasRange = false; //gauges and bars use it like a DBC range
+    double min = 0.0, max = 100.0;
+    QJsonObject extra;
+
+    SignalRef ref() const { return SignalRef::derivedSignal(name); }
+    QJsonObject toJson() const;
+    static DerivedSignal fromJson(const QJsonObject &obj);
+    bool operator==(const DerivedSignal &o) const
+    {
+        return name == o.name && expression == o.expression && unit == o.unit && inputs == o.inputs
+            && hasRange == o.hasRange && min == o.min && max == o.max;
+    }
 };
 
 struct DashPage
@@ -90,12 +123,13 @@ struct DashLayout
 
     QStringList dbcFiles; //DBC files the signals come from, written on save so a missing one can be named
     QList<DashPage> pages;
+    QList<DerivedSignal> derived;
     QJsonObject extra;
 
     static DashLayout blank(); //one empty page
 
-    QStringList usedDbcFiles() const; //from the signals, sorted, without duplicates
-    QList<SignalRef> allSignals() const;
+    QStringList usedDbcFiles() const; //from the signals and derived signals' inputs, sorted, without duplicates
+    QList<SignalRef> allSignals() const; //what the widgets show
 
     QByteArray toJson() const;
     bool fromJson(const QByteArray &data, QString *error);

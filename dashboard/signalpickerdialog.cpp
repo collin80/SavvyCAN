@@ -10,7 +10,7 @@
 #include <algorithm>
 
 namespace {
-enum { RoleFile = Qt::UserRole, RoleMessage, RoleSignal };
+enum { RoleFile = Qt::UserRole, RoleMessage, RoleSignal, RoleDerived };
 }
 
 // ---------- tree view ----------
@@ -19,6 +19,7 @@ SignalRef SignalTreeView::refFromItem(const QTreeWidgetItem *item)
 {
     SignalRef ref;
     if (!item) return ref;
+    if (item->data(0, RoleDerived).toBool()) return SignalRef::derivedSignal(item->data(0, RoleSignal).toString());
     ref.file = item->data(0, RoleFile).toString();
     ref.message = item->data(0, RoleMessage).toString();
     ref.signal = item->data(0, RoleSignal).toString();
@@ -91,12 +92,35 @@ QString SignalTree::dbcSignature(DBCHandler *handler)
 
 void SignalTree::populateIfChanged()
 {
-    if (dbcSignature(dbcHandler) != signature) populate();
+    if (currentSignature() != signature) populate();
+}
+
+QString SignalTree::currentSignature() const
+{
+    QStringList names;
+    for (const DerivedSignal &d : derivedList) names << d.name + "=" + d.unit;
+    return dbcSignature(dbcHandler) + "#" + names.join("|");
+}
+
+void SignalTree::setDerivedSignals(const QList<DerivedSignal> &list)
+{
+    derivedList = list;
+    std::sort(derivedList.begin(), derivedList.end(), [](const DerivedSignal &a, const DerivedSignal &b) {
+        return a.name.compare(b.name, Qt::CaseInsensitive) < 0;
+    });
+    populate();
+}
+
+QTreeWidgetItem *SignalTree::derivedItem() const
+{
+    for (int i = 0; i < tree->topLevelItemCount(); i++)
+        if (tree->topLevelItem(i)->data(0, RoleDerived).toBool()) return tree->topLevelItem(i);
+    return nullptr;
 }
 
 void SignalTree::populate()
 {
-    signature = dbcSignature(dbcHandler);
+    signature = currentSignature();
     SignalRef current = selected();
     tree->clear();
     if (dbcHandler)
@@ -142,6 +166,26 @@ void SignalTree::populate()
                 }
             }
         }
+    }
+    if (!derivedList.isEmpty())
+    {
+        auto *derivedRoot = new QTreeWidgetItem(tree);
+        derivedRoot->setText(0, tr("Derived signals"));
+        derivedRoot->setText(1, tr("formulas"));
+        derivedRoot->setData(0, RoleDerived, true);
+        derivedRoot->setFlags(Qt::ItemIsEnabled);
+        for (const DerivedSignal &d : derivedList)
+        {
+            auto *item = new QTreeWidgetItem(derivedRoot);
+            item->setText(0, d.name);
+            item->setText(1, d.unit);
+            item->setText(2, d.expression);
+            item->setToolTip(2, d.expression);
+            item->setData(0, RoleSignal, d.name);
+            item->setData(0, RoleDerived, true);
+            item->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable | Qt::ItemIsDragEnabled);
+        }
+        derivedRoot->setExpanded(true);
     }
     if (tree->topLevelItemCount() == 1) tree->topLevelItem(0)->setExpanded(true);
     if (tree->topLevelItemCount() == 0)
