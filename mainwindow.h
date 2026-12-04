@@ -46,6 +46,7 @@ class McpServer;
 class McpFrameTap;
 class McpFileSandbox;
 class McpActivityWindow;
+class McpTransmitter;
 #include "mcp/mcphost.h"
 #include "lognotes.h"
 #include "markerpresets.h"
@@ -278,6 +279,10 @@ private:
     McpFrameTap *mcpTap = nullptr;
     McpFileSandbox *mcpFiles = nullptr;
     McpActivityWindow *mcpActivity = nullptr;
+    McpTransmitter *mcpTransmit = nullptr;
+    bool mcpTransmitNoAsk = false;  //the user chose "Send, and Stop Asking"
+    bool mcpStartFailed = false;
+    void updateMcpStatus();
     QString mcpRunningToken;
     void applyMcpSettings();
     void showMcpActivity();
@@ -299,6 +304,7 @@ private:
     bool mcpSaveLog(const QString &path, int formatIndex, bool filtered, QString *savedPath,
                     int *frameCount, QString *error) override;
     DBCFile *mcpLoadDbc(const QString &path, int formatIndex, int bus, QString *error) override;
+    std::function<void()> mcpConfirmTransmit(const QString &what, std::function<void(bool)> answer) override;
     int normalRowHeight;
     bool isConnected;
     QPoint contextMenuPosition;

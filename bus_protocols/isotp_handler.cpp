@@ -261,7 +261,7 @@ void ISOTP_HANDLER::processFrame(const CommFrame &frame)
         {
             CommFrame outFrame;
             outFrame.setBus(lastSenderBus);
-            outFrame.setExtendedFrameFormat(false);
+            outFrame.setExtendedFrameFormat(lastSenderID > 0x7FF);
             outFrame.setFrameId(lastSenderID);
             QByteArray bytes(8, 0);
             bytes[0] = 0x30; //flow control, go ahead and send

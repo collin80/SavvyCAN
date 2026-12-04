@@ -557,7 +557,7 @@
             <item row="0" column="0" colspan="2">
              <widget class="QCheckBox" name="cbMcpEnable">
               <property name="toolTip">
-               <string>Runs a Model Context Protocol server on this computer only, so AI agents such as Claude Code can see connections, traffic and decoded signals. Agents cannot send frames.</string>
+               <string>Runs a Model Context Protocol server on this computer only, so AI agents such as Claude Code can see connections, traffic and decoded signals. Agents cannot send frames unless that is allowed below.</string>
               </property>
               <property name="text">
                <string>Let AI agents connect (this computer only)</string>
@@ -625,7 +625,7 @@
             <item row="4" column="0" colspan="2">
              <widget class="QCheckBox" name="cbMcpAllowControl">
               <property name="toolTip">
-               <string>Lets agents change what SavvyCAN shows and holds: filters, Interpret Frames, suspending capture, clearing the frame list, adding markers, and loading and saving logs and DBC files in the folder below. They still cannot send frames.</string>
+               <string>Lets agents change what SavvyCAN shows and holds: filters, Interpret Frames, suspending capture, clearing the frame list, adding markers, and loading and saving logs and DBC files in the folder below. Sending frames is a separate switch.</string>
               </property>
               <property name="text">
                <string>Also let agents change SavvyCAN (filters, markers, clearing, files)</string>
@@ -656,6 +656,66 @@
                </widget>
               </item>
              </layout>
+            </item>
+            <item row="6" column="0" colspan="2">
+             <widget class="QCheckBox" name="cbMcpAllowTransmit">
+              <property name="toolTip">
+               <string>Lets agents send frames onto the bus: single frames, periodic frames and UDS diagnostic requests. Frames sent to a real vehicle or machine can make it do things. Only on the buses below, at most at the rate below. Turning this off stops every periodic send at once.</string>
+              </property>
+              <property name="text">
+               <string>Also let agents send frames (single, periodic, UDS requests)</string>
+              </property>
+             </widget>
+            </item>
+            <item row="7" column="0">
+             <widget class="QLabel" name="labelMcpTransmitBuses">
+              <property name="text">
+               <string>Buses agents may send on:</string>
+              </property>
+             </widget>
+            </item>
+            <item row="7" column="1">
+             <widget class="QLineEdit" name="lineMcpTransmitBuses">
+              <property name="toolTip">
+               <string>"all", "none", or bus numbers separated by commas, e.g. "0, 2". Listen-only buses never send.</string>
+              </property>
+              <property name="placeholderText">
+               <string>none</string>
+              </property>
+             </widget>
+            </item>
+            <item row="8" column="0">
+             <widget class="QLabel" name="labelMcpTransmitRate">
+              <property name="text">
+               <string>Most frames per second:</string>
+              </property>
+             </widget>
+            </item>
+            <item row="8" column="1">
+             <widget class="QSpinBox" name="spinMcpTransmitRate">
+              <property name="toolTip">
+               <string>Everything agents send together, including the frames of periodic sends and UDS requests. Frames over the limit are not sent.</string>
+              </property>
+              <property name="minimum">
+               <number>1</number>
+              </property>
+              <property name="maximum">
+               <number>10000</number>
+              </property>
+              <property name="value">
+               <number>100</number>
+              </property>
+             </widget>
+            </item>
+            <item row="9" column="0" colspan="2">
+             <widget class="QCheckBox" name="cbMcpConfirmTransmit">
+              <property name="toolTip">
+               <string>Before each send_frame, start_periodic or uds_request, SavvyCAN shows what the agent wants to send and waits for you to allow it.</string>
+              </property>
+              <property name="text">
+               <string>Ask me before each send</string>
+              </property>
+             </widget>
             </item>
            </layout>
           </widget>

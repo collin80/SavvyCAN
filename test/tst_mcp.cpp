@@ -8,11 +8,12 @@
 #include "mcp/mcpframematch.h"
 #include "mcp/mcpframetap.h"
 #include "mcp/mcphttp.h"
+#include "mcp/mcptransmit.h"
 
 /*
  * Tests for the MCP (AI agent access) pieces that do not need a GUI or a network:
  * the JSON-RPC dispatcher, the HTTP request parser, the live frame recorder, the frame matcher
- * behind wait_for_frame and the folder agents' files are limited to.
+ * behind wait_for_frame, the folder agents' files are limited to, and the limits on what agents send.
  */
 class TestMcp : public QObject
 {
@@ -303,6 +304,205 @@ private slots:
         r = d.handleMessage(request(3, "tools/list"));
         const QJsonObject tool = r.value("result").toObject().value("tools").toArray().first().toObject();
         QCOMPARE(tool.value("annotations").toObject().value("readOnlyHint").toBool(), false);
+    }
+
+    void transmitToolsNeedTheirOwnPermission()
+    {
+        McpDispatcher d("savvycan", "test");
+        int runs = 0;
+        McpTool send{"send", "Send", "Sends a frame", QJsonObject(), false,
+                     [&runs](const QJsonObject &) { runs++; return McpToolResult::ok("sent"); }};
+        send.transmit = true;
+        d.registerTool(send);
+        d.setTransmitRefusal("allow sending in Preferences");
+
+        auto isError = [&d](int id) {
+            const QJsonObject r = d.handleMessage(request(id, "tools/call", {{"name", "send"}}));
+            return r.value("result").toObject().value("isError").toBool();
+        };
+
+        //control does not allow sending
+        d.setControlAllowed(true);
+        QVERIFY(isError(1));
+        QCOMPARE(runs, 0);
+
+        //sending does not need control
+        d.setControlAllowed(false);
+        d.setTransmitAllowed(true);
+        QVERIFY(!isError(2));
+        QCOMPARE(runs, 1);
+
+        d.setTransmitAllowed(false);
+        const QJsonObject r = d.handleMessage(request(3, "tools/call", {{"name", "send"}}));
+        QVERIFY(r.value("result").toObject().value("content").toArray().first().toObject().value("text").toString()
+                    .contains("Preferences"));
+        QCOMPARE(runs, 1);
+
+        //advertised as reaching outside SavvyCAN
+        const QJsonObject tool = d.handleMessage(request(4, "tools/list")).value("result").toObject()
+                                     .value("tools").toArray().first().toObject();
+        QCOMPARE(tool.value("annotations").toObject().value("openWorldHint").toBool(), true);
+        QCOMPARE(tool.value("annotations").toObject().value("destructiveHint").toBool(), true);
+    }
+
+    // ------------------------------------------------ transmit limits
+
+    void transmitBusList()
+    {
+        bool all;
+        QSet<int> buses;
+        QVERIFY(McpTransmitter::parseBuses(" All ", &all, &buses));
+        QVERIFY(all);
+        QVERIFY(McpTransmitter::parseBuses("0, 2;3  5", &all, &buses));
+        QVERIFY(!all);
+        QCOMPARE(buses, QSet<int>({0, 2, 3, 5}));
+        QVERIFY(McpTransmitter::parseBuses("", &all, &buses));
+        QVERIFY(!all && buses.isEmpty());
+        QVERIFY(McpTransmitter::parseBuses("none", &all, &buses));
+        QVERIFY(!all && buses.isEmpty());
+        QVERIFY(!McpTransmitter::parseBuses("0, two", &all, &buses));
+        QVERIFY(!McpTransmitter::parseBuses("-1", &all, &buses));
+
+        QCOMPARE(McpTransmitter::busesText(true, {}), QString("all"));
+        QCOMPARE(McpTransmitter::busesText(false, {}), QString("none"));
+        QCOMPARE(McpTransmitter::busesText(false, {3, 0}), QString("0, 3"));
+    }
+
+    void transmitChecks()
+    {
+        McpTransmitter tx;
+        QList<CommFrame> sent;
+        tx.setSendFunction([&sent](const CommFrame &f) { sent << f; return true; });
+        tx.setBusCheck([](int bus) { return bus == 1 ? QString("Bus 1 is listen-only") : QString(); });
+
+        QString err;
+        QVERIFY(!tx.send(frame(0x100, "a"), &err)); //not allowed yet
+        QVERIFY(err.contains("Preferences"));
+
+        tx.setAllowed(true);
+        tx.setBuses(false, {0, 1});
+        QVERIFY(tx.send(frame(0x100, "a"), &err));
+        QVERIFY(!tx.send(frame(0x100, "a", 2), &err)); //not in the list
+        QVERIFY(err.contains("bus 2"));
+        QVERIFY(!tx.send(frame(0x100, "a", 1), &err)); //the bus check says no
+        QVERIFY(err.contains("listen-only"));
+
+        CommFrame big = frame(0x800, "a");
+        big.setExtendedFrameFormat(false); //setFrameId turns it on for IDs above 7FF
+        QVERIFY(!tx.send(big, &err)); //11-bit ID out of range
+        QVERIFY(err.contains("extended=true"));
+        big.setExtendedFrameFormat(true);
+        QVERIFY(tx.send(big, &err));
+        CommFrame longer = frame(0x100, QByteArray(12, 'x'));
+        longer.setFlexibleDataRateFormat(false); //setPayload turns it on for more than 8 bytes
+        QVERIFY(!tx.send(longer, &err)); //more than 8 bytes without FD
+        longer.setFlexibleDataRateFormat(true);
+        QVERIFY(tx.send(longer, &err));
+        CommFrame odd = frame(0x100, QByteArray(10, 'x'));
+        QVERIFY(!tx.send(odd, &err)); //not a CAN FD length
+        QVERIFY(err.contains("12, 16"));
+
+        QCOMPARE(sent.size(), 3);
+        QCOMPARE(tx.framesSent(), quint64(3));
+        QCOMPARE(tx.framesRefused(), quint64(6));
+
+        //a connection that does not take the frame
+        tx.setSendFunction([](const CommFrame &) { return false; });
+        QVERIFY(!tx.send(frame(0x100, "a"), &err));
+        QVERIFY(err.contains("did not take"));
+    }
+
+    void transmitRateLimit()
+    {
+        McpTransmitter tx;
+        qint64 now = 0;
+        int sent = 0;
+        tx.setClock([&now]() { return now; });
+        tx.setSendFunction([&sent](const CommFrame &) { sent++; return true; });
+        tx.setAllowed(true);
+        tx.setMaxPerSecond(10);
+
+        for (int i = 0; i < 15; i++) tx.send(frame(0x100, "a"));
+        QCOMPARE(sent, 10); //one second's worth at once, then nothing
+
+        QString err;
+        QVERIFY(!tx.send(frame(0x100, "a"), &err));
+        QVERIFY(err.contains("10 frames per second"));
+
+        now += 300; //three more frames' worth
+        for (int i = 0; i < 5; i++) tx.send(frame(0x100, "a"));
+        QCOMPARE(sent, 13);
+
+        now += 10000; //refills only up to one second's worth
+        for (int i = 0; i < 20; i++) tx.send(frame(0x100, "a"));
+        QCOMPARE(sent, 23);
+    }
+
+    void transmitPeriodic()
+    {
+        McpTransmitter tx;
+        int sent = 0;
+        tx.setSendFunction([&sent](const CommFrame &) { sent++; return true; });
+        tx.setAllowed(true);
+        tx.setMaxPerSecond(1000);
+        QSignalSpy changed(&tx, &McpTransmitter::periodicChanged);
+
+        QString err;
+        QCOMPARE(tx.startPeriodic(frame(0x100, "a"), 1, 0, &err), -1); //too fast
+        tx.setMaxPerSecond(50);
+        QCOMPARE(tx.startPeriodic(frame(0x100, "a"), 10, 0, &err), -1); //100/s is over the limit
+        QVERIFY(err.contains("50 frames per second"));
+        tx.setMaxPerSecond(1000);
+
+        const int id = tx.startPeriodic(frame(0x100, "a"), 10, 0, &err);
+        QVERIFY2(id > 0, qPrintable(err));
+        QCOMPARE(sent, 1); //the first one at once
+        QCOMPARE(tx.periodic().size(), 1);
+        QTRY_VERIFY_WITH_TIMEOUT(sent >= 4, 2000);
+
+        //a counted job ends by itself
+        const int counted = tx.startPeriodic(frame(0x200, "b"), 10, 3, &err);
+        QVERIFY(counted > 0);
+        QTRY_VERIFY_WITH_TIMEOUT(tx.periodic().size() == 1, 2000);
+        QVERIFY(tx.endReason(counted).contains("all 3"));
+
+        QVERIFY(tx.stopPeriodic(id));
+        QVERIFY(!tx.stopPeriodic(id));
+        QVERIFY(tx.periodic().isEmpty());
+
+        //turning sending off stops everything
+        tx.startPeriodic(frame(0x100, "a"), 10, 0, &err);
+        tx.startPeriodic(frame(0x101, "a"), 10, 0, &err);
+        QCOMPARE(tx.periodic().size(), 2);
+        tx.setAllowed(false);
+        QVERIFY(tx.periodic().isEmpty());
+        QCOMPARE(changed.last().first().toInt(), 0);
+
+        //a connection that cannot send for a moment: frames are skipped, the job goes on
+        tx.setAllowed(true);
+        bool connected = false;
+        tx.setBusCheck([&connected](int) { return connected ? QString() : QString("reconnecting"); });
+        const int waits = tx.startPeriodic(frame(0x100, "a"), 10, 0, &err);
+        QCOMPARE(waits, -1); //but it does not start on a bus that cannot send
+        QVERIFY(err.contains("reconnecting"));
+        connected = true;
+        const int blips = tx.startPeriodic(frame(0x100, "a"), 10, 0, &err);
+        QVERIFY(blips > 0);
+        connected = false;
+        QTRY_VERIFY_WITH_TIMEOUT(!tx.periodic().isEmpty() && tx.periodic().first().skipped >= 2, 2000);
+        QCOMPARE(tx.periodic().first().lastSkip, QString("reconnecting"));
+        connected = true;
+        const quint64 before = tx.periodic().first().sent;
+        QTRY_VERIFY_WITH_TIMEOUT(tx.periodic().first().sent > before, 2000);
+        tx.stopAll();
+
+        //a job whose bus stops being allowed ends with the reason
+        tx.setBuses(false, {0});
+        const int onBus0 = tx.startPeriodic(frame(0x100, "a"), 10, 0, &err);
+        QVERIFY(onBus0 > 0);
+        tx.setBuses(false, {});
+        QTRY_VERIFY_WITH_TIMEOUT(tx.periodic().isEmpty(), 2000);
+        QVERIFY(tx.endReason(onBus0).startsWith("Stopped"));
     }
 
     // ------------------------------------------------ frame matcher

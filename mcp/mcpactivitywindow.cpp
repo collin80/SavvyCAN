@@ -51,11 +51,16 @@ McpActivityWindow::McpActivityWindow(QWidget *parent)
     auto *btnClear = new QPushButton(tr("Clear"), this);
     auto *btnOff = new QPushButton(tr("Turn Off AI Agent Access"), this);
     btnOff->setToolTip(tr("Stops the server at once and disconnects every agent. Turn it on again in Preferences."));
+    mStopSending = new QPushButton(tr("Stop Agent Sending"), this);
+    mStopSending->setToolTip(tr("Stops every periodic send agents have started. Agents may still send again; "
+                                "to stop that, turn sending off in Preferences or turn agent access off."));
+    mStopSending->setEnabled(false);
     auto *btnClose = new QPushButton(tr("Close"), this);
 
     auto *buttons = new QHBoxLayout;
     buttons->addWidget(btnClear);
     buttons->addStretch(1);
+    buttons->addWidget(mStopSending);
     buttons->addWidget(btnOff);
     buttons->addWidget(btnClose);
 
@@ -67,12 +72,19 @@ McpActivityWindow::McpActivityWindow(QWidget *parent)
     connect(mTable, &QTableWidget::itemSelectionChanged, this, &McpActivityWindow::showDetails);
     connect(btnClear, &QPushButton::clicked, this, &McpActivityWindow::clearCalls);
     connect(btnOff, &QPushButton::clicked, this, &McpActivityWindow::turnOffRequested);
+    connect(mStopSending, &QPushButton::clicked, this, &McpActivityWindow::stopSendingRequested);
     connect(btnClose, &QPushButton::clicked, this, &QWidget::close);
 }
 
 void McpActivityWindow::setServerState(const QString &text)
 {
     mState->setText(text);
+}
+
+void McpActivityWindow::setSending(int periodic)
+{
+    mStopSending->setEnabled(periodic > 0);
+    mStopSending->setText(periodic > 0 ? tr("Stop Agent Sending (%1)").arg(periodic) : tr("Stop Agent Sending"));
 }
 
 static QString oneLine(const QString &s, int max)

@@ -14,6 +14,7 @@
 #include "mcpdispatcher.h"
 #include "mcpframetap.h"
 #include "mcphost.h"
+#include "mcptransmit.h"
 #include "lognotes.h"
 
 namespace {
@@ -97,7 +98,8 @@ QJsonObject busAndIdsProps()
 
 // ---------------------------------------------------------------- get_status
 
-McpToolResult getStatus(McpDispatcher *dispatcher, McpFrameTap *tap, CommFrameModel *model, McpHost *host)
+McpToolResult getStatus(McpDispatcher *dispatcher, McpFrameTap *tap, CommFrameModel *model, McpHost *host,
+                        McpTransmitter *tx)
 {
     QJsonArray conns;
     CANConManager *mgr = CANConManager::getInstance();
@@ -181,6 +183,32 @@ McpToolResult getStatus(McpDispatcher *dispatcher, McpFrameTap *tap, CommFrameMo
          }},
         {"dbc_files", dbcFiles}
     };
+    if (tx)
+    {
+        QJsonObject transmit{{"allowed", dispatcher->transmitAllowed()}};
+        if (dispatcher->transmitAllowed())
+        {
+            transmit.insert("buses", McpTransmitter::busesText(tx->allBuses(), tx->buses()));
+            transmit.insert("max_frames_per_sec", tx->maxPerSecond());
+            transmit.insert("user_confirms_each", tx->confirm());
+            transmit.insert("frames_sent", (qint64)tx->framesSent());
+            QJsonArray periodic;
+            for (const McpTransmitter::Periodic &p : tx->periodic())
+            {
+                QJsonObject jp{{"id", p.id}, {"frame", McpFrameTap::formatFrame(p.frame)}, {"interval_ms", p.intervalMs},
+                               {"sent", (qint64)p.sent}};
+                if (p.count) jp.insert("count", p.count);
+                if (p.skipped)
+                {
+                    jp.insert("skipped", (qint64)p.skipped);
+                    jp.insert("last_skip_reason", p.lastSkip);
+                }
+                periodic.append(jp);
+            }
+            transmit.insert("periodic", periodic);
+        }
+        status.insert("agent_transmit", transmit);
+    }
     return McpToolResult::ok(QString::fromUtf8(QJsonDocument(status).toJson(QJsonDocument::Compact)));
 }
 
@@ -344,21 +372,26 @@ QString mcpServerInstructions()
            "get_id_summary with changing_only, or wait_for_frame with changed=true. "
            "Tools that change SavvyCAN (filters, clearing, markers, loading and saving files) only work when "
            "the user has allowed control in Preferences; files are limited to one folder (list_files). "
+           "Sending frames (send_frame, start_periodic, uds_request) needs a separate permission, only on the buses "
+           "and at the rate the user allowed, and the user may have to confirm each send; get_status shows this under "
+           "agent_transmit. Sending can move real hardware: only send what the user asked for. "
            "IDs and data bytes are hexadecimal; t= times are frame times in seconds.";
 }
 
-void registerMcpObserveTools(McpDispatcher &dispatcher, McpFrameTap *tap, CommFrameModel *model, McpHost *host)
+void registerMcpObserveTools(McpDispatcher &dispatcher, McpFrameTap *tap, CommFrameModel *model, McpHost *host,
+                             McpTransmitter *tx)
 {
     dispatcher.registerTool(McpTool{
         "get_status",
         "SavvyCAN status",
         "Connections and their buses (speed, CAN FD, listen-only), what the main window holds "
         "(frame counts, filters, interpret and overwrite modes, capture on or suspended, log file, markers), "
-        "live traffic rate, the loaded DBC files, and whether agents may change SavvyCAN (agent_access). "
+        "live traffic rate, the loaded DBC files, whether agents may change SavvyCAN (agent_access), and whether "
+        "and where they may send frames, with the periodic sends running (agent_transmit). "
         "Call this first.",
         QJsonObject{{"type", "object"}, {"properties", QJsonObject()}, {"additionalProperties", false}},
         true,
-        [&dispatcher, tap, model, host](const QJsonObject &) { return getStatus(&dispatcher, tap, model, host); }
+        [&dispatcher, tap, model, host, tx](const QJsonObject &) { return getStatus(&dispatcher, tap, model, host, tx); }
     });
 
     QJsonObject summaryProps = busAndIdsProps();

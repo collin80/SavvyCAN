@@ -14,6 +14,7 @@
 #include "simplecrypt.h"
 #include "mcp/mcpserver.h"
 #include "mcp/mcpfiles.h"
+#include "mcp/mcptransmit.h"
 #include <QDir>
 #include <QFileDialog>
 #include <QClipboard>
@@ -194,6 +195,20 @@ MainSettingsDialog::MainSettingsDialog(QWidget *parent) :
     ui->lineMcpToken->setText(mcpToken);
     ui->cbMcpAllowControl->setChecked(settings.value("Mcp/AllowControl", false).toBool());
     ui->lineMcpFolder->setText(QDir::toNativeSeparators(settings.value("Mcp/FileFolder", McpFileSandbox::defaultRoot()).toString()));
+    ui->cbMcpAllowTransmit->setChecked(settings.value("Mcp/AllowTransmit", false).toBool());
+    ui->lineMcpTransmitBuses->setText(settings.value("Mcp/TransmitBuses", "all").toString());
+    ui->spinMcpTransmitRate->setKeyboardTracking(false);
+    ui->spinMcpTransmitRate->setValue(settings.value("Mcp/TransmitRate", McpTransmitter::DefaultMaxPerSecond).toInt());
+    ui->cbMcpConfirmTransmit->setChecked(settings.value("Mcp/ConfirmTransmit", true).toBool());
+    auto enableTransmitRows = [this]() {
+        const bool on = ui->cbMcpAllowTransmit->isChecked();
+        for (QWidget *w : {(QWidget *)ui->labelMcpTransmitBuses, (QWidget *)ui->lineMcpTransmitBuses,
+                           (QWidget *)ui->labelMcpTransmitRate, (QWidget *)ui->spinMcpTransmitRate,
+                           (QWidget *)ui->cbMcpConfirmTransmit})
+            w->setEnabled(on);
+    };
+    enableTransmitRows();
+    connect(ui->cbMcpAllowTransmit, &QCheckBox::toggled, this, enableTransmitRows);
 
     //just for simplicity they all call the same function and that function updates all settings at once
     connect(ui->comboLanguage, SIGNAL(currentIndexChanged(int)), this, SLOT(updateSettings()));
@@ -236,6 +251,10 @@ MainSettingsDialog::MainSettingsDialog(QWidget *parent) :
     connect(ui->spinMcpPort, &QSpinBox::valueChanged, this, &MainSettingsDialog::updateSettings);
     connect(ui->cbMcpAllowControl, &QCheckBox::toggled, this, &MainSettingsDialog::updateSettings);
     connect(ui->lineMcpFolder, &QLineEdit::editingFinished, this, &MainSettingsDialog::updateSettings);
+    connect(ui->cbMcpAllowTransmit, &QCheckBox::toggled, this, &MainSettingsDialog::updateSettings);
+    connect(ui->lineMcpTransmitBuses, &QLineEdit::editingFinished, this, &MainSettingsDialog::updateSettings);
+    connect(ui->spinMcpTransmitRate, &QSpinBox::valueChanged, this, &MainSettingsDialog::updateSettings);
+    connect(ui->cbMcpConfirmTransmit, &QCheckBox::toggled, this, &MainSettingsDialog::updateSettings);
     connect(ui->btnMcpFolder, &QPushButton::clicked, this, [this]() {
         const QString dir = QFileDialog::getExistingDirectory(this, tr("Folder AI Agents May Use"),
                                                               QDir::fromNativeSeparators(ui->lineMcpFolder->text()));
@@ -390,6 +409,17 @@ void MainSettingsDialog::updateSettings()
     settings.setValue("Mcp/AllowControl", ui->cbMcpAllowControl->isChecked());
     const QString mcpFolder = QDir::fromNativeSeparators(ui->lineMcpFolder->text().trimmed());
     settings.setValue("Mcp/FileFolder", mcpFolder.isEmpty() ? McpFileSandbox::defaultRoot() : mcpFolder);
+    settings.setValue("Mcp/AllowTransmit", ui->cbMcpAllowTransmit->isChecked());
+    {
+        //keep the last good list if the text is not one; never guess at which buses were meant
+        bool allBuses;
+        QSet<int> buses;
+        if (McpTransmitter::parseBuses(ui->lineMcpTransmitBuses->text(), &allBuses, &buses))
+            settings.setValue("Mcp/TransmitBuses", McpTransmitter::busesText(allBuses, buses));
+        ui->lineMcpTransmitBuses->setText(settings.value("Mcp/TransmitBuses", "all").toString());
+    }
+    settings.setValue("Mcp/TransmitRate", ui->spinMcpTransmitRate->value());
+    settings.setValue("Mcp/ConfirmTransmit", ui->cbMcpConfirmTransmit->isChecked());
 
     settings.sync();
     emit updatedSettings();

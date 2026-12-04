@@ -2,6 +2,7 @@
 #define MCPHOST_H
 
 #include <QString>
+#include <functional>
 
 class LogNotes;
 class DBCFile;
@@ -43,6 +44,12 @@ public:
                             int *frameCount, QString *error) = 0;
     //Loads a DBC (or other signal definition) file and associates it with a bus (-1 = all).
     virtual DBCFile *mcpLoadDbc(const QString &path, int formatIndex, int bus, QString *error) = 0;
+
+    //Asks the user whether an agent may send what is described (the one place a tool shows a dialog:
+    //a non-modal one, answered later). answer(true) means go ahead; no answer in time means no.
+    //Returns a function that withdraws the question (the request was cancelled); answer is not
+    //called after that.
+    virtual std::function<void()> mcpConfirmTransmit(const QString &what, std::function<void(bool)> answer) = 0;
 };
 
 #endif // MCPHOST_H

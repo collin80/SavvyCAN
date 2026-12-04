@@ -25,10 +25,14 @@
 #include "mcp/mcptools.h"
 #include "mcp/mcpfiles.h"
 #include "mcp/mcpactivitywindow.h"
+#include "mcp/mcptransmit.h"
 
 #include <QClipboard>
 #include <QInputDialog>
 #include <QTimer>
+#include <QMessageBox>
+#include <QPointer>
+#include <QPushButton>
 /*
 Some notes on things I'd like to put into the program but haven't put on github (yet)
 
@@ -76,12 +80,18 @@ MainWindow::MainWindow(QWidget *parent) :
     mcp.setInstructions(mcpServerInstructions());
     mcp.setControlRefusal(tr("This tool changes SavvyCAN, which the user has not allowed. They can allow it in "
                              "Preferences > AI Agent Access (\"Also let agents change SavvyCAN\")."));
-    registerMcpObserveTools(mcp, mcpTap, model, this);
+    mcp.setTransmitRefusal(tr("This tool sends frames onto the bus, which the user has not allowed. They can allow it in "
+                              "Preferences > AI Agent Access (\"Also let agents send frames\")."));
+    mcpTransmit = new McpTransmitter(this);
+    registerMcpObserveTools(mcp, mcpTap, model, this, mcpTransmit);
     registerMcpDbcTools(mcp, mcpTap, model);
     registerMcpWaitTools(mcp, mcpTap);
     registerMcpControlTools(mcp, this, model, mcpFiles);
+    registerMcpTransmitTools(mcp, this, mcpTransmit, mcpTap, model);
     mcpActivity = new McpActivityWindow(this);
     connect(mcpActivity, &McpActivityWindow::turnOffRequested, this, &MainWindow::turnOffMcp);
+    connect(mcpActivity, &McpActivityWindow::stopSendingRequested, mcpTransmit, &McpTransmitter::stopAll);
+    connect(mcpTransmit, &McpTransmitter::periodicChanged, this, [this]() { updateMcpStatus(); });
     connect(mcpServer, &McpServer::toolCalled, this, [this](const McpCallRecord &call) {
         mcpActivity->addCall(call);
         lbMcpStatus.setToolTip(tr("AI agent access is on at %1\nLast call: %2 at %3%4\nClick to see what agents have done.")
@@ -445,6 +455,7 @@ MainWindow::MainWindow(QWidget *parent) :
 MainWindow::~MainWindow()
 {
     updateTimer.stop();
+    if (mcpTransmit) mcpTransmit->stopAll();
     if (mcpServer) mcpServer->stop();
     delete mcpFiles;
     mcpFiles = nullptr;
@@ -774,6 +785,22 @@ void MainWindow::applyMcpSettings()
 
     const bool allowControl = settings.value("Mcp/AllowControl", false).toBool();
     mcpServer->dispatcher().setControlAllowed(allowControl);
+    //sending needs the server on as well: turning the server off (or the kill switch) stops every periodic send
+    const bool allowTransmit = enabled && settings.value("Mcp/AllowTransmit", false).toBool();
+    bool allBuses;
+    QSet<int> buses;
+    if (!McpTransmitter::parseBuses(settings.value("Mcp/TransmitBuses", "all").toString(), &allBuses, &buses))
+    {
+        allBuses = false;
+        buses.clear();
+    }
+    mcpTransmit->setBuses(allBuses, buses);
+    mcpTransmit->setMaxPerSecond(settings.value("Mcp/TransmitRate", McpTransmitter::DefaultMaxPerSecond).toInt());
+    const bool confirmTransmit = settings.value("Mcp/ConfirmTransmit", true).toBool();
+    if (!allowTransmit || !confirmTransmit) mcpTransmitNoAsk = false; //"don't ask again" lasts until sending is turned off
+    mcpTransmit->setConfirm(confirmTransmit && !mcpTransmitNoAsk);
+    mcpTransmit->setAllowed(allowTransmit);
+    mcpServer->dispatcher().setTransmitAllowed(allowTransmit);
     const QString mcpFolder = settings.value("Mcp/FileFolder", McpFileSandbox::defaultRoot()).toString();
     if (enabled && mcpFolder == McpFileSandbox::defaultRoot()) QDir().mkpath(mcpFolder); //list_files works read-only too
     mcpFiles->setRoot(mcpFolder);
@@ -789,15 +816,42 @@ void MainWindow::applyMcpSettings()
         mcpRunningToken = token;
     }
 
+    mcpStartFailed = enabled && !mcpServer->isRunning();
+    updateMcpStatus();
+}
+
+//The status bar label and the activity window's summary of what agents may do.
+void MainWindow::updateMcpStatus()
+{
+    QSettings settings;
+    const bool enabled = settings.value("Mcp/Enabled", false).toBool();
+    const quint16 port = settings.value("Mcp/Port", McpServer::DefaultPort).toUInt();
+    const bool allowControl = mcpServer->dispatcher().controlAllowed();
+    const bool allowTransmit = mcpServer->dispatcher().transmitAllowed();
+    const int periodic = mcpTransmit->periodic().size();
+
     if (mcpServer->isRunning())
     {
-        lbMcpStatus.setText(allowControl ? tr("AI control on") : tr("AI access on"));
-        Utility::setSemanticTextColor(&lbMcpStatus, allowControl ? SemanticColor::Warning : SemanticColor::Success);
+        QString what = allowControl ? tr(" and agents may change SavvyCAN") : QString();
+        if (allowTransmit)
+        {
+            lbMcpStatus.setText(periodic ? tr("AI sending (%1 periodic)").arg(periodic) : tr("AI send on"));
+            Utility::setSemanticTextColor(&lbMcpStatus, SemanticColor::Error);
+            what += tr("\nAgents may send frames on buses %1, at most %2 per second%3")
+                        .arg(McpTransmitter::busesText(mcpTransmit->allBuses(), mcpTransmit->buses()))
+                        .arg(mcpTransmit->maxPerSecond())
+                        .arg(mcpTransmit->confirm() ? tr(", after you confirm each send") : QString());
+        }
+        else
+        {
+            lbMcpStatus.setText(allowControl ? tr("AI control on") : tr("AI access on"));
+            Utility::setSemanticTextColor(&lbMcpStatus, allowControl ? SemanticColor::Warning : SemanticColor::Success);
+        }
         lbMcpStatus.setToolTip(tr("AI agent access is on at %1%2\nClick to see what agents have done.")
-                                   .arg(mcpServer->url(), allowControl ? tr(" and agents may change SavvyCAN") : QString()));
+                                   .arg(mcpServer->url(), what));
         lbMcpStatus.setVisible(true);
     }
-    else if (enabled)
+    else if (enabled && mcpStartFailed)
     {
         lbMcpStatus.setText(tr("AI access failed"));
         Utility::setSemanticTextColor(&lbMcpStatus, SemanticColor::Error);
@@ -817,7 +871,14 @@ void MainWindow::applyMcpSettings()
                     : tr("Agents connected to %1 may observe SavvyCAN. They cannot change it.").arg(mcpServer->url());
     else
         state = tr("AI agent access is off. Turn it on in Preferences.");
+    if (mcpServer->isRunning() && allowTransmit)
+        state += " " + tr("They may send frames on buses %1, at most %2 per second%3.%4")
+                           .arg(McpTransmitter::busesText(mcpTransmit->allBuses(), mcpTransmit->buses()))
+                           .arg(mcpTransmit->maxPerSecond())
+                           .arg(mcpTransmit->confirm() ? tr(", after you confirm each send") : QString())
+                           .arg(periodic ? " " + tr("%n periodic send(s) running.", "", periodic) : QString());
     mcpActivity->setServerState(state);
+    mcpActivity->setSending(periodic);
 }
 
 void MainWindow::showMcpActivity()
@@ -833,6 +894,60 @@ void MainWindow::turnOffMcp()
 }
 
 // ---------------------------------------------------------------- McpHost (AI agent control)
+
+//A non-modal question: the agent's request waits for the answer, the rest of SavvyCAN keeps running.
+std::function<void()> MainWindow::mcpConfirmTransmit(const QString &what, std::function<void(bool)> answer)
+{
+    constexpr int TimeoutSec = 60;
+    if (mcpTransmitNoAsk)
+    {
+        answer(true);
+        return nullptr;
+    }
+
+    auto *box = new QMessageBox(QMessageBox::Warning, tr("AI Agent Wants to Send"),
+                                tr("An AI agent wants to %1").arg(what), QMessageBox::NoButton, this);
+    box->setInformativeText(tr("Frames sent onto a real bus can make a vehicle or machine act. "
+                               "Nothing is sent unless you allow it within %1 seconds.").arg(TimeoutSec));
+    QPushButton *btnSend = box->addButton(tr("Send"), QMessageBox::AcceptRole);
+    QPushButton *btnAlways = box->addButton(tr("Send, and Stop Asking"), QMessageBox::AcceptRole);
+    btnAlways->setToolTip(tr("Don't ask again until agent sending is turned off or SavvyCAN restarts."));
+    QPushButton *btnNo = box->addButton(tr("Don't Send"), QMessageBox::RejectRole);
+    box->setDefaultButton(btnNo);
+    box->setEscapeButton(btnNo);
+    box->setWindowModality(Qt::NonModal);
+    box->setAttribute(Qt::WA_DeleteOnClose);
+
+    auto answered = std::make_shared<bool>(false);
+    auto finish = [answered, answer](bool ok) {
+        if (*answered) return;
+        *answered = true;
+        answer(ok);
+    };
+    connect(box, &QMessageBox::buttonClicked, box, [this, btnSend, btnAlways, finish](QAbstractButton *b) {
+        if (b == btnAlways)
+        {
+            mcpTransmitNoAsk = true;
+            mcpTransmit->setConfirm(false);
+            updateMcpStatus();
+        }
+        finish(b == btnSend || b == btnAlways);
+    });
+    connect(box, &QDialog::finished, box, [finish]() { finish(false); }); //closed some other way
+    QTimer::singleShot(TimeoutSec * 1000, box, [box, finish]() {
+        finish(false);
+        box->close();
+    });
+    box->show();
+    box->raise();
+    box->activateWindow();
+
+    QPointer<QMessageBox> guard(box);
+    return [guard, answered]() {
+        *answered = true;
+        if (guard) guard->close();
+    };
+}
 
 bool MainWindow::mcpCaptureRunning() const
 {

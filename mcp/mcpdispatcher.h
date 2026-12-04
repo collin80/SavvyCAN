@@ -44,6 +44,10 @@ struct McpTool
     //call reply when done, and return a function that stops it early (the request was cancelled
     //or the client went away). The reply must not be called after the stop function has run.
     std::function<std::function<void()>(const QJsonObject &args, McpToolReply reply)> asyncHandler = nullptr;
+
+    //Sends onto a bus. Refused unless transmit is allowed (a switch of its own: allowing control
+    //does not allow it, and it does not need control).
+    bool transmit = false;
 };
 
 //One finished tools/call, for the activity log.
@@ -89,6 +93,11 @@ public:
     //What the refusal says, e.g. where in the GUI to turn control on.
     void setControlRefusal(const QString &text) { mControlRefusal = text; }
 
+    //Tools marked transmit are refused while this is false.
+    void setTransmitAllowed(bool allowed) { mTransmitAllowed = allowed; }
+    bool transmitAllowed() const { return mTransmitAllowed; }
+    void setTransmitRefusal(const QString &text) { mTransmitRefusal = text; }
+
     void setInstructions(const QString &text) { mInstructions = text; }
 
     //Protocol versions this server speaks, newest first.
@@ -126,6 +135,8 @@ private:
     QList<McpTool> mTools;
     bool mControlAllowed = false;
     QString mControlRefusal;
+    bool mTransmitAllowed = false;
+    QString mTransmitRefusal;
 
     struct Pending
     {

@@ -156,7 +156,7 @@ QJsonObject McpDispatcher::handleToolsList(const QJsonValue &id)
                  {"title", tool.title},
                  {"readOnlyHint", tool.readOnly},
                  {"destructiveHint", !tool.readOnly},
-                 {"openWorldHint", false}
+                 {"openWorldHint", tool.transmit}
              }}
         });
     }
@@ -210,7 +210,14 @@ bool McpDispatcher::handleToolsCall(const QJsonValue &id, const QJsonObject &par
         finish(McpToolResult::error("Invalid arguments: " + problem), false);
         return true;
     }
-    if (!tool->readOnly && !mControlAllowed)
+    if (tool->transmit && !mTransmitAllowed)
+    {
+        finish(McpToolResult::error(mTransmitRefusal.isEmpty()
+                                        ? QString("This tool sends frames onto the bus, and the user has not allowed that.")
+                                        : mTransmitRefusal), false);
+        return true;
+    }
+    if (!tool->transmit && !tool->readOnly && !mControlAllowed)
     {
         finish(McpToolResult::error(mControlRefusal.isEmpty()
                                         ? QString("This tool changes SavvyCAN, and the user has not allowed that.")

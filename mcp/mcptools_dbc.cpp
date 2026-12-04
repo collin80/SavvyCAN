@@ -2,6 +2,7 @@
 
 #include <QJsonArray>
 #include <QJsonObject>
+#include <QRegularExpression>
 #include <QStringList>
 #include <algorithm>
 
@@ -259,8 +260,9 @@ McpToolResult decodeFrame(const QJsonObject &args)
     QString hex = args.value("data").toString();
     hex.remove(' ').remove(',').remove(':');
     if (hex.startsWith("0x", Qt::CaseInsensitive)) hex = hex.mid(2);
-    const QByteArray data = QByteArray::fromHex(hex.toLatin1());
-    if (hex.size() % 2 != 0 || data.size() * 2 != hex.size())
+    const QByteArray data = QByteArray::fromHex(hex.toLatin1()); //skips non-hex characters: check them first
+    static const QRegularExpression hexOnly("^[0-9A-Fa-f]*$");
+    if (hex.size() % 2 != 0 || !hexOnly.match(hex).hasMatch())
         return McpToolResult::error("Could not read data. Give hex bytes such as \"02 41 0C 1A F8\".");
     if (data.size() > 64) return McpToolResult::error("data is longer than 64 bytes");
 

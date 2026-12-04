@@ -75,7 +75,9 @@ SOURCES += main.cpp\
     mcp/mcptools.cpp \
     mcp/mcptools_control.cpp \
     mcp/mcptools_dbc.cpp \
+    mcp/mcptools_transmit.cpp \
     mcp/mcptools_wait.cpp \
+    mcp/mcptransmit.cpp \
     windowfit.cpp \
     shortcutcheck.cpp \
     github/githubaccountdialog.cpp \
@@ -205,6 +207,7 @@ HEADERS  += mainwindow.h \
     mcp/mcphttp.h \
     mcp/mcpserver.h \
     mcp/mcptools.h \
+    mcp/mcptransmit.h \
     windowfit.h \
     shortcutcheck.h \
     github/githubaccountdialog.h \

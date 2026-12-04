@@ -7,6 +7,7 @@
 #include "mcpdispatcher.h"
 
 class QLabel;
+class QPushButton;
 class QPlainTextEdit;
 class QTableWidget;
 
@@ -25,10 +26,14 @@ public:
     void addCall(const McpCallRecord &call);
     int callCount() const { return int(mCalls.size()); }
     void setServerState(const QString &text);
+    //How many periodic sends agents have running (the Stop Agent Sending button is enabled while any are).
+    void setSending(int periodic);
 
 signals:
     //The user pressed the button that turns agent access off.
     void turnOffRequested();
+    //The user pressed the button that stops every periodic send.
+    void stopSendingRequested();
 
 private:
     struct Entry
@@ -46,6 +51,7 @@ private:
     QTableWidget *mTable;
     QPlainTextEdit *mDetails;
     QLabel *mState;
+    QPushButton *mStopSending;
 };
 
 #endif // MCPACTIVITYWINDOW_H

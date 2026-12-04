@@ -106,7 +106,9 @@ qt_add_executable(SavvyCAN WIN32 MACOSX_BUNDLE
     mcp/mcptools.cpp mcp/mcptools.h
     mcp/mcptools_control.cpp
     mcp/mcptools_dbc.cpp
+    mcp/mcptools_transmit.cpp
     mcp/mcptools_wait.cpp
+    mcp/mcptransmit.cpp mcp/mcptransmit.h
     windowfit.cpp windowfit.h
     shortcutcheck.cpp shortcutcheck.h
     frameplaybackobject.cpp frameplaybackobject.h
@@ -331,6 +333,7 @@ if(BUILD_TESTS)
         mcp/mcpframematch.cpp mcp/mcpframematch.h
         mcp/mcphttp.cpp mcp/mcphttp.h
         mcp/mcpframetap.cpp mcp/mcpframetap.h
+        mcp/mcptransmit.cpp mcp/mcptransmit.h
         can_structs.cpp can_structs.h
     )
     target_include_directories(SavvyCAN_mcp_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
