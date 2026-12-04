@@ -11,6 +11,13 @@
 #include <memory>
 #include "pcaplite.h"
 
+static bool quietLoading = false;
+
+void FrameFileIO::setQuiet(bool quiet)
+{
+    quietLoading = quiet;
+}
+
 #include "utility.h"
 #include "blfhandler.h"
 #include "dbc/dbchandler.h"
@@ -679,9 +686,12 @@ bool FrameFileIO::autoDetectLoadFile(QString filename, QVector<CommFrame>* frame
         }
     }
 
-    QMessageBox msgBox;
-    msgBox.setText("Could not autodetect the file type.\rPlease try to manually select the file format.");
-    msgBox.exec();
+    if (!quietLoading)
+    {
+        QMessageBox msgBox;
+        msgBox.setText("Could not autodetect the file type.\rPlease try to manually select the file format.");
+        msgBox.exec();
+    }
     qDebug() << "Nothing worked... sorry...";
     return false;
 }
@@ -2437,7 +2447,7 @@ bool FrameFileIO::loadNativeCSVFile(QString filename, QVector<CommFrame>* frames
     }
 
     QByteArray line = inFile.readLine().toUpper(); //read out the header first and discard it.
-    if (line.at(23) == 'D') fileVersion = 2; //Dir is found starting at position 23 if this is a V2 file
+    if (line.size() > 23 && line.at(23) == 'D') fileVersion = 2; //Dir is found starting at position 23 if this is a V2 file
 
     while (!inFile.atEnd()) {
         lineCounter++;

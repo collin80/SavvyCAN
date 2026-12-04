@@ -44,6 +44,9 @@
 
 class McpServer;
 class McpFrameTap;
+class McpFileSandbox;
+class McpActivityWindow;
+#include "mcp/mcphost.h"
 #include "lognotes.h"
 #include "markerpresets.h"
 #include <QShortcut>
@@ -70,7 +73,7 @@ namespace Ui {
 class MainWindow;
 }
 
-class MainWindow : public QMainWindow
+class MainWindow : public QMainWindow, public McpHost
 {
     Q_OBJECT
 
@@ -272,8 +275,28 @@ private:
     QLabel lbMcpStatus;
     McpServer *mcpServer = nullptr;  //AI agent access (Model Context Protocol)
     McpFrameTap *mcpTap = nullptr;
+    McpFileSandbox *mcpFiles = nullptr;
+    McpActivityWindow *mcpActivity = nullptr;
     QString mcpRunningToken;
     void applyMcpSettings();
+    void showMcpActivity();
+    void turnOffMcp();
+
+    //McpHost: what AI agents' control tools may do here
+    bool mcpCaptureRunning() const override;
+    void mcpSetCapture(bool running) override;
+    void mcpClearFrames() override;
+    void mcpSetInterpret(bool on) override;
+    void mcpFiltersChanged() override;
+    bool mcpAddMarker(qint64 timeUs, const QString &text, QString *error) override;
+    bool mcpNewestFrameTime(qint64 *timeUs) const override;
+    const LogNotes &mcpLogNotes() const override;
+    QString mcpLoadedFileName() const override;
+    bool mcpUnsavedFrames() const override;
+    bool mcpLoadLog(const QString &path, int formatIndex, QString *error) override;
+    bool mcpSaveLog(const QString &path, int formatIndex, bool filtered, QString *savedPath,
+                    int *frameCount, QString *error) override;
+    DBCFile *mcpLoadDbc(const QString &path, int formatIndex, int bus, QString *error) override;
     int normalRowHeight;
     bool isConnected;
     QPoint contextMenuPosition;

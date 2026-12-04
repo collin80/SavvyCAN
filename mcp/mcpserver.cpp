@@ -6,6 +6,9 @@
 #include <QRandomGenerator>
 #include <QTcpServer>
 #include <QTcpSocket>
+#include <QPointer>
+#include <memory>
+#include <QTimer>
 #include <QUuid>
 
 #include "config.h"
@@ -13,7 +16,7 @@
 McpServer::McpServer(QObject *parent)
     : QObject(parent), mDispatcher("savvycan", QString::number(VERSION))
 {
-    mDispatcher.onToolCalled = [this](const QString &name, bool ok) { emit toolCalled(name, ok); };
+    mDispatcher.onToolCalled = [this](const McpCallRecord &call) { emit toolCalled(call); };
 }
 
 McpServer::~McpServer()
@@ -84,6 +87,9 @@ bool McpServer::start(quint16 port, const QString &token)
 void McpServer::stop()
 {
     const bool wasRunning = isRunning();
+    const QList<Waiting> waiting = mWaiting.values();
+    mWaiting.clear();
+    for (const Waiting &w : waiting) mDispatcher.cancel(w.id, w.session);
     for (QTcpSocket *sock : mBuffers.keys())
     {
         sock->disconnect(this);
@@ -106,6 +112,12 @@ void McpServer::onNewConnection()
         connect(sock, &QTcpSocket::readyRead, this, [this, sock]() { onReadyRead(sock); });
         connect(sock, &QTcpSocket::disconnected, this, [this, sock]() {
             mBuffers.remove(sock);
+            //a client that gives up on a waiting call (timeout, user pressed Esc) just closes the connection
+            if (mWaiting.contains(sock))
+            {
+                const Waiting w = mWaiting.take(sock);
+                mDispatcher.cancel(w.id, w.session);
+            }
             sock->deleteLater();
         });
     }
@@ -114,11 +126,16 @@ void McpServer::onNewConnection()
 void McpServer::onReadyRead(QTcpSocket *sock)
 {
     if (!mBuffers.contains(sock)) return;
-    QByteArray &buf = mBuffers[sock];
-    buf += sock->readAll();
+    mBuffers[sock] += sock->readAll();
+    processBuffer(sock);
+}
 
-    //A client may pipeline several requests on one keep-alive connection.
-    while (mBuffers.contains(sock))
+void McpServer::processBuffer(QTcpSocket *sock)
+{
+    //A client may pipeline several requests on one keep-alive connection. They are answered in
+    //order, so the next one waits while a tool is still working on this connection's last one.
+    //Nothing is started while another tool runs; drainBuffers picks those requests up afterwards.
+    while (mBuffers.contains(sock) && !mWaiting.contains(sock) && !mBusy)
     {
         McpHttpRequest req;
         int consumed = 0, errStatus = 0;
@@ -133,6 +150,12 @@ void McpServer::onReadyRead(QTcpSocket *sock)
         mBuffers[sock].remove(0, consumed);
         handleRequest(sock, req);
     }
+}
+
+void McpServer::drainBuffers()
+{
+    for (QTcpSocket *sock : mBuffers.keys())
+        if (!mBuffers.value(sock).isEmpty()) processBuffer(sock);
 }
 
 bool McpServer::tokenMatches(const QByteArray &authHeader) const
@@ -221,23 +244,72 @@ void McpServer::handleRequest(QTcpSocket *sock, const McpHttpRequest &req)
     }
 
     const QJsonObject msg = doc.object();
-    const QJsonObject reply = mDispatcher.handleMessage(msg);
+    const bool isInitialize = msg.value("method").toString() == "initialize";
+    //Shared with the reply, which a waiting tool calls after this function has returned.
+    struct CallState { bool replied = false; bool deferred = false; };
+    auto state = std::make_shared<CallState>();
+    QPointer<QTcpSocket> guard(sock);
+    auto reply = [this, guard, close, isInitialize, state](const QJsonObject &answer) {
+        state->replied = true;
+        QTcpSocket *s = guard.data();
+        if (state->deferred)
+        {
+            //a tool that waited: this connection may go on to its next request
+            if (s) mWaiting.remove(s);
+            QTimer::singleShot(0, this, &McpServer::drainBuffers);
+        }
+        if (!s || s->state() != QAbstractSocket::ConnectedState) return;
+        QList<QPair<QByteArray, QByteArray>> extra;
+        if (isInitialize && answer.contains("result"))
+        {
+            const QByteArray newId = QUuid::createUuid().toByteArray(QUuid::WithoutBraces);
+            mSessions.insert(newId);
+            extra.append({"Mcp-Session-Id", newId});
+        }
+        sendJson(s, 200, "OK", answer, extra, close);
+    };
 
-    if (reply.isEmpty())
+    const QString session = QString::fromLatin1(sessionId);
+    mBusy = true;
+    const bool finished = mDispatcher.handleMessage(msg, reply, session);
+    mBusy = false;
+
+    //some tools (loading a log) run the event loop, during which the client may have gone away
+    if (!guard || guard->state() != QAbstractSocket::ConnectedState)
+    {
+        if (!finished) mDispatcher.cancel(msg.value("id"), session);
+    }
+    else if (!finished)
+    {
+        state->deferred = true;
+        mWaiting.insert(sock, Waiting{msg.value("id"), session});
+    }
+    else if (!state->replied)
     {
         //notification or a response from the client
         send(sock, 202, "Accepted", QByteArray(), {}, close);
-        return;
     }
+    dropCancelled();
+    //requests that arrived on other connections while the tool ran
+    QTimer::singleShot(0, this, &McpServer::drainBuffers);
+}
 
-    QList<QPair<QByteArray, QByteArray>> extra;
-    if (msg.value("method").toString() == "initialize" && reply.contains("result"))
+//A waiting call the client cancelled (notifications/cancelled) gets no JSON-RPC reply, but its HTTP
+//request still has to end: close that connection.
+void McpServer::dropCancelled()
+{
+    QList<QTcpSocket *> dropped;
+    for (auto it = mWaiting.begin(); it != mWaiting.end();)
     {
-        const QByteArray newId = QUuid::createUuid().toByteArray(QUuid::WithoutBraces);
-        mSessions.insert(newId);
-        extra.append({"Mcp-Session-Id", newId});
+        if (mDispatcher.isPending(it->id, it->session)) { ++it; continue; }
+        dropped.append(it.key());
+        it = mWaiting.erase(it);
     }
-    sendJson(sock, 200, "OK", reply, extra, close);
+    for (QTcpSocket *s : dropped)
+    {
+        mBuffers.remove(s);
+        s->abort(); //emits disconnected, which deletes it
+    }
 }
 
 void McpServer::sendJson(QTcpSocket *sock, int status, const QByteArray &reason, const QJsonObject &obj,

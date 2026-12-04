@@ -4,6 +4,7 @@
 #include <QHash>
 #include <QObject>
 #include <QSet>
+#include <QJsonValue>
 #include <QString>
 
 #include "mcpdispatcher.h"
@@ -45,13 +46,15 @@ public:
 
 signals:
     void runningChanged(bool running);
-    void toolCalled(const QString &name, bool ok);
+    void toolCalled(const McpCallRecord &call);
 
 private slots:
     void onNewConnection();
 
 private:
     void onReadyRead(QTcpSocket *sock);
+    void processBuffer(QTcpSocket *sock);
+    void drainBuffers();
     void handleRequest(QTcpSocket *sock, const McpHttpRequest &req);
     void send(QTcpSocket *sock, int status, const QByteArray &reason, const QByteArray &body,
               const QList<QPair<QByteArray, QByteArray>> &headers, bool close);
@@ -62,6 +65,10 @@ private:
     McpDispatcher mDispatcher;
     QList<QTcpServer *> mListeners;
     QHash<QTcpSocket *, QByteArray> mBuffers;
+    struct Waiting { QJsonValue id; QString session; };
+    QHash<QTcpSocket *, Waiting> mWaiting; //connections whose request a tool is still working on
+    void dropCancelled();
+    bool mBusy = false;  //a tool is running: some (loading a log) run the event loop, and must not be re-entered
     QSet<QByteArray> mSessions;
     QString mToken;
     quint16 mPort = 0;

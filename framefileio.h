@@ -37,6 +37,10 @@ public:
     static bool pickSaveFile(QString &filename, int &filterIndex);
     static bool saveFrameFileWithProgress(QString &filename, int filterIndex, const QVector<CommFrame>*);
 
+    //While set, loading shows no message box when autodetect finds no format (the caller reports it,
+    //e.g. to an AI agent, where a box would wait for a click nobody is there to make).
+    static void setQuiet(bool quiet);
+
     //The file types those dialogs offer. Index 0 of the load list is autodetect.
     static QStringList loadFilters();
     static QStringList saveFilters();

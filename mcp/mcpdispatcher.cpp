@@ -1,5 +1,6 @@
 #include "mcpdispatcher.h"
 
+#include <QElapsedTimer>
 #include <QJsonArray>
 #include <exception>
 
@@ -40,10 +41,39 @@ QJsonObject McpDispatcher::makeResult(const QJsonValue &id, const QJsonObject &r
     return QJsonObject{{"jsonrpc", "2.0"}, {"id", id}, {"result", result}};
 }
 
+QString McpDispatcher::idKey(const QJsonValue &id, const QString &session)
+{
+    //1 and "1" are different ids
+    return session + (id.isString() ? "|s:" + id.toString() : "|n:" + QString::number(id.toDouble(), 'g', 17));
+}
+
+bool McpDispatcher::isPending(const QJsonValue &requestId, const QString &session) const
+{
+    return mPending.count(idKey(requestId, session)) > 0;
+}
+
 QJsonObject McpDispatcher::handleMessage(const QJsonValue &message)
 {
+    QJsonObject out;
+    bool answered = false;
+    const bool finished = handleMessage(message, [&out, &answered](const QJsonObject &r) { out = r; answered = true; });
+    if (!finished)
+    {
+        //a waiting tool: this caller cannot wait for it
+        const QJsonValue id = message.toObject().value("id");
+        cancel(id);
+        return makeError(id, InternalError, "Tool did not answer at once");
+    }
+    return answered ? out : QJsonObject();
+}
+
+bool McpDispatcher::handleMessage(const QJsonValue &message, const Reply &reply, const QString &session)
+{
     if (!message.isObject())
-        return makeError(QJsonValue::Null, InvalidRequest, "Expected a JSON-RPC request object");
+    {
+        reply(makeError(QJsonValue::Null, InvalidRequest, "Expected a JSON-RPC request object"));
+        return true;
+    }
 
     const QJsonObject msg = message.toObject();
     const QJsonValue id = msg.value("id");
@@ -51,22 +81,46 @@ QJsonObject McpDispatcher::handleMessage(const QJsonValue &message)
 
     if (msg.value("jsonrpc").toString() != "2.0" || !msg.value("method").isString())
     {
-        if (isNotification) return QJsonObject(); //responses from the client, or junk: nothing to answer
-        return makeError(id, InvalidRequest, "Not a JSON-RPC 2.0 request");
+        //responses from the client, or junk: nothing to answer
+        if (!isNotification) reply(makeError(id, InvalidRequest, "Not a JSON-RPC 2.0 request"));
+        return true;
     }
 
     const QString method = msg.value("method").toString();
     const QJsonObject params = msg.value("params").toObject();
 
-    //Notifications (notifications/initialized, notifications/cancelled, ...) need no action here.
-    if (isNotification) return QJsonObject();
+    if (isNotification)
+    {
+        //notifications/initialized needs nothing; a cancelled request stops waiting
+        if (method == "notifications/cancelled") cancel(params.value("requestId"), session);
+        return true;
+    }
 
-    if (method == "initialize") return handleInitialize(id, params);
-    if (method == "ping") return makeResult(id, QJsonObject());
-    if (method == "tools/list") return handleToolsList(id);
-    if (method == "tools/call") return handleToolsCall(id, params);
+    if (method == "initialize") reply(handleInitialize(id, params));
+    else if (method == "ping") reply(makeResult(id, QJsonObject()));
+    else if (method == "tools/list") reply(handleToolsList(id));
+    else if (method == "tools/call") return handleToolsCall(id, params, reply, session);
+    else reply(makeError(id, MethodNotFound, "Method not found: " + method));
+    return true;
+}
 
-    return makeError(id, MethodNotFound, "Method not found: " + method);
+void McpDispatcher::cancel(const QJsonValue &requestId, const QString &session)
+{
+    if (requestId.isUndefined() || requestId.isNull()) return;
+    auto it = mPending.find(idKey(requestId, session));
+    if (it == mPending.end()) return;
+    Pending p = it->second;
+    mPending.erase(it);
+    *p.done = true;      //a late reply is dropped
+    if (p.stop) p.stop();
+}
+
+QJsonObject McpDispatcher::toolResultJson(const McpToolResult &res)
+{
+    return QJsonObject{
+        {"content", QJsonArray{QJsonObject{{"type", "text"}, {"text", res.text}}}},
+        {"isError", res.isError}
+    };
 }
 
 QJsonObject McpDispatcher::handleInitialize(const QJsonValue &id, const QJsonObject &params)
@@ -81,12 +135,8 @@ QJsonObject McpDispatcher::handleInitialize(const QJsonValue &id, const QJsonObj
         {"protocolVersion", version},
         {"capabilities", QJsonObject{{"tools", QJsonObject{{"listChanged", false}}}}},
         {"serverInfo", QJsonObject{{"name", mServerName}, {"title", "SavvyCAN"}, {"version", mServerVersion}}},
-        {"instructions",
-         "SavvyCAN is a CAN bus capture and reverse engineering tool that is running on the user's "
-         "computer. These tools observe what it is doing: get_status first for connections and "
-         "capture state, get_id_summary for a cheap overview of the traffic, then get_frames for raw frames. "
-         "IDs and data bytes are hexadecimal."}
     };
+    if (!mInstructions.isEmpty()) result.insert("instructions", mInstructions);
     return makeResult(id, result);
 }
 
@@ -113,47 +163,105 @@ QJsonObject McpDispatcher::handleToolsList(const QJsonValue &id)
     return makeResult(id, QJsonObject{{"tools", list}});
 }
 
-QJsonObject McpDispatcher::handleToolsCall(const QJsonValue &id, const QJsonObject &params)
+bool McpDispatcher::handleToolsCall(const QJsonValue &id, const QJsonObject &params, const Reply &reply,
+                                    const QString &session)
 {
     const QString name = params.value("name").toString();
     const McpTool *tool = nullptr;
     for (const McpTool &t : std::as_const(mTools))
         if (t.name == name) { tool = &t; break; }
 
-    if (!tool) return makeError(id, InvalidParams, "Unknown tool: " + name);
+    if (!tool)
+    {
+        reply(makeError(id, InvalidParams, "Unknown tool: " + name));
+        return true;
+    }
 
     const QJsonValue argsVal = params.value("arguments");
     if (!argsVal.isUndefined() && !argsVal.isNull() && !argsVal.isObject())
-        return makeError(id, InvalidParams, "arguments must be an object");
+    {
+        reply(makeError(id, InvalidParams, "arguments must be an object"));
+        return true;
+    }
     const QJsonObject args = argsVal.toObject();
 
-    //Bad arguments are reported as a tool error rather than a protocol error, so the model sees
-    //the message and can correct its call.
-    McpToolResult res;
+    QElapsedTimer timer;
+    timer.start();
+    auto finish = [this, name, args, timer, id, reply](const McpToolResult &res, bool cancelled) {
+        if (onToolCalled)
+        {
+            McpCallRecord rec;
+            rec.tool = name;
+            rec.arguments = args;
+            rec.ok = !res.isError && !cancelled;
+            rec.cancelled = cancelled;
+            rec.resultText = res.text;
+            rec.durationMs = timer.elapsed();
+            onToolCalled(rec);
+        }
+        if (!cancelled) reply(makeResult(id, toolResultJson(res)));
+    };
+
+    //Bad arguments and refusals are reported as a tool error rather than a protocol error, so the
+    //model sees the message and can correct its call or tell the user what to change.
     const QString problem = validateArguments(tool->inputSchema, args);
     if (!problem.isEmpty())
     {
-        res = McpToolResult::error("Invalid arguments: " + problem);
+        finish(McpToolResult::error("Invalid arguments: " + problem), false);
+        return true;
     }
-    else
+    if (!tool->readOnly && !mControlAllowed)
     {
+        finish(McpToolResult::error(mControlRefusal.isEmpty()
+                                        ? QString("This tool changes SavvyCAN, and the user has not allowed that.")
+                                        : mControlRefusal), false);
+        return true;
+    }
+
+    if (tool->asyncHandler)
+    {
+        const QString key = idKey(id, session);
+        if (mPending.count(key))
+        {
+            finish(McpToolResult::error("A request with this id is still running"), false);
+            return true;
+        }
+        auto done = std::make_shared<bool>(false);
+        McpToolReply toolReply = [this, key, done, finish](const McpToolResult &res) {
+            if (*done) return;
+            *done = true;
+            mPending.erase(key);
+            finish(res, false);
+        };
+        mPending[key] = Pending{nullptr, done};
+        std::function<void()> stop;
         try
         {
-            res = tool->handler ? tool->handler(args) : McpToolResult::error("Tool has no handler");
+            stop = tool->asyncHandler(args, toolReply);
         }
         catch (const std::exception &ex)
         {
-            res = McpToolResult::error(QString("Tool failed: ") + ex.what());
+            toolReply(McpToolResult::error(QString("Tool failed: ") + ex.what()));
         }
+        if (*done) return true; //answered at once
+        mPending[key].stop = [stop, finish]() {
+            if (stop) stop();
+            finish(McpToolResult::error("Cancelled"), true);
+        };
+        return false;
     }
 
-    if (onToolCalled) onToolCalled(name, !res.isError);
-
-    QJsonObject result{
-        {"content", QJsonArray{QJsonObject{{"type", "text"}, {"text", res.text}}}},
-        {"isError", res.isError}
-    };
-    return makeResult(id, result);
+    McpToolResult res;
+    try
+    {
+        res = tool->handler ? tool->handler(args) : McpToolResult::error("Tool has no handler");
+    }
+    catch (const std::exception &ex)
+    {
+        res = McpToolResult::error(QString("Tool failed: ") + ex.what());
+    }
+    finish(res, false);
+    return true;
 }
 
 static bool matchesType(const QJsonValue &v, const QString &type)

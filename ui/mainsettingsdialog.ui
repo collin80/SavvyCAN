@@ -557,10 +557,10 @@
             <item row="0" column="0" colspan="2">
              <widget class="QCheckBox" name="cbMcpEnable">
               <property name="toolTip">
-               <string>Runs a Model Context Protocol server on this computer only, so AI agents such as Claude Code can see connections and traffic. Agents can only observe; they cannot send frames.</string>
+               <string>Runs a Model Context Protocol server on this computer only, so AI agents such as Claude Code can see connections, traffic and decoded signals. Agents cannot send frames.</string>
               </property>
               <property name="text">
-               <string>Let AI agents connect (read-only, this computer only)</string>
+               <string>Let AI agents connect (this computer only)</string>
               </property>
              </widget>
             </item>
@@ -621,6 +621,41 @@
                <string>Copy Claude Code Setup Command</string>
               </property>
              </widget>
+            </item>
+            <item row="4" column="0" colspan="2">
+             <widget class="QCheckBox" name="cbMcpAllowControl">
+              <property name="toolTip">
+               <string>Lets agents change what SavvyCAN shows and holds: filters, Interpret Frames, suspending capture, clearing the frame list, adding markers, and loading and saving logs and DBC files in the folder below. They still cannot send frames.</string>
+              </property>
+              <property name="text">
+               <string>Also let agents change SavvyCAN (filters, markers, clearing, files)</string>
+              </property>
+             </widget>
+            </item>
+            <item row="5" column="0">
+             <widget class="QLabel" name="labelMcpFolder">
+              <property name="text">
+               <string>Agent file folder:</string>
+              </property>
+             </widget>
+            </item>
+            <item row="5" column="1">
+             <layout class="QHBoxLayout" name="layoutMcpFolder">
+              <item>
+               <widget class="QLineEdit" name="lineMcpFolder">
+                <property name="toolTip">
+                 <string>Agents may load logs and DBC files from this folder and its subfolders, and save logs there. Nowhere else.</string>
+                </property>
+               </widget>
+              </item>
+              <item>
+               <widget class="QPushButton" name="btnMcpFolder">
+                <property name="text">
+                 <string>Browse...</string>
+                </property>
+               </widget>
+              </item>
+             </layout>
             </item>
            </layout>
           </widget>

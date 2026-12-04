@@ -13,6 +13,8 @@
 #include "dbc/dbchandler.h"
 #include "mcpdispatcher.h"
 #include "mcpframetap.h"
+#include "mcphost.h"
+#include "lognotes.h"
 
 namespace {
 
@@ -95,7 +97,7 @@ QJsonObject busAndIdsProps()
 
 // ---------------------------------------------------------------- get_status
 
-McpToolResult getStatus(McpFrameTap *tap, CommFrameModel *model)
+McpToolResult getStatus(McpDispatcher *dispatcher, McpFrameTap *tap, CommFrameModel *model, McpHost *host)
 {
     QJsonArray conns;
     CANConManager *mgr = CANConManager::getInstance();
@@ -145,16 +147,32 @@ McpToolResult getStatus(McpFrameTap *tap, CommFrameModel *model)
         });
     }
 
+    QJsonObject mainWindow{
+        {"frames_captured", model->totalFrameCount()},
+        {"frames_shown", model->rowCount()},
+        {"interpret_frames", model->getInterpretMode()},
+        {"overwrite_mode", model->getOverwriteMode()}
+    };
+    int hiddenIds = 0, hiddenBuses = 0;
+    for (bool on : *model->getFiltersReference()) if (!on) hiddenIds++;
+    for (bool on : *model->getBusFiltersReference()) if (!on) hiddenBuses++;
+    mainWindow.insert("ids", model->getFiltersReference()->size());
+    if (hiddenIds) mainWindow.insert("ids_hidden_by_filters", hiddenIds);
+    if (hiddenBuses) mainWindow.insert("buses_hidden_by_filters", hiddenBuses);
+    if (host)
+    {
+        mainWindow.insert("capturing", host->mcpCaptureRunning());
+        const QString file = host->mcpLoadedFileName();
+        if (!file.isEmpty()) mainWindow.insert("file", file);
+        mainWindow.insert("unsaved_frames", host->mcpUnsavedFrames());
+        mainWindow.insert("markers", host->mcpLogNotes().markers.size());
+    }
+
     QJsonObject status{
         {"savvycan_version", VERSION},
-        {"agent_access", "read-only"},
+        {"agent_access", dispatcher->controlAllowed() ? "control" : "read-only"},
         {"connections", conns},
-        {"main_window", QJsonObject{
-             {"frames_captured", model->totalFrameCount()},
-             {"frames_shown", model->rowCount()},
-             {"interpret_frames", model->getInterpretMode()},
-             {"overwrite_mode", model->getOverwriteMode()}
-         }},
+        {"main_window", mainWindow},
         {"live", QJsonObject{
              {"frames_per_sec", qRound(tap->framesPerSecond())},
              {"frames_since_start", (qint64)tap->totalFrames()},
@@ -316,17 +334,31 @@ McpToolResult getFrames(McpFrameTap *tap, CommFrameModel *model, const QJsonObje
 
 } // namespace
 
-void registerMcpObserveTools(McpDispatcher &dispatcher, McpFrameTap *tap, CommFrameModel *model)
+QString mcpServerInstructions()
+{
+    return "SavvyCAN is a CAN bus capture and reverse engineering tool that is running on the user's computer. "
+           "Start with get_status (connections, capture state, DBC files, and agent_access: read-only or control), "
+           "then get_id_summary for a cheap overview of the traffic, and get_frames for raw frames. "
+           "With DBC files loaded, get_signal_values shows decoded values and decode_frame checks a guess. "
+           "To find what a button or pedal does: get_id_summary with reset, ask the user to act, then "
+           "get_id_summary with changing_only, or wait_for_frame with changed=true. "
+           "Tools that change SavvyCAN (filters, clearing, markers, loading and saving files) only work when "
+           "the user has allowed control in Preferences; files are limited to one folder (list_files). "
+           "IDs and data bytes are hexadecimal; t= times are frame times in seconds.";
+}
+
+void registerMcpObserveTools(McpDispatcher &dispatcher, McpFrameTap *tap, CommFrameModel *model, McpHost *host)
 {
     dispatcher.registerTool(McpTool{
         "get_status",
         "SavvyCAN status",
         "Connections and their buses (speed, CAN FD, listen-only), what the main window holds "
-        "(frame counts, interpret and overwrite modes), live traffic rate and the loaded DBC files. "
+        "(frame counts, filters, interpret and overwrite modes, capture on or suspended, log file, markers), "
+        "live traffic rate, the loaded DBC files, and whether agents may change SavvyCAN (agent_access). "
         "Call this first.",
         QJsonObject{{"type", "object"}, {"properties", QJsonObject()}, {"additionalProperties", false}},
         true,
-        [tap, model](const QJsonObject &) { return getStatus(tap, model); }
+        [&dispatcher, tap, model, host](const QJsonObject &) { return getStatus(&dispatcher, tap, model, host); }
     });
 
     QJsonObject summaryProps = busAndIdsProps();

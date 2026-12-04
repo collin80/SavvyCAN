@@ -7,6 +7,8 @@
 #include <QString>
 #include <QStringList>
 #include <functional>
+#include <map>
+#include <memory>
 
 /*
  * The Model Context Protocol (MCP) side of SavvyCAN's agent interface: JSON-RPC 2.0 messages in,
@@ -25,14 +27,34 @@ struct McpToolResult
     static McpToolResult error(const QString &text) { return {text, true}; }
 };
 
+//Hands a tool's result back when it is ready. Calling it more than once does nothing.
+using McpToolReply = std::function<void(const McpToolResult &)>;
+
 struct McpTool
 {
     QString name;
     QString title;
     QString description;
     QJsonObject inputSchema;  //JSON Schema for the arguments object
-    bool readOnly = true;     //advertised to clients as readOnlyHint / destructiveHint
+    bool readOnly = true;     //advertised to clients as readOnlyHint / destructiveHint. A tool that
+                              //changes SavvyCAN is refused unless control is allowed.
     std::function<McpToolResult(const QJsonObject &args)> handler;
+
+    //Instead of handler, for a tool that answers later (e.g. waits for a frame): start the work,
+    //call reply when done, and return a function that stops it early (the request was cancelled
+    //or the client went away). The reply must not be called after the stop function has run.
+    std::function<std::function<void()>(const QJsonObject &args, McpToolReply reply)> asyncHandler = nullptr;
+};
+
+//One finished tools/call, for the activity log.
+struct McpCallRecord
+{
+    QString tool;
+    QJsonObject arguments;
+    bool ok = true;
+    bool cancelled = false;
+    QString resultText;
+    qint64 durationMs = 0;
 };
 
 class McpDispatcher
@@ -43,15 +65,37 @@ public:
     void registerTool(const McpTool &tool);
     const QList<McpTool> &tools() const { return mTools; }
 
-    //Handle one JSON-RPC message. Returns the reply, or an empty object for a notification
-    //(a message without an id), which gets no reply.
+    //Handle one JSON-RPC message. reply is called with the answer, at once or (for a tool that
+    //waits) later; it is not called for a notification (a message without an id), which gets no
+    //reply, or for a request that is cancelled first. Returns true if reply has already been called
+    //or never will be, false if the answer is still to come.
+    //session tells clients apart: request ids are only unique within one client's session.
+    using Reply = std::function<void(const QJsonObject &)>;
+    bool handleMessage(const QJsonValue &message, const Reply &reply, const QString &session = QString());
+
+    //Synchronous form: the reply, or an empty object for a notification. A tool that has not
+    //answered by the time it returns is cancelled and reported as an internal error.
     QJsonObject handleMessage(const QJsonValue &message);
+
+    //Stop a request that is still waiting (its client disconnected, or sent notifications/cancelled).
+    //Its reply is never sent.
+    void cancel(const QJsonValue &requestId, const QString &session = QString());
+    bool isPending(const QJsonValue &requestId, const QString &session = QString()) const;
+    int pendingCount() const { return int(mPending.size()); }
+
+    //Tools that are not read-only are refused while this is false.
+    void setControlAllowed(bool allowed) { mControlAllowed = allowed; }
+    bool controlAllowed() const { return mControlAllowed; }
+    //What the refusal says, e.g. where in the GUI to turn control on.
+    void setControlRefusal(const QString &text) { mControlRefusal = text; }
+
+    void setInstructions(const QString &text) { mInstructions = text; }
 
     //Protocol versions this server speaks, newest first.
     static QStringList supportedProtocolVersions();
 
-    //Called after each tools/call, for activity display. Arguments: tool name, success.
-    std::function<void(const QString &, bool)> onToolCalled;
+    //Called after each tools/call finishes (or is cancelled), for activity display.
+    std::function<void(const McpCallRecord &)> onToolCalled;
 
     //JSON-RPC error codes
     enum ErrorCode {
@@ -71,12 +115,24 @@ public:
 private:
     QJsonObject handleInitialize(const QJsonValue &id, const QJsonObject &params);
     QJsonObject handleToolsList(const QJsonValue &id);
-    QJsonObject handleToolsCall(const QJsonValue &id, const QJsonObject &params);
+    bool handleToolsCall(const QJsonValue &id, const QJsonObject &params, const Reply &reply, const QString &session);
     static QJsonObject makeResult(const QJsonValue &id, const QJsonObject &result);
+    static QJsonObject toolResultJson(const McpToolResult &res);
+    static QString idKey(const QJsonValue &id, const QString &session);
 
     QString mServerName;
     QString mServerVersion;
+    QString mInstructions;
     QList<McpTool> mTools;
+    bool mControlAllowed = false;
+    QString mControlRefusal;
+
+    struct Pending
+    {
+        std::function<void()> stop;
+        std::shared_ptr<bool> done;
+    };
+    std::map<QString, Pending> mPending; //requests whose tool has not answered yet, by id
 };
 
 #endif // MCPDISPATCHER_H

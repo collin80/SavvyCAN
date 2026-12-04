@@ -73,6 +73,10 @@ public:
     //Accept 2024, "0x7E8" or "7E8" (strings are hex).
     static bool parseId(const QJsonValue &v, quint32 *id);
 
+signals:
+    //New frames are in the buffer (for tools that wait for traffic).
+    void framesAdded();
+
 private:
     QVector<Entry> mRing;
     int mHead = 0;   //index of the oldest entry

@@ -13,6 +13,9 @@
 #include <QScreen>
 #include "simplecrypt.h"
 #include "mcp/mcpserver.h"
+#include "mcp/mcpfiles.h"
+#include <QDir>
+#include <QFileDialog>
 #include <QClipboard>
 #include <QGuiApplication>
 
@@ -189,6 +192,8 @@ MainSettingsDialog::MainSettingsDialog(QWidget *parent) :
     ui->spinMcpPort->setKeyboardTracking(false); //only report the port once it has been typed in full
     ui->spinMcpPort->setValue(settings.value("Mcp/Port", McpServer::DefaultPort).toInt());
     ui->lineMcpToken->setText(mcpToken);
+    ui->cbMcpAllowControl->setChecked(settings.value("Mcp/AllowControl", false).toBool());
+    ui->lineMcpFolder->setText(QDir::toNativeSeparators(settings.value("Mcp/FileFolder", McpFileSandbox::defaultRoot()).toString()));
 
     //just for simplicity they all call the same function and that function updates all settings at once
     connect(ui->comboLanguage, SIGNAL(currentIndexChanged(int)), this, SLOT(updateSettings()));
@@ -229,6 +234,15 @@ MainSettingsDialog::MainSettingsDialog(QWidget *parent) :
     connect(ui->cbEnableFrameHighlight, SIGNAL(toggled(bool)), this, SLOT(updateSettings()));
     connect(ui->cbMcpEnable, &QCheckBox::toggled, this, &MainSettingsDialog::updateSettings);
     connect(ui->spinMcpPort, &QSpinBox::valueChanged, this, &MainSettingsDialog::updateSettings);
+    connect(ui->cbMcpAllowControl, &QCheckBox::toggled, this, &MainSettingsDialog::updateSettings);
+    connect(ui->lineMcpFolder, &QLineEdit::editingFinished, this, &MainSettingsDialog::updateSettings);
+    connect(ui->btnMcpFolder, &QPushButton::clicked, this, [this]() {
+        const QString dir = QFileDialog::getExistingDirectory(this, tr("Folder AI Agents May Use"),
+                                                              QDir::fromNativeSeparators(ui->lineMcpFolder->text()));
+        if (dir.isEmpty()) return;
+        ui->lineMcpFolder->setText(QDir::toNativeSeparators(dir));
+        updateSettings();
+    });
     connect(ui->btnMcpNewToken, &QPushButton::clicked, this, [this]() {
         ui->lineMcpToken->setText(McpServer::generateToken());
         updateSettings();
@@ -373,6 +387,9 @@ void MainSettingsDialog::updateSettings()
     settings.setValue("Mcp/Enabled", ui->cbMcpEnable->isChecked());
     settings.setValue("Mcp/Port", ui->spinMcpPort->value());
     settings.setValue("Mcp/Token", ui->lineMcpToken->text());
+    settings.setValue("Mcp/AllowControl", ui->cbMcpAllowControl->isChecked());
+    const QString mcpFolder = QDir::fromNativeSeparators(ui->lineMcpFolder->text().trimmed());
+    settings.setValue("Mcp/FileFolder", mcpFolder.isEmpty() ? McpFileSandbox::defaultRoot() : mcpFolder);
 
     settings.sync();
     emit updatedSettings();

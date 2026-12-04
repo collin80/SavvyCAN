@@ -57,6 +57,7 @@ void McpFrameTap::addFrames(const QVector<CommFrame> &frames)
 
     if (!frames.isEmpty()) mRate.append({now, (int)frames.size()});
     while (!mRate.isEmpty() && now - mRate.first().ms > RateWindowMs) mRate.removeFirst();
+    if (!frames.isEmpty()) emit framesAdded();
 }
 
 void McpFrameTap::updateStats(IdStats &st, const CommFrame &f, qint64 hostMs)

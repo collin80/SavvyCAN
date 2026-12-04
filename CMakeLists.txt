@@ -95,11 +95,18 @@ qt_add_executable(SavvyCAN WIN32 MACOSX_BUNDLE
     lognotespanel.cpp lognotespanel.h
     markerpresets.cpp markerpresets.h
     markerpresetsdialog.cpp markerpresetsdialog.h
+    mcp/mcpactivitywindow.cpp mcp/mcpactivitywindow.h
     mcp/mcpdispatcher.cpp mcp/mcpdispatcher.h
+    mcp/mcpfiles.cpp mcp/mcpfiles.h
+    mcp/mcpframematch.cpp mcp/mcpframematch.h
     mcp/mcpframetap.cpp mcp/mcpframetap.h
+    mcp/mcphost.h
     mcp/mcphttp.cpp mcp/mcphttp.h
     mcp/mcpserver.cpp mcp/mcpserver.h
     mcp/mcptools.cpp mcp/mcptools.h
+    mcp/mcptools_control.cpp
+    mcp/mcptools_dbc.cpp
+    mcp/mcptools_wait.cpp
     windowfit.cpp windowfit.h
     shortcutcheck.cpp shortcutcheck.h
     frameplaybackobject.cpp frameplaybackobject.h
@@ -320,6 +327,8 @@ if(BUILD_TESTS)
     qt_add_executable(SavvyCAN_mcp_tests
         test/tst_mcp.cpp
         mcp/mcpdispatcher.cpp mcp/mcpdispatcher.h
+        mcp/mcpfiles.cpp mcp/mcpfiles.h
+        mcp/mcpframematch.cpp mcp/mcpframematch.h
         mcp/mcphttp.cpp mcp/mcphttp.h
         mcp/mcpframetap.cpp mcp/mcpframetap.h
         can_structs.cpp can_structs.h

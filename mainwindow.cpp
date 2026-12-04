@@ -23,6 +23,8 @@
 #include "mcp/mcpserver.h"
 #include "mcp/mcpframetap.h"
 #include "mcp/mcptools.h"
+#include "mcp/mcpfiles.h"
+#include "mcp/mcpactivitywindow.h"
 
 #include <QClipboard>
 #include <QInputDialog>
@@ -69,12 +71,25 @@ MainWindow::MainWindow(QWidget *parent) :
     connect(CANConManager::getInstance(), &CANConManager::framesReceived, mcpTap,
             [this](CANConnection *, const QVector<CommFrame> &frames) { mcpTap->addFrames(frames); });
     mcpServer = new McpServer(this);
-    registerMcpObserveTools(mcpServer->dispatcher(), mcpTap, model);
-    connect(mcpServer, &McpServer::toolCalled, this, [this](const QString &name, bool ok) {
-        lbMcpStatus.setToolTip(tr("AI agent access is on at %1\nLast call: %2 at %3%4")
-                                   .arg(mcpServer->url(), name, QTime::currentTime().toString("HH:mm:ss"),
-                                        ok ? QString() : tr(" (failed)")));
+    mcpFiles = new McpFileSandbox;
+    McpDispatcher &mcp = mcpServer->dispatcher();
+    mcp.setInstructions(mcpServerInstructions());
+    mcp.setControlRefusal(tr("This tool changes SavvyCAN, which the user has not allowed. They can allow it in "
+                             "Preferences > AI Agent Access (\"Also let agents change SavvyCAN\")."));
+    registerMcpObserveTools(mcp, mcpTap, model, this);
+    registerMcpDbcTools(mcp, mcpTap, model);
+    registerMcpWaitTools(mcp, mcpTap);
+    registerMcpControlTools(mcp, this, model, mcpFiles);
+    mcpActivity = new McpActivityWindow(this);
+    connect(mcpActivity, &McpActivityWindow::turnOffRequested, this, &MainWindow::turnOffMcp);
+    connect(mcpServer, &McpServer::toolCalled, this, [this](const McpCallRecord &call) {
+        mcpActivity->addCall(call);
+        lbMcpStatus.setToolTip(tr("AI agent access is on at %1\nLast call: %2 at %3%4\nClick to see what agents have done.")
+                                   .arg(mcpServer->url(), call.tool, QTime::currentTime().toString("HH:mm:ss"),
+                                        call.cancelled ? tr(" (cancelled)") : (call.ok ? QString() : tr(" (failed)"))));
     });
+    lbMcpStatus.installEventFilter(this);
+    lbMcpStatus.setCursor(Qt::PointingHandCursor);
 
     QSortFilterProxyModel* proxyModel = new QSortFilterProxyModel;
     proxyModel->setSourceModel(model);
@@ -327,6 +342,14 @@ MainWindow::MainWindow(QWidget *parent) :
     connect(logNotesPanel, &LogNotesPanel::editRequested, this, &MainWindow::editLogNotes);
     connect(logNotesPanel, &LogNotesPanel::addMarkerRequested, this, &MainWindow::addLogMarker);
     connect(logNotesPanel, &LogNotesPanel::markerActivated, this, &MainWindow::goToLogTime);
+    //AI agent activity: in the File menu after Preferences, where agent access is set up
+    QAction *mcpActivityAction = new QAction(tr("AI Agent Activity..."), this);
+    connect(mcpActivityAction, &QAction::triggered, this, &MainWindow::showMcpActivity);
+    {
+        const QList<QAction *> acts = ui->menuFile->actions();
+        ui->menuFile->insertAction(acts.value(int(acts.indexOf(ui->actionPreferences)) + 1), mcpActivityAction);
+    }
+
     QAction *showNotesAction = logNotesPanel->toggleViewAction();
     showNotesAction->setText(tr("Show Log Notes Panel"));
     const QList<QAction *> fileActions = ui->menuFile->actions();
@@ -422,6 +445,8 @@ MainWindow::~MainWindow()
 {
     updateTimer.stop();
     if (mcpServer) mcpServer->stop();
+    delete mcpFiles;
+    mcpFiles = nullptr;
     frameSender->stopSending();
     killEmAll(); //Ride the lightning
     delete ui;
@@ -527,6 +552,11 @@ void MainWindow::closeEvent(QCloseEvent *event)
 
 bool MainWindow::eventFilter(QObject *obj, QEvent *event)
 {
+    if (obj == &lbMcpStatus && event->type() == QEvent::MouseButtonRelease)
+    {
+        showMcpActivity();
+        return true;
+    }
     // Space key on the ID filter list: toggle checkbox state for all selected items
     if (obj == ui->listFilters && event->type() == QEvent::KeyPress) {
         QKeyEvent *ke = static_cast<QKeyEvent*>(event);
@@ -741,6 +771,12 @@ void MainWindow::applyMcpSettings()
         settings.setValue("Mcp/Token", token);
     }
 
+    const bool allowControl = settings.value("Mcp/AllowControl", false).toBool();
+    mcpServer->dispatcher().setControlAllowed(allowControl);
+    const QString mcpFolder = settings.value("Mcp/FileFolder", McpFileSandbox::defaultRoot()).toString();
+    if (enabled && mcpFolder == McpFileSandbox::defaultRoot()) QDir().mkpath(mcpFolder); //list_files works read-only too
+    mcpFiles->setRoot(mcpFolder);
+
     if (!enabled)
     {
         mcpServer->stop();
@@ -754,9 +790,10 @@ void MainWindow::applyMcpSettings()
 
     if (mcpServer->isRunning())
     {
-        lbMcpStatus.setText(tr("AI access on"));
-        Utility::setSemanticTextColor(&lbMcpStatus, SemanticColor::Success);
-        lbMcpStatus.setToolTip(tr("AI agent access is on at %1").arg(mcpServer->url()));
+        lbMcpStatus.setText(allowControl ? tr("AI control on") : tr("AI access on"));
+        Utility::setSemanticTextColor(&lbMcpStatus, allowControl ? SemanticColor::Warning : SemanticColor::Success);
+        lbMcpStatus.setToolTip(tr("AI agent access is on at %1%2\nClick to see what agents have done.")
+                                   .arg(mcpServer->url(), allowControl ? tr(" and agents may change SavvyCAN") : QString()));
         lbMcpStatus.setVisible(true);
     }
     else if (enabled)
@@ -770,6 +807,205 @@ void MainWindow::applyMcpSettings()
     {
         lbMcpStatus.setVisible(false);
     }
+
+    QString state;
+    if (mcpServer->isRunning())
+        state = allowControl
+                    ? tr("Agents connected to %1 may observe and change SavvyCAN (filters, markers, clearing, loading and "
+                         "saving files in %2).").arg(mcpServer->url(), QDir::toNativeSeparators(mcpFiles->root()))
+                    : tr("Agents connected to %1 may observe SavvyCAN. They cannot change it.").arg(mcpServer->url());
+    else
+        state = tr("AI agent access is off. Turn it on in Preferences.");
+    mcpActivity->setServerState(state);
+}
+
+void MainWindow::showMcpActivity()
+{
+    raiseChildWindow(mcpActivity);
+}
+
+//The kill switch in the activity window: off at once, and stays off.
+void MainWindow::turnOffMcp()
+{
+    QSettings().setValue("Mcp/Enabled", false);
+    applyMcpSettings();
+}
+
+// ---------------------------------------------------------------- McpHost (AI agent control)
+
+bool MainWindow::mcpCaptureRunning() const
+{
+    return allowCapture;
+}
+
+void MainWindow::mcpSetCapture(bool running)
+{
+    if (allowCapture != running) toggleCapture();
+}
+
+void MainWindow::mcpClearFrames()
+{
+    clearFrames();
+}
+
+void MainWindow::mcpSetInterpret(bool on)
+{
+    ui->cbInterpret->setChecked(on); //its toggled signal does the rest, as a click would
+}
+
+void MainWindow::mcpFiltersChanged()
+{
+    updateFilterList();
+    manageRowExpansion();
+}
+
+bool MainWindow::mcpNewestFrameTime(qint64 *timeUs) const
+{
+    const QVector<CommFrame> *all = model->getListReference();
+    if (all->isEmpty()) return false;
+    qint64 newest = std::numeric_limits<qint64>::min();
+    for (const CommFrame &frame : *all)
+        newest = qMax(newest, frame.timeStamp().seconds() * 1000000 + frame.timeStamp().microSeconds());
+    *timeUs = newest;
+    return true;
+}
+
+bool MainWindow::mcpAddMarker(qint64 timeUs, const QString &text, QString *error)
+{
+    if (model->getListReference()->isEmpty())
+    {
+        *error = tr("There are no frames in the main window to mark yet.");
+        return false;
+    }
+    addMarkerAt(timeUs, text, false);
+    return true;
+}
+
+const LogNotes &MainWindow::mcpLogNotes() const
+{
+    return logNotes;
+}
+
+QString MainWindow::mcpLoadedFileName() const
+{
+    return loadedFileName;
+}
+
+bool MainWindow::mcpUnsavedFrames() const
+{
+    return bDirty && model->totalFrameCount() > 0;
+}
+
+//As loadLogFile, but it never asks anything: an agent is waiting for the answer, not a person.
+bool MainWindow::mcpLoadLog(const QString &path, int formatIndex, QString *error)
+{
+    const QString name = QFileInfo(path).fileName();
+    if (formatIndex < 0)
+    {
+        *error = tr("Unknown file format");
+        return false;
+    }
+
+    QVector<CommFrame> loadedFrames;
+    FrameFileIO::setQuiet(true);
+    const bool ok = FrameFileIO::loadFrameFileAs(path, formatIndex, &loadedFrames);
+    FrameFileIO::setQuiet(false);
+    if (!ok)
+    {
+        if (loadedFrames.isEmpty())
+            *error = formatIndex == 0
+                         ? tr("Could not tell what kind of log %1 is. Give its format.").arg(name)
+                         : tr("No frames could be loaded from %1. Perhaps it isn't that format?").arg(name);
+        else
+            *error = tr("%1 stopped loading after %2 frames with an error. Perhaps it isn't that format? The main "
+                        "window was not changed.").arg(name).arg(loadedFrames.count());
+        return false;
+    }
+
+    disableAutoRowExpansion();
+    ui->canFramesView->scrollToTop();
+    model->clearFrames();
+    model->insertFrames(loadedFrames);
+    loadedFileName = name;
+    model->recalcOverwrite();
+    ui->lbNumFrames->setText(QString::number(model->rowCount()));
+    if (ui->cbAutoScroll->isChecked()) ui->canFramesView->scrollToBottom();
+    bDirty = false;
+
+    loadNotesOfLog(path, name, true);
+    updateFileStatus();
+    emit framesUpdated(-1);
+    return true;
+}
+
+//As saveLog, without its dialogs: the notes go with the log when it has any.
+bool MainWindow::mcpSaveLog(const QString &path, int formatIndex, bool filtered, QString *savedPath,
+                            int *frameCount, QString *error)
+{
+    if (formatIndex < 0)
+    {
+        *error = tr("Unknown file format");
+        return false;
+    }
+    const QVector<CommFrame> *frames = filtered ? model->getFilteredListReference() : model->getListReference();
+    if (frames->isEmpty())
+    {
+        *error = filtered ? tr("The filters hide every frame: nothing to save.") : tr("There are no frames to save.");
+        return false;
+    }
+
+    LogNotes notes = notesForSaving(frames, filtered);
+    const bool withNotes = notes.hasUserFields() || !notes.markers.isEmpty();
+
+    QString file = path;
+    if (!FrameFileIO::saveFrameFileAs(file, formatIndex, frames))
+    {
+        *error = tr("Could not write %1").arg(QFileInfo(file).fileName());
+        return false;
+    }
+    loadedFileName = QFileInfo(file).fileName();
+    notes.logFile = loadedFileName;
+    if (withNotes)
+    {
+        if (!FrameFileIO::saveLogNotes(file, formatIndex, notes))
+            *error = tr("The log was saved, but its notes couldn't be saved.");
+        LogNotesDialog::setLastNotes(notes);
+    }
+    logNotes = withNotes ? notes : LogNotes();
+    logNotesFile = file;
+    logNotesSource = loadedFileName;
+    if (!filtered) bDirty = false;
+    updateLogNotesPanel();
+    updateFileStatus();
+
+    *savedPath = file;
+    *frameCount = int(frames->count());
+    return true;
+}
+
+DBCFile *MainWindow::mcpLoadDbc(const QString &path, int formatIndex, int bus, QString *error)
+{
+    DBCHandler *dbc = DBCHandler::getReference();
+    for (int i = 0; i < dbc->getFileCount(); i++)
+    {
+        if (QFileInfo(dbc->getFileByIdx(i)->getFullFilename()) == QFileInfo(path))
+        {
+            *error = tr("%1 is already loaded. Remove it in the DBC File Manager first to load it again.")
+                         .arg(QFileInfo(path).fileName());
+            return nullptr;
+        }
+    }
+
+    DBCFile *file = dbc->loadFileAs(path, formatIndex);
+    if (!file)
+    {
+        *error = tr("%1 could not be loaded. Is it a DBC file?").arg(QFileInfo(path).fileName());
+        return nullptr;
+    }
+    file->setAssocBus(bus);
+    if (dbcFileWindow) dbcFileWindow->addLoadedFile(file);
+    DBCSettingsUpdated();
+    return file;
 }
 
 void MainWindow::writeSettings()

@@ -1,14 +1,18 @@
 #include <QtTest>
 #include <QJsonArray>
 #include <QJsonObject>
+#include <QTemporaryDir>
 
 #include "mcp/mcpdispatcher.h"
+#include "mcp/mcpfiles.h"
+#include "mcp/mcpframematch.h"
 #include "mcp/mcpframetap.h"
 #include "mcp/mcphttp.h"
 
 /*
  * Tests for the MCP (AI agent access) pieces that do not need a GUI or a network:
- * the JSON-RPC dispatcher, the HTTP request parser and the live frame recorder.
+ * the JSON-RPC dispatcher, the HTTP request parser, the live frame recorder, the frame matcher
+ * behind wait_for_frame and the folder agents' files are limited to.
  */
 class TestMcp : public QObject
 {
@@ -105,7 +109,7 @@ private slots:
     {
         McpDispatcher d = makeDispatcher();
         QString called;
-        d.onToolCalled = [&called](const QString &n, bool) { called = n; };
+        d.onToolCalled = [&called](const McpCallRecord &c) { called = c.tool; };
 
         QJsonObject r = d.handleMessage(request(1, "tools/call", {{"name", "echo"}, {"arguments", QJsonObject{{"text", "ab"}, {"count", 2}}}}));
         QJsonObject res = r.value("result").toObject();
@@ -196,6 +200,218 @@ private slots:
         QVERIFY(!McpHttp::isLocalOrigin("https://evil.example.com"));
         QVERIFY(!McpHttp::isLocalOrigin("http://localhost.evil.example.com"));
         QVERIFY(!McpHttp::isLocalOrigin("null"));
+    }
+
+    // ------------------------------------------------ async tools, cancelling, control
+
+    void asyncToolAnswersLater()
+    {
+        McpDispatcher d("savvycan", "test");
+        McpToolReply saved;
+        bool stopped = false;
+        McpTool t;
+        t.name = "wait";
+        t.asyncHandler = [&saved, &stopped](const QJsonObject &, McpToolReply reply) -> std::function<void()> {
+            saved = reply;
+            return [&stopped]() { stopped = true; };
+        };
+        d.registerTool(t);
+        QList<McpCallRecord> calls;
+        d.onToolCalled = [&calls](const McpCallRecord &c) { calls.append(c); };
+
+        QJsonObject answer;
+        int answers = 0;
+        auto reply = [&](const QJsonObject &r) { answer = r; answers++; };
+
+        //pending until the tool answers
+        QVERIFY(!d.handleMessage(request(7, "tools/call", {{"name", "wait"}}), reply, "s1"));
+        QCOMPARE(answers, 0);
+        QCOMPARE(d.pendingCount(), 1);
+        QVERIFY(d.isPending(7, "s1"));
+        QVERIFY(!d.isPending(7, "s2")); //ids belong to a session
+
+        saved(McpToolResult::ok("got it"));
+        QCOMPARE(answers, 1);
+        QCOMPARE(answer.value("id").toInt(), 7);
+        QCOMPARE(answer.value("result").toObject().value("content").toArray().first().toObject().value("text").toString(),
+                 QString("got it"));
+        QCOMPARE(d.pendingCount(), 0);
+        QCOMPARE(calls.size(), 1);
+        QVERIFY(calls.first().ok);
+
+        saved(McpToolResult::ok("again")); //a second reply is ignored
+        QCOMPARE(answers, 1);
+        QVERIFY(!stopped);
+
+        //cancelled by the client: stopped, never answered, logged as cancelled
+        QVERIFY(!d.handleMessage(request(8, "tools/call", {{"name", "wait"}}), reply, "s1"));
+        d.handleMessage(QJsonObject{{"jsonrpc", "2.0"}, {"method", "notifications/cancelled"},
+                                    {"params", QJsonObject{{"requestId", 8}}}}, reply, "s2"); //other session: no effect
+        QVERIFY(!stopped);
+        d.handleMessage(QJsonObject{{"jsonrpc", "2.0"}, {"method", "notifications/cancelled"},
+                                    {"params", QJsonObject{{"requestId", 8}}}}, reply, "s1");
+        QVERIFY(stopped);
+        QCOMPARE(d.pendingCount(), 0);
+        saved(McpToolResult::ok("too late"));
+        QCOMPARE(answers, 1);
+        QCOMPARE(calls.size(), 2);
+        QVERIFY(calls.last().cancelled);
+
+        //the synchronous form cannot wait: internal error, and the tool is stopped
+        stopped = false;
+        const QJsonObject r = d.handleMessage(request(9, "tools/call", {{"name", "wait"}}));
+        QCOMPARE(r.value("error").toObject().value("code").toInt(), (int)McpDispatcher::InternalError);
+        QVERIFY(stopped);
+        QCOMPARE(d.pendingCount(), 0);
+    }
+
+    void asyncToolAnswersAtOnce()
+    {
+        McpDispatcher d("savvycan", "test");
+        McpTool t;
+        t.name = "quick";
+        t.asyncHandler = [](const QJsonObject &, McpToolReply reply) -> std::function<void()> {
+            reply(McpToolResult::ok("now"));
+            return nullptr;
+        };
+        d.registerTool(t);
+        const QJsonObject r = d.handleMessage(request(1, "tools/call", {{"name", "quick"}}));
+        QCOMPARE(r.value("result").toObject().value("isError").toBool(), false);
+        QCOMPARE(d.pendingCount(), 0);
+    }
+
+    void controlToolsNeedPermission()
+    {
+        McpDispatcher d("savvycan", "test");
+        int runs = 0;
+        d.registerTool(McpTool{"change", "Change", "Changes something", QJsonObject(), false,
+                               [&runs](const QJsonObject &) { runs++; return McpToolResult::ok("changed"); }});
+        d.setControlRefusal("turn it on in Preferences");
+
+        QJsonObject r = d.handleMessage(request(1, "tools/call", {{"name", "change"}}));
+        QJsonObject res = r.value("result").toObject();
+        QCOMPARE(res.value("isError").toBool(), true);
+        QVERIFY(res.value("content").toArray().first().toObject().value("text").toString().contains("Preferences"));
+        QCOMPARE(runs, 0);
+
+        d.setControlAllowed(true);
+        r = d.handleMessage(request(2, "tools/call", {{"name", "change"}}));
+        QCOMPARE(r.value("result").toObject().value("isError").toBool(), false);
+        QCOMPARE(runs, 1);
+
+        //listed either way, marked as not read-only
+        r = d.handleMessage(request(3, "tools/list"));
+        const QJsonObject tool = r.value("result").toObject().value("tools").toArray().first().toObject();
+        QCOMPARE(tool.value("annotations").toObject().value("readOnlyHint").toBool(), false);
+    }
+
+    // ------------------------------------------------ frame matcher
+
+    void dataPattern()
+    {
+        QByteArray v, m;
+        QString err;
+        QVERIFY(McpFrameMatch::parseDataPattern("02 4? xx 0C", &v, &m, &err));
+        QCOMPARE(v, QByteArray::fromHex("0240000C"));
+        QCOMPARE(m, QByteArray::fromHex("FFF000FF"));
+        QVERIFY(McpFrameMatch::parseDataPattern("0x0241", &v, &m, &err));
+        QCOMPARE(v, QByteArray::fromHex("0241"));
+        QVERIFY(!McpFrameMatch::parseDataPattern("024", &v, &m, &err));
+        QVERIFY(!McpFrameMatch::parseDataPattern("0G", &v, &m, &err));
+    }
+
+    void frameMatch()
+    {
+        McpFrameMatch m;
+        QString err;
+        QVERIFY(m.parse(QJsonObject{{"ids", QJsonArray{"0x7E8"}}, {"id_mask", "0x7F8"}, {"bus", 0}, {"data", "?? 41"}}, &err));
+        QVERIFY(m.matches(frame(0x7E8, QByteArray::fromHex("0441"))));
+        QVERIFY(m.matches(frame(0x7EF, QByteArray::fromHex("0241"))));     //mask
+        QVERIFY(!m.matches(frame(0x7F0, QByteArray::fromHex("0241"))));
+        QVERIFY(!m.matches(frame(0x7E8, QByteArray::fromHex("0441"), 1))); //bus
+        QVERIFY(!m.matches(frame(0x7E8, QByteArray::fromHex("0442"))));    //data
+        QVERIFY(!m.matches(frame(0x7E8, QByteArray::fromHex("04"))));      //too short for the pattern
+
+        QVERIFY(!McpFrameMatch().parse(QJsonObject{{"id_mask", "0x7F8"}}, &err)); //mask without ids
+        QVERIFY(!McpFrameMatch().parse(QJsonObject{{"ids", QJsonArray{"zz"}}}, &err));
+    }
+
+    void frameMatchChanged()
+    {
+        McpFrameMatch m;
+        QString err;
+        QVERIFY(m.parse(QJsonObject{{"changed", true}}, &err));
+        m.setBaseline(frame(0x100, QByteArray::fromHex("00")));
+        QVERIFY(!m.matches(frame(0x100, QByteArray::fromHex("00"))));  //same as before the wait
+        QVERIFY(m.matches(frame(0x100, QByteArray::fromHex("01"))));   //changed
+        QVERIFY(!m.matches(frame(0x100, QByteArray::fromHex("01"))));  //and stays: no new change
+        QVERIFY(!m.matches(frame(0x200, QByteArray::fromHex("05"))));  //first sight of an ID is not a change
+        QVERIFY(m.matches(frame(0x200, QByteArray::fromHex("06"))));
+        QVERIFY(!m.matches(frame(0x100, QByteArray::fromHex("01"), 1))); //other bus: its own baseline
+
+        //changed + pattern: only a change to data that fits
+        McpFrameMatch p;
+        QVERIFY(p.parse(QJsonObject{{"changed", true}, {"data", "?1"}}, &err));
+        p.setBaseline(frame(0x100, QByteArray::fromHex("00")));
+        QVERIFY(!p.matches(frame(0x100, QByteArray::fromHex("02")))); //changed, but not to ?1
+        QVERIFY(p.matches(frame(0x100, QByteArray::fromHex("11"))));
+    }
+
+    // ------------------------------------------------ agent file folder
+
+    void fileSandbox()
+    {
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        const QString root = QFileInfo(tmp.path()).canonicalFilePath();
+        QDir(root).mkpath("logs");
+        QFile f(root + "/logs/a.csv");
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.close();
+
+        QTemporaryDir outside;
+        QFile secret(outside.path() + "/secret.txt");
+        QVERIFY(secret.open(QIODevice::WriteOnly));
+        secret.close();
+
+        McpFileSandbox box;
+        box.setRoot(tmp.path());
+        QString abs, err;
+
+        QVERIFY(box.resolve("logs/a.csv", McpFileSandbox::ExistingFile, &abs, &err));
+        QCOMPARE(abs, root + "/logs/a.csv");
+        QCOMPARE(box.display(abs), QString("logs/a.csv"));
+        QVERIFY(box.resolve(root + "/logs/a.csv", McpFileSandbox::ExistingFile, &abs, &err)); //absolute, inside
+        QVERIFY(box.resolve("", McpFileSandbox::ExistingFolder, &abs, &err));
+        QCOMPARE(abs, root);
+
+        QVERIFY(!box.resolve("logs/missing.csv", McpFileSandbox::ExistingFile, &abs, &err));
+        QVERIFY(!box.resolve("logs", McpFileSandbox::ExistingFile, &abs, &err));
+        QVERIFY(!box.resolve("../x.csv", McpFileSandbox::NewFile, &abs, &err));
+        QVERIFY(err.contains("outside"));
+        QVERIFY(!box.resolve("logs/../../x.csv", McpFileSandbox::NewFile, &abs, &err));
+        QVERIFY(!box.resolve(outside.path() + "/secret.txt", McpFileSandbox::ExistingFile, &abs, &err));
+        //a folder whose name starts like the root's is not inside it
+        QVERIFY(!box.resolve(root + "x/file.csv", McpFileSandbox::NewFile, &abs, &err));
+
+        QVERIFY(box.resolve("logs/new.csv", McpFileSandbox::NewFile, &abs, &err));
+        QCOMPARE(abs, root + "/logs/new.csv");
+        QVERIFY(!box.resolve("nofolder/new.csv", McpFileSandbox::NewFile, &abs, &err));
+
+#ifndef Q_OS_WIN
+        //links that lead out
+        QVERIFY(QFile::link(outside.path(), root + "/out"));
+        QVERIFY(!box.resolve("out/secret.txt", McpFileSandbox::ExistingFile, &abs, &err));
+        QVERIFY(!box.resolve("out/new.txt", McpFileSandbox::NewFile, &abs, &err));
+        QVERIFY(QFile::link(outside.path() + "/secret.txt", root + "/s.txt"));
+        QVERIFY(!box.resolve("s.txt", McpFileSandbox::ExistingFile, &abs, &err));
+        QVERIFY(!box.resolve("s.txt", McpFileSandbox::NewFile, &abs, &err));
+#endif
+
+        McpFileSandbox none;
+        QVERIFY(!none.resolve("a.csv", McpFileSandbox::ExistingFile, &abs, &err));
+        none.setRoot(root + "/does-not-exist");
+        QVERIFY(!none.resolve("a.csv", McpFileSandbox::ExistingFile, &abs, &err));
     }
 
     // ------------------------------------------------ frame tap
