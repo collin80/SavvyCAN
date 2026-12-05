@@ -502,6 +502,30 @@ DashWidget *DashboardWindow::addWidgetForMessage(const QString &type, const Mess
     return addWidget(cfg);
 }
 
+DashWidget *DashboardWindow::addCellGrid(const QString &pattern)
+{
+    DashWidgetConfig cfg;
+    cfg.type = "cells";
+    cfg.setSignalPattern(pattern);
+    cfg.signalRefs = matchSignals(pattern, dbcHandler);
+    if (cfg.signalRefs.isEmpty()) return nullptr;
+    QSize size = DashWidget::defaultSize(cfg.type);
+    QPoint spot = DashGrid::findFreeSpot(canvas()->configs(), size.width(), size.height(), canvas()->columns());
+    cfg.setRect(QRect(spot, size));
+    return addWidget(cfg);
+}
+
+DashWidget *DashboardWindow::addXYPlot(const SignalRef &x, const SignalRef &y)
+{
+    DashWidgetConfig cfg;
+    cfg.type = "xy";
+    cfg.signalRefs = {x, y};
+    QSize size = DashWidget::defaultSize(cfg.type);
+    QPoint spot = DashGrid::findFreeSpot(canvas()->configs(), size.width(), size.height(), canvas()->columns());
+    cfg.setRect(QRect(spot, size));
+    return addWidget(cfg);
+}
+
 QList<MessageRef> DashboardWindow::seenMessages() const
 {
     QSet<MessageRef> seen;
@@ -533,7 +557,8 @@ void DashboardWindow::dropSignalsOn(DashWidget *widget, const QList<SignalRef> &
 {
     DashboardCanvas *page = canvasOf(widget);
     if (!page) return;
-    if (widget->config().type == "graph" || widget->config().type == "table")
+    const QString type = widget->config().type;
+    if (type == "graph" || type == "table" || type == "cells" || type == "timeline" || type == "flags")
     {
         DashWidgetConfig cfg = widget->config();
         for (const SignalRef &ref : refs)
@@ -623,10 +648,27 @@ void DashboardWindow::addOfType(const QString &type)
     }
     SignalPickerDialog picker(dbcHandler, this);
     picker.setDerivedSignals(layout.derived);
-    picker.setWindowTitle(tr("Choose a Signal for the %1").arg(DashWidget::typeName(type)));
+    picker.setWindowTitle(type == "cells" ? tr("Choose One of the Cells")
+                          : type == "xy"  ? tr("Choose the Signal for the X Axis")
+                                          : tr("Choose a Signal for the %1").arg(DashWidget::typeName(type)));
     if (picker.exec() != QDialog::Accepted) return;
     SignalRef ref = picker.selected();
-    if (ref.isValid()) addWidgetForSignal(type, ref);
+    if (!ref.isValid()) return;
+    if (type == "cells")
+    {
+        addCellGrid(patternFor(ref));
+        return;
+    }
+    if (type == "xy")
+    {
+        SignalPickerDialog second(dbcHandler, this);
+        second.setDerivedSignals(layout.derived);
+        second.setWindowTitle(tr("Choose the Signal for the Y Axis"));
+        if (second.exec() != QDialog::Accepted || !second.selected().isValid()) return;
+        addXYPlot(ref, second.selected());
+        return;
+    }
+    addWidgetForSignal(type, ref);
 }
 
 DashWidget *DashboardWindow::duplicateWidget(DashWidget *widget)
@@ -673,7 +715,7 @@ DashWidget *DashboardWindow::applyConfig(DashWidget *widget, const DashWidgetCon
     else widget->setConfig(changed);
     page->relayout();
     setDirty(true);
-    if (signalsChanged || changed.type == "graph" || changed.type == "stats") reloadValues(); //history to fill
+    if (signalsChanged || DashWidget::keepsHistory(changed.type)) reloadValues(); //history to fill
     updateStatus();
     return widget;
 }

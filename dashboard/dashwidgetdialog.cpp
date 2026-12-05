@@ -202,6 +202,23 @@ DashWidgetDialog::DashWidgetDialog(const DashWidgetConfig &config, DBCHandler *h
     listLayout->addLayout(listButtons);
     form->addRow(tr("Signals:"), listRow);
     rows["signals"] = listRow;
+
+    //a cell grid's signals by pattern
+    auto *patternRow = new QWidget(this);
+    auto *patternLayout = new QHBoxLayout(patternRow);
+    patternLayout->setContentsMargins(0, 0, 0, 0);
+    patternEdit = new QLineEdit(config.signalPattern(), patternRow);
+    patternEdit->setPlaceholderText(tr("Cell_V_*  or  BMS_Cells.*"));
+    patternEdit->setToolTip(tr("Signal names with * and ? wildcards; Message.* takes every signal of a message"));
+    auto *findButton = new QPushButton(tr("Find"), patternRow);
+    patternLabel = new QLabel(patternRow);
+    patternLayout->addWidget(patternEdit, 1);
+    patternLayout->addWidget(findButton);
+    patternLayout->addWidget(patternLabel);
+    form->addRow(tr("Pattern:"), patternRow);
+    rows["pattern"] = patternRow;
+    connect(findButton, &QPushButton::clicked, this, [this]() { applyPattern(patternEdit->text()); });
+    connect(patternEdit, &QLineEdit::returnPressed, this, [this]() { applyPattern(patternEdit->text()); });
     connect(addSignal, &QPushButton::clicked, this, [this]() {
         SignalPickerDialog picker(dbcHandler, this);
         picker.setDerivedSignals(derivedList);
@@ -263,6 +280,34 @@ DashWidgetDialog::DashWidgetDialog(const DashWidgetConfig &config, DBCHandler *h
     rangeLayout->addWidget(maxSpin, 1);
     form->addRow(tr("Range:"), rangeRow);
     rows["range"] = rangeRow;
+
+    auto *xRangeRow = new QWidget(this);
+    auto *xRangeLayout = new QHBoxLayout(xRangeRow);
+    xRangeLayout->setContentsMargins(0, 0, 0, 0);
+    xRangeAuto = new QCheckBox(tr("Auto (fit the data)"), xRangeRow);
+    xRangeAuto->setChecked(!config.hasXRange());
+    xMinSpin = numberSpin(xRangeRow, config.hasXRange() ? config.xRangeMin() : 0.0);
+    xMaxSpin = numberSpin(xRangeRow, config.hasXRange() ? config.xRangeMax() : 100.0);
+    xRangeLayout->addWidget(xRangeAuto);
+    xRangeLayout->addWidget(new QLabel(tr("Min"), xRangeRow));
+    xRangeLayout->addWidget(xMinSpin, 1);
+    xRangeLayout->addWidget(new QLabel(tr("Max"), xRangeRow));
+    xRangeLayout->addWidget(xMaxSpin, 1);
+    form->addRow(tr("X range:"), xRangeRow);
+    rows["xRange"] = xRangeRow;
+    connect(xRangeAuto, &QCheckBox::toggled, this, [this](bool autoRange) {
+        xMinSpin->setEnabled(!autoRange);
+        xMaxSpin->setEnabled(!autoRange);
+    });
+    xMinSpin->setEnabled(!xRangeAuto->isChecked());
+    xMaxSpin->setEnabled(!xRangeAuto->isChecked());
+
+    binSpin = numberSpin(this, config.binWidth());
+    binSpin->setRange(0.0, 1e9);
+    binSpin->setDecimals(4);
+    binSpin->setSpecialValueText(tr("Auto (fit the values)"));
+    form->addRow(tr("Bin width:"), binSpin);
+    rows["binWidth"] = binSpin;
     connect(rangeAuto, &QCheckBox::toggled, this, [this](bool autoRange) {
         minSpin->setEnabled(!autoRange);
         maxSpin->setEnabled(!autoRange);
@@ -479,9 +524,9 @@ void DashWidgetDialog::updateRows()
     const QString type = currentType();
     const bool dial = type == "gauge" || type == "bar";
     const bool graph = type == "graph";
-    const bool multi = graph || type == "table" || type == "flags";
+    const bool multi = DashWidget::takesSignalList(type);
     const bool msg = type == "rawmessage" || type == "msgrate";
-    //a graph, table or bit flags shows a list of signals; carry the signal across when switching to or from one
+    //a graph, table, cell grid ... shows a list of signals; carry the signal across when switching to or from one
     if (multi && graphSignals.isEmpty() && signal.isValid())
     {
         SignalRef plain = signal;
@@ -496,12 +541,21 @@ void DashWidgetDialog::updateRows()
     form->setRowVisible(rows["message"], msg);
     form->setRowVisible(rows["bus"], !dtc);
     busBox->setItemText(0, msg ? tr("Any bus") : tr("Same as its DBC file"));
-    form->setRowVisible(rows["seconds"], graph || type == "stats" || type == "msgrate");
+    form->setRowVisible(rows["pattern"], type == "cells");
+    if (type == "cells" && patternEdit->text().isEmpty() && !graphSignals.isEmpty()) //a starting point to edit
+        patternEdit->setText(patternFor(graphSignals.first()));
+    form->setRowVisible(rows["seconds"], DashWidget::keepsHistory(type) || type == "msgrate");
+    if (auto *label = qobject_cast<QLabel *>(form->labelForField(rows["seconds"])))
+        label->setText(type == "xy" ? tr("Trail:") : type == "histogram" || type == "stats" || type == "msgrate" ? tr("Over the last:") : tr("Time shown:"));
     if (!original.extra.contains("seconds")) //each type's default
-        secondsSpin->setValue(type == "stats" ? 60 : type == "msgrate" ? 10 : 30);
+    {
+        DashWidgetConfig defaults;
+        defaults.type = type;
+        secondsSpin->setValue(defaults.windowSeconds());
+    }
     form->setRowVisible(rows["decimals"], !dtc && type != "rawmessage" && type != "flags");
-    form->setRowVisible(rows["unit"], !graph && !dtc && !msg && type != "flags");
-    form->setRowVisible(rows["zones"], !graph && !dtc && !msg && type != "flags");
+    form->setRowVisible(rows["unit"], !graph && !dtc && !msg && type != "flags" && type != "xy" && type != "timeline");
+    form->setRowVisible(rows["zones"], !graph && !dtc && !msg && type != "flags" && type != "xy");
     form->setRowVisible(rows["view"], type == "rawmessage");
     form->setRowVisible(rows["fade"], type == "rawmessage");
     form->setRowVisible(rows["bitOrder"], type == "rawmessage");
@@ -509,13 +563,19 @@ void DashWidgetDialog::updateRows()
     form->setRowVisible(rows["expectedMs"], type == "msgrate");
     form->setRowVisible(rows["labels"], type == "flags");
     form->setRowVisible(rows["activeLow"], type == "flags");
-    form->setRowVisible(rows["columns"], type == "flags");
+    form->setRowVisible(rows["columns"], type == "flags" || type == "cells");
+    if (auto *label = qobject_cast<QLabel *>(form->labelForField(rows["columns"])))
+        label->setText(type == "cells" ? tr("Cells per row:") : tr("Lamps per row:"));
+    form->setRowVisible(rows["xRange"], type == "xy");
+    form->setRowVisible(rows["binWidth"], type == "histogram");
     form->setRowVisible(rows["stale"], !dtc);
     form->setRowVisible(rows["presentOnly"], type == "dtclist");
     form->setRowVisible(rows["dtcSource"], type == "dtclist");
     form->setRowVisible(rows["triggerEvents"], type == "eventlog");
     form->setRowVisible(rows["dtcEvents"], type == "eventlog");
-    form->setRowVisible(rows["range"], dial || graph);
+    form->setRowVisible(rows["range"], dial || graph || type == "cells" || type == "xy");
+    if (auto *label = qobject_cast<QLabel *>(form->labelForField(rows["range"])))
+        label->setText(type == "xy" ? tr("Y range:") : tr("Range:"));
     form->setRowVisible(rows["sweep"], type == "gauge");
     form->setRowVisible(rows["orientation"], type == "bar");
     form->setRowVisible(rows["smooth"], dial);
@@ -527,10 +587,31 @@ void DashWidgetDialog::updateRows()
                              "For a single value, make From and To the same."));
     else if (dial)
         zoneHint->setText(tr("Coloured bands on the scale; the value takes the colour of the zone it's in."));
+    else if (type == "cells")
+        zoneHint->setText(tr("Each cell's bar takes the colour of the zone its value is in."));
+    else if (type == "timeline")
+        zoneHint->setText(tr("A state takes the colour of the zone its value is in; without one, a colour of its own."));
+    else if (type == "histogram")
+        zoneHint->setText(tr("Each bar takes the colour of the zone its middle is in."));
     else
         zoneHint->setText(tr("The value takes the colour of the zone it's in."));
     updateSignal();
     adjustSize();
+}
+
+int DashWidgetDialog::applyPattern(const QString &pattern)
+{
+    patternEdit->setText(pattern);
+    const QList<SignalRef> found = matchSignals(pattern, dbcHandler);
+    if (found.isEmpty())
+    {
+        patternLabel->setText(tr("none match"));
+        return 0;
+    }
+    graphSignals = found;
+    patternLabel->setText(found.size() == 1 ? tr("1 signal") : tr("%1 signals").arg(found.size()));
+    updateSignalList();
+    return int(found.size());
 }
 
 void DashWidgetDialog::updateSignalList()
@@ -634,7 +715,7 @@ void DashWidgetDialog::updateSignal()
     DashWidgetConfig noRange;
     double lo, hi;
     DashFormat::range(noRange, info, &lo, &hi);
-    const bool graph = currentType() == "graph";
+    const bool graph = currentType() == "graph" || currentType() == "cells" || currentType() == "xy";
     rangeAuto->setText(graph ? tr("Auto (fit the data)") : tr("From the DBC (%1 to %2)").arg(lo).arg(hi));
     if (rangeAuto->isChecked() && !graph)
     {
@@ -642,9 +723,10 @@ void DashWidgetDialog::updateSignal()
         maxSpin->setValue(hi);
     }
     zoneEdit->setRangeHint(lo, hi);
-    const bool multi = graph || currentType() == "table" || currentType() == "flags";
+    const bool multi = DashWidget::takesSignalList(currentType());
     const bool needsNone = currentType() == "dtclist" || currentType() == "eventlog";
     bool ok = needsNone || (multi ? !graphSignals.isEmpty() : signal.isValid());
+    if (currentType() == "xy") ok = graphSignals.size() == 2;
     if (usesMessage()) ok = message.isValid();
     buttons->button(QDialogButtonBox::Ok)->setEnabled(ok);
 }
@@ -681,7 +763,7 @@ DashWidgetConfig DashWidgetDialog::config() const
             cfg.setExpectedMs(expectedSpin->value());
         }
     }
-    else if (type == "graph" || type == "table" || type == "flags")
+    else if (DashWidget::takesSignalList(type))
     {
         for (SignalRef ref : graphSignals)
         {
@@ -695,12 +777,23 @@ DashWidgetConfig DashWidgetDialog::config() const
         if (!ref.derived) ref.bus = bus;
         if (ref.isValid()) cfg.signalRefs.append(ref);
     }
-    if (type == "graph")
+    if (type == "graph" || type == "cells" || type == "xy")
     {
         if (rangeAuto->isChecked()) cfg.clearRange();
         else cfg.setRange(minSpin->value(), maxSpin->value());
     }
-    if (type == "graph" || type == "stats" || type == "msgrate") cfg.setWindowSeconds(secondsSpin->value());
+    if (type == "xy")
+    {
+        if (xRangeAuto->isChecked()) cfg.clearXRange();
+        else cfg.setXRange(xMinSpin->value(), xMaxSpin->value());
+    }
+    if (type == "cells")
+    {
+        cfg.setSignalPattern(patternEdit->text());
+        cfg.setFlagColumns(columnsSpin->value());
+    }
+    if (type == "histogram") cfg.setBinWidth(binSpin->value());
+    if (DashWidget::keepsHistory(type) || type == "msgrate") cfg.setWindowSeconds(secondsSpin->value());
     if (type == "flags")
     {
         cfg.setLitColour(lit);
@@ -741,8 +834,13 @@ QString DashWidgetDialog::errorText() const
         if (other.intersects(r)) return tr("That place overlaps another widget.");
     }
     const QString type = currentType();
-    if ((type == "gauge" || type == "bar" || type == "graph") && !rangeAuto->isChecked() && !(maxSpin->value() > minSpin->value()))
+    if ((type == "gauge" || type == "bar" || type == "graph" || type == "cells" || type == "xy") && !rangeAuto->isChecked()
+        && !(maxSpin->value() > minSpin->value()))
         return tr("Max must be more than Min.");
+    if (type == "xy" && !xRangeAuto->isChecked() && !(xMaxSpin->value() > xMinSpin->value()))
+        return tr("X range: Max must be more than Min.");
+    if (type == "xy" && graphSignals.size() != 2)
+        return tr("An XY plot takes two signals: the first for X, the second for Y.");
     return QString();
 }
 

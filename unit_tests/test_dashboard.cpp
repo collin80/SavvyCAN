@@ -17,6 +17,7 @@
 #include "dashboard/dashevents.h"
 #include "dashboard/dashtriggerdialog.h"
 #include "dashboard/dashre.h"
+#include "dashboard/dashanalysis.h"
 #include "dashboard/messagepickerdialog.h"
 #include "bus_protocols/dtc_decode.h"
 #include <QSignalSpy>
@@ -175,6 +176,17 @@ private slots:
     void testDialogsForMessages();
     void testWindowMessageWidgets();
     void testScreenshotRe();
+
+    //phase 6b: analysis widgets
+    void testMatchSignals();
+    void testCellGridWidget();
+    void testXYPlotWidget();
+    void testTimelineWidget();
+    void testHistogramWidget();
+    void testDialogAnalysis();
+    void testAnalysisSettings();
+    void testWindowAnalysisWidgets();
+    void testScreenshotAnalysis();
 
 private:
     void loadTestDbc(int bus = -1);
@@ -4338,6 +4350,638 @@ void TestDashboard::testScreenshotRe()
     QTest::qWait(50);
     const QString shots = qEnvironmentVariable("SAVVYCAN_SCREENSHOTS");
     if (!shots.isEmpty()) window.grab().save(shots + "/dashboard-re.png");
+}
+
+// ---------- phase 6b: analysis widgets ----------
+
+//24 cells over six messages, each message listing its cells backwards, and a message of temperatures and a state
+static QString cellsDbc()
+{
+    QString text = "VERSION \"\"\n\nBU_: BMS\n\n";
+    for (int k = 0; k < 6; k++)
+    {
+        text += QString("BO_ %1 BMS_CELLS_%2: 8 BMS\n").arg(0x600 + k).arg(k);
+        for (int j = 0; j < 4; j++)
+            text += QString(" SG_ Cell_V_%1 : %2|16@1+ (0.001,0) [0|5] \"V\" Vector__XXX\n").arg(4 * k + 4 - j).arg(16 * j);
+        text += "\n";
+    }
+    text += "BO_ 1552 BMS_TEMPS: 8 BMS\n"
+            " SG_ Temp1 : 0|8@1+ (1,-40) [-40|215] \"degC\" Vector__XXX\n"
+            " SG_ Temp2 : 8|8@1+ (1,-40) [-40|215] \"degC\" Vector__XXX\n"
+            " SG_ Status : 16|8@1+ (1,0) [0|3] \"\" Vector__XXX\n\n"
+            "VAL_ 1552 Status 0 \"Idle\" 1 \"Charging\" 2 \"Driving\" 3 \"Fault\" ;\n";
+    return text;
+}
+
+static QString loadCellsDbc(DBCHandler *dbc, const QTemporaryDir &dir)
+{
+    const QString path = dir.filePath("cells_test.dbc");
+    QFile file(path);
+    if (!file.open(QIODevice::WriteOnly)) return QString();
+    file.write(cellsDbc().toUtf8());
+    file.close();
+    DBCFile *loaded = dbc->loadDBCFile(path);
+    return loaded ? loaded->getFilename() : QString();
+}
+
+static int cellMv(int n)
+{
+    return n == 17 ? 3240 : n == 8 ? 3350 : 3290 + (n * 7) % 20;
+}
+
+//every cell's voltage and the temperatures, at one moment
+static QVector<CommFrame> cellFrames(qint64 us, int status = 1)
+{
+    QVector<CommFrame> list;
+    for (int k = 0; k < 6; k++)
+    {
+        QByteArray data(8, 0);
+        for (int j = 0; j < 4; j++)
+        {
+            const int mv = cellMv(4 * k + 4 - j);
+            data[2 * j] = char(mv & 0xFF);
+            data[2 * j + 1] = char(mv >> 8);
+        }
+        CommFrame f;
+        f.setFrameId(quint32(0x600 + k));
+        f.setPayload(data);
+        f.setTimeStamp(CommFrame::TimeStamp::fromMicroSeconds(us + k));
+        list << f;
+    }
+    QByteArray temps(8, 0);
+    temps[0] = char(65); //25 degC
+    temps[1] = char(68); //28 degC
+    temps[2] = char(status);
+    CommFrame f;
+    f.setFrameId(0x610);
+    f.setPayload(temps);
+    f.setTimeStamp(CommFrame::TimeStamp::fromMicroSeconds(us + 6));
+    list << f;
+    return list;
+}
+
+//gear 0 (Park) for 2 s, 3 (Drive) to 5 s, then 1 (Reverse) to 8 s, every half second
+static QVector<CommFrame> gearFrames()
+{
+    QVector<CommFrame> list;
+    for (int i = 0; i <= 16; i++)
+    {
+        const double t = i * 0.5;
+        QByteArray data(8, 0);
+        data[2] = char(t < 2.0 ? 0 : t < 5.0 ? 3 : 1);
+        data[3] = char(130); //90 degC
+        CommFrame f;
+        f.setFrameId(256);
+        f.setPayload(data);
+        f.setTimeStamp(CommFrame::TimeStamp::fromMicroSeconds(qint64(i) * 500000));
+        list << f;
+    }
+    return list;
+}
+
+void TestDashboard::testMatchSignals()
+{
+    QVERIFY(naturalLess("Cell2", "Cell10"));
+    QVERIFY(!naturalLess("Cell10", "Cell2"));
+    QVERIFY(naturalLess("a", "B"));
+    QVERIFY(!naturalLess("Cell_1", "Cell_1"));
+    QVERIFY(naturalLess("Cell_1", "Cell_1a"));
+    QCOMPARE(nameNumber("Cell_V_12"), 12);
+    QCOMPARE(nameNumber("T2_Cell_7"), 7);
+    QCOMPARE(nameNumber("RPM"), -1);
+
+    const QString cells = loadCellsDbc(dbc, dir);
+    QVERIFY(!cells.isEmpty());
+    QList<SignalRef> found = matchSignals("Cell_V_*", dbc);
+    QCOMPARE(found.size(), 24);
+    for (int i = 0; i < found.size(); i++) QCOMPARE(found[i].signal, QString("Cell_V_%1").arg(i + 1)); //by number
+    QCOMPARE(found.first().file, cells);
+    QCOMPARE(found.first().message, QString("BMS_CELLS_0"));
+    QCOMPARE(found.first().bus, -1);
+    QCOMPARE(matchSignals("cell_v_1?", dbc).size(), 10); //10..19, case ignored
+    QCOMPARE(matchSignals("Cell_V_2*", dbc).size(), 6);  //2, 20..24
+    found = matchSignals("BMS_CELLS_1.*", dbc);          //a whole message
+    QCOMPARE(found.size(), 4);
+    QCOMPARE(found.first().signal, QString("Cell_V_5"));
+    QCOMPARE(found.last().signal, QString("Cell_V_8"));
+    found = matchSignals("ENGINE.*", dbc);
+    QStringList names;
+    for (const SignalRef &r : found) names << r.signal;
+    QCOMPARE(names, QStringList({"Coolant", "Gear", "RPM", "Torque"}));
+    QCOMPARE(matchSignals("BMS_CELLS_?.Cell_V_1", dbc).size(), 1);
+    QVERIFY(matchSignals("", dbc).isEmpty());
+    QVERIFY(matchSignals("Nothing*", dbc).isEmpty());
+    QVERIFY(matchSignals("Cell_V_*", nullptr).isEmpty());
+
+    //a pattern from one signal: its number becomes *, or else its whole message
+    SignalRef cell;
+    cell.file = cells;
+    cell.message = "BMS_CELLS_0";
+    cell.signal = "Cell_V_3";
+    QCOMPARE(patternFor(cell), QString("Cell_V_*"));
+    QCOMPARE(patternFor(ref("ENGINE", "RPM")), QString("ENGINE.*"));
+    QCOMPARE(matchSignals(patternFor(ref("ENGINE", "RPM")), dbc).size(), 4);
+    QVERIFY(patternFor(SignalRef()).isEmpty());
+}
+
+void TestDashboard::testCellGridWidget()
+{
+    const QString cells = loadCellsDbc(dbc, dir);
+    frames << cellFrames(1000000);
+    DashboardWindow window(&frames, dbc, 1);
+    QVERIFY(!window.addCellGrid("Nothing*"));
+    auto *grid = qobject_cast<CellGridWidget *>(window.addCellGrid("Cell_V_*"));
+    QVERIFY(grid);
+    QCOMPARE(grid->config().signalRefs.size(), 24);
+    QCOMPARE(grid->config().signalPattern(), QString("Cell_V_*"));
+    QCOMPARE(grid->config().rect(), QRect(0, 0, 8, 4));
+    QCOMPARE(grid->titleText(), QString("Cell_V_* (24 cells)"));
+
+    CellGridWidget::Stats s = grid->stats();
+    QCOMPARE(s.count, 24);
+    QVERIFY(std::fabs(s.min - 3.240) < 1e-9);
+    QVERIFY(std::fabs(s.max - 3.350) < 1e-9);
+    QCOMPARE(s.minIndex, 16); //Cell_V_17
+    QCOMPARE(s.maxIndex, 7);  //Cell_V_8
+    double sum = 0.0;
+    for (int n = 1; n <= 24; n++) sum += cellMv(n) / 1000.0;
+    QVERIFY(std::fabs(s.mean - sum / 24) < 1e-9);
+    QVERIFY(std::fabs(s.spread() - 0.110) < 1e-9);
+    QCOMPARE(grid->cellLabel(16), QString("17"));
+    QCOMPARE(grid->cellLabel(99), QString());
+    QCOMPARE(grid->figureText(3.3), QString("3.300"));
+
+    //bars span the values seen (the differences are what matter), or the range set
+    double lo, hi;
+    grid->barRange(&lo, &hi);
+    QVERIFY(std::fabs(lo - (3.240 - 0.055)) < 1e-9);
+    QVERIFY(std::fabs(hi - (3.350 + 0.0275)) < 1e-9);
+    DashWidgetConfig cfg = grid->config();
+    cfg.setRange(3.0, 4.2);
+    grid->setConfig(cfg);
+    grid->barRange(&lo, &hi);
+    QCOMPARE(lo, 3.0);
+    QCOMPARE(hi, 4.2);
+
+    //cells per row: fitted to the shape, or as set
+    QCOMPARE(grid->columnsFor(8, QSize(800, 100)), 8);
+    QCOMPARE(grid->columnsFor(8, QSize(100, 800)), 1);
+    QCOMPARE(grid->columnsFor(24, QSize(600, 300)), 8);
+    QCOMPARE(grid->columnsFor(0, QSize(600, 300)), 1);
+    cfg.setFlagColumns(5);
+    grid->setConfig(cfg);
+    QCOMPARE(grid->columnsFor(24, QSize(600, 300)), 5);
+    QCOMPARE(grid->columnsFor(3, QSize(600, 300)), 3);
+
+    //signals not in the DBC are left out of the figures; a dropped signal becomes a cell
+    window.dropSignalsOn(grid, {ref("ENGINE", "Nope")});
+    QCOMPARE(grid->config().signalRefs.size(), 25);
+    QCOMPARE(grid->stats().count, 24);
+    QCOMPARE(grid->cellLabel(24), QString("25")); //no number in its name: its place
+
+    //one cell, or none with a value
+    DashWidgetConfig one;
+    one.type = "cells";
+    one.signalRefs = {ref("ENGINE", "Nope")};
+    std::unique_ptr<DashWidget> empty(DashWidget::create(one, window.signalHub()));
+    auto *emptyGrid = qobject_cast<CellGridWidget *>(empty.get());
+    QCOMPARE(emptyGrid->stats().count, 0);
+    emptyGrid->barRange(&lo, &hi);
+    QCOMPARE(lo, 0.0);
+    QCOMPARE(hi, 1.0);
+    for (QSize size : {QSize(700, 300), QSize(200, 500), QSize(60, 40), QSize(1, 1)})
+    {
+        grid->resize(size);
+        QVERIFY(!grid->grab().isNull());
+        empty->resize(size);
+        QVERIFY(!empty->grab().isNull());
+    }
+    Q_UNUSED(cells);
+}
+
+void TestDashboard::testXYPlotWidget()
+{
+    //each change of either gives a point of both latest values; a frame changing both gives one
+    QVector<XYPlotWidget::Point> pts = XYPlotWidget::pair({{0, 1}, {1, 2}, {3, 3}}, {{0.5, 10}, {1, 20}, {2, 30}});
+    QCOMPARE(pts.size(), 4);
+    QCOMPARE(pts[0].x, 1.0);
+    QCOMPARE(pts[0].y, 10.0);
+    QCOMPARE(pts[0].t, 0.5);
+    QCOMPARE(pts[1].x, 2.0);
+    QCOMPARE(pts[1].y, 20.0);
+    QCOMPARE(pts[2].y, 30.0);
+    QCOMPARE(pts[3].x, 3.0);
+    QCOMPARE(pts[3].t, 3.0);
+    QVERIFY(XYPlotWidget::pair({{0, 1}}, {}).isEmpty());
+    QVERIFY(XYPlotWidget::pair({}, {}).isEmpty());
+
+    for (int i = 0; i <= 20; i++) frames << engineTorque(1000 + i * 100, i * 10, qint64(i) * 500000); //0..10 s
+    DashboardWindow window(&frames, dbc, 1);
+    auto *xy = qobject_cast<XYPlotWidget *>(window.addXYPlot(ref("ENGINE", "RPM"), ref("ENGINE", "Torque")));
+    QVERIFY(xy);
+    QCOMPARE(xy->config().windowSeconds(), 10); //an XY plot's default trail
+    QCOMPARE(xy->config().rect(), QRect(0, 0, 5, 4));
+    pts = xy->points();
+    QCOMPARE(pts.size(), 21);
+
+    //the trail: the last 4 s
+    DashWidgetConfig cfg = xy->config();
+    cfg.setWindowSeconds(4);
+    xy = qobject_cast<XYPlotWidget *>(window.applyConfig(xy, cfg));
+    QVERIFY(xy);
+    pts = xy->points();
+    QCOMPARE(pts.size(), 9); //6..10 s
+    QCOMPARE(pts.first().x, 2200.0);
+    QCOMPARE(pts.last().x, 3000.0);
+    QCOMPARE(pts.last().y, 200.0);
+    double x0, x1, y0, y1;
+    xy->ranges(pts, &x0, &x1, &y0, &y1);
+    QVERIFY(std::fabs(x0 - (2200 - 48)) < 1e-6);
+    QVERIFY(std::fabs(x1 - (3000 + 48)) < 1e-6);
+    QVERIFY(y0 < 120.0 && y1 > 200.0);
+    cfg = xy->config();
+    cfg.setXRange(0, 8000);
+    cfg.setRange(0, 400);
+    xy->setConfig(cfg);
+    xy->ranges(pts, &x0, &x1, &y0, &y1);
+    QCOMPARE(x0, 0.0);
+    QCOMPARE(x1, 8000.0);
+    QCOMPARE(y0, 0.0);
+    QCOMPARE(y1, 400.0);
+    xy->ranges({}, &x0, &x1, &y0, &y1); //nothing yet: still a range to draw
+    QCOMPARE(x1, 8000.0);
+
+    //reviewing: the trail up to the moment
+    window.reviewAt(5.0);
+    pts = xy->points();
+    QVERIFY(!pts.isEmpty());
+    QCOMPARE(pts.last().x, 2000.0);
+    for (const auto &pt : pts) QVERIFY(pt.t <= 5.0 + 1e-9);
+    window.endReview();
+    QCOMPARE(xy->points().last().x, 3000.0);
+
+    for (QSize size : {QSize(400, 300), QSize(120, 300), QSize(40, 40), QSize(1, 1)})
+    {
+        xy->resize(size);
+        QVERIFY(!xy->grab().isNull());
+    }
+    //one signal: says it needs two
+    DashWidgetConfig single;
+    single.type = "xy";
+    single.signalRefs = {ref("ENGINE", "RPM")};
+    std::unique_ptr<DashWidget> w(DashWidget::create(single, window.signalHub()));
+    QVERIFY(qobject_cast<XYPlotWidget *>(w.get())->points().isEmpty());
+    w->resize(300, 200);
+    QVERIFY(!w->grab().isNull());
+}
+
+void TestDashboard::testTimelineWidget()
+{
+    frames << gearFrames();
+    DashboardWindow window(&frames, dbc, 1);
+    DashWidgetConfig cfg;
+    cfg.type = "timeline";
+    cfg.signalRefs = {ref("ENGINE", "Gear"), ref("ENGINE", "Coolant"), ref("ENGINE", "Nope")};
+    cfg.setRect(QRect(0, 0, 8, 3));
+    QCOMPARE(cfg.windowSeconds(), 30);
+    auto *timeline = qobject_cast<TimelineWidget *>(window.addWidget(cfg));
+    QVERIFY(timeline);
+    double from, to;
+    timeline->timeSpan(&from, &to);
+    QCOMPARE(from, -22.0);
+    QCOMPARE(to, 8.0);
+
+    QList<TimelineWidget::Band> bands = timeline->bands(0);
+    QCOMPARE(bands.size(), 3);
+    QCOMPARE(bands[0].label, QString("Park"));
+    QCOMPARE(bands[0].from, 0.0);
+    QCOMPARE(bands[0].to, 2.0);
+    QCOMPARE(bands[1].label, QString("Drive"));
+    QCOMPARE(bands[1].to, 5.0);
+    QCOMPARE(bands[2].label, QString("Reverse"));
+    QCOMPARE(bands[2].to, 8.0);
+    QCOMPARE(bands[0].colour, TimelineWidget::stateColour(0));
+    QCOMPARE(bands[1].colour, TimelineWidget::stateColour(3));
+    QVERIFY(bands[0].colour != bands[1].colour);
+    bands = timeline->bands(1); //no value table: the number
+    QCOMPARE(bands.size(), 1);
+    QCOMPARE(bands[0].label, QString("90"));
+    QVERIFY(timeline->bands(2).isEmpty());
+    QVERIFY(timeline->bands(3).isEmpty());
+    QCOMPARE(TimelineWidget::stateColour(10), TimelineWidget::stateColour(0));
+    QVERIFY(TimelineWidget::stateColour(-1).isValid());
+
+    //zones colour the states; a shorter time clips the bands
+    cfg = timeline->config();
+    cfg.setZones({{2.5, 3.5, QColor(Qt::red)}});
+    cfg.setWindowSeconds(4);
+    timeline = qobject_cast<TimelineWidget *>(window.applyConfig(timeline, cfg));
+    bands = timeline->bands(0);
+    QCOMPARE(bands.size(), 2);
+    QCOMPARE(bands[0].from, 4.0);
+    QCOMPARE(bands[0].colour, QColor(Qt::red));
+    QCOMPARE(bands[1].colour, TimelineWidget::stateColour(1));
+
+    //reviewing: the time around the moment
+    window.reviewAt(3.0);
+    timeline->timeSpan(&from, &to);
+    QCOMPARE(from, 1.0);
+    QCOMPARE(to, 5.0);
+    bands = timeline->bands(0);
+    QCOMPARE(bands.size(), 2);
+    QCOMPARE(bands[0].label, QString("Park"));
+    QCOMPARE(bands[0].from, 1.0);
+    window.endReview();
+
+    //a click on a band reviews that moment
+    window.resize(900, 500);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    timeline->resize(600, 200);
+    QVERIFY(!timeline->grab().isNull());
+    double picked = 0.0;
+    QVERIFY(!timeline->timeAt(QPoint(1, 1), &picked)); //the title
+    const QPoint at(timeline->width() / 2, timeline->height() / 2);
+    QVERIFY(timeline->timeAt(at, &picked));
+    QVERIFY(picked > 4.0 && picked < 8.0);
+    QTest::mouseClick(timeline, Qt::LeftButton, {}, at);
+    QVERIFY(window.isReviewing());
+    QVERIFY(std::fabs(window.reviewTime() - picked) < 0.1);
+    window.endReview();
+    window.setEditMode(true); //in edit mode a click doesn't
+    QTest::mouseClick(timeline, Qt::LeftButton, {}, at);
+    QVERIFY(!window.isReviewing());
+    window.setEditMode(false);
+
+    for (QSize size : {QSize(600, 200), QSize(120, 300), QSize(40, 30), QSize(1, 1)})
+    {
+        timeline->resize(size);
+        QVERIFY(!timeline->grab().isNull());
+    }
+}
+
+void TestDashboard::testHistogramWidget()
+{
+    QCOMPARE(HistogramWidget::autoBinWidth(0, 100, 100, 0), 10.0);
+    QCOMPARE(HistogramWidget::autoBinWidth(0, 100, 4, 0), 20.0);  //at least 5 bins
+    QCOMPARE(HistogramWidget::autoBinWidth(0, 1, 10000, 0), 0.05); //at most 40
+    QCOMPARE(HistogramWidget::autoBinWidth(0, 3, 1000, 1), 1.0);   //no finer than one step
+    QCOMPARE(HistogramWidget::autoBinWidth(0, 100, 100, 3), 9.0);  //whole steps
+    QCOMPARE(HistogramWidget::autoBinWidth(5, 5, 10, 0.25), 0.25);
+    QCOMPARE(HistogramWidget::autoBinWidth(5, 5, 10, 0), 1.0);
+
+    frames << gearFrames(); //0 four times, 3 six times, 1 seven times
+    DashboardWindow window(&frames, dbc, 1);
+    auto *histogram = qobject_cast<HistogramWidget *>(window.addWidgetForSignal("histogram", ref("ENGINE", "Gear")));
+    QVERIFY(histogram);
+    QCOMPARE(histogram->config().windowSeconds(), 60);
+    QCOMPARE(histogram->config().rect(), QRect(0, 0, 4, 3));
+    QCOMPARE(histogram->sampleCount(), 17);
+    QList<HistogramWidget::Bin> bins = histogram->bins(); //one bin per value, centred
+    QCOMPARE(bins.size(), 4);
+    QCOMPARE(bins[0].from, -0.5);
+    QCOMPARE(bins[0].count, 4);
+    QCOMPARE(bins[1].count, 7);
+    QCOMPARE(bins[2].count, 0);
+    QCOMPARE(bins[3].count, 6);
+    QCOMPARE(bins[3].to, 3.5);
+
+    DashWidgetConfig cfg = histogram->config();
+    cfg.setBinWidth(2);
+    histogram = qobject_cast<HistogramWidget *>(window.applyConfig(histogram, cfg));
+    bins = histogram->bins();
+    QCOMPARE(bins.size(), 2);
+    QCOMPARE(bins[0].from, 0.0);
+    QCOMPARE(bins[0].count, 11);
+    QCOMPARE(bins[1].count, 6);
+    cfg.setBinWidth(0.001); //too fine to draw
+    histogram = qobject_cast<HistogramWidget *>(window.applyConfig(histogram, cfg));
+    QVERIFY(histogram->bins().size() <= HistogramWidget::MaxBins);
+    int total = 0;
+    for (const auto &b : histogram->bins()) total += b.count;
+    QCOMPARE(total, 17);
+
+    //the last 2 s: only Reverse
+    cfg.setBinWidth(0);
+    cfg.setWindowSeconds(2);
+    histogram = qobject_cast<HistogramWidget *>(window.applyConfig(histogram, cfg));
+    QCOMPARE(histogram->sampleCount(), 5);
+    bins = histogram->bins();
+    QCOMPARE(bins.size(), 1);
+    QCOMPARE(bins[0].count, 5);
+    window.reviewAt(1.0); //around a moment: Park
+    QCOMPARE(histogram->bins().first().from, -0.5);
+    window.endReview();
+
+    for (QSize size : {QSize(400, 250), QSize(120, 300), QSize(40, 40), QSize(1, 1)})
+    {
+        histogram->resize(size);
+        QVERIFY(!histogram->grab().isNull());
+    }
+}
+
+void TestDashboard::testDialogAnalysis()
+{
+    loadCellsDbc(dbc, dir);
+    DashWidgetConfig cfg;
+    cfg.type = "cells";
+    cfg.signalRefs = {ref("ENGINE", "RPM")};
+    DashWidgetDialog dialog(cfg, dbc, nullptr, 1, 12);
+    QVERIFY(dialog.isRowShown("pattern"));
+    QVERIFY(dialog.isRowShown("signals"));
+    QVERIFY(dialog.isRowShown("columns"));
+    QVERIFY(dialog.isRowShown("range"));
+    QVERIFY(dialog.isRowShown("zones"));
+    QVERIFY(dialog.isRowShown("unit"));
+    QVERIFY(!dialog.isRowShown("signal"));
+    QVERIFY(!dialog.isRowShown("xRange"));
+    QVERIFY(!dialog.isRowShown("binWidth"));
+    QVERIFY(!dialog.isRowShown("seconds"));
+    QCOMPARE(dialog.applyPattern("Nothing*"), 0);
+    QCOMPARE(dialog.config().signalRefs.size(), 1); //left as it was
+    QCOMPARE(dialog.applyPattern("Cell_V_*"), 24);
+    DashWidgetConfig out = dialog.config();
+    QCOMPARE(out.signalRefs.size(), 24);
+    QCOMPARE(out.signalRefs[9].signal, QString("Cell_V_10"));
+    QCOMPARE(out.signalPattern(), QString("Cell_V_*"));
+    QVERIFY(!out.hasRange());
+    QVERIFY(dialog.errorText().isEmpty());
+
+    dialog.setType("histogram");
+    QVERIFY(dialog.isRowShown("binWidth"));
+    QVERIFY(dialog.isRowShown("seconds"));
+    QVERIFY(dialog.isRowShown("signal"));
+    QVERIFY(!dialog.isRowShown("pattern"));
+    QVERIFY(!dialog.isRowShown("columns"));
+    out = dialog.config();
+    QCOMPARE(out.type, QString("histogram"));
+    QCOMPARE(out.windowSeconds(), 60);
+    QCOMPARE(out.binWidth(), 0.0);
+
+    dialog.setType("timeline");
+    QVERIFY(dialog.isRowShown("signals"));
+    QVERIFY(dialog.isRowShown("seconds"));
+    QVERIFY(dialog.isRowShown("zones"));
+    QVERIFY(!dialog.isRowShown("unit"));
+    QVERIFY(!dialog.isRowShown("range"));
+    QCOMPARE(dialog.config().windowSeconds(), 30);
+
+    dialog.setType("xy");
+    QVERIFY(dialog.isRowShown("xRange"));
+    QVERIFY(dialog.isRowShown("range"));
+    QVERIFY(dialog.isRowShown("seconds"));
+    QVERIFY(!dialog.isRowShown("zones"));
+    QVERIFY(dialog.errorText().contains("two signals")); //one signal carried across
+    QCOMPARE(dialog.config().windowSeconds(), 10);
+
+    //an XY plot's settings come back as they were
+    DashWidgetConfig xy;
+    xy.type = "xy";
+    xy.signalRefs = {ref("ENGINE", "RPM"), ref("ENGINE", "Torque")};
+    xy.setXRange(0, 8000);
+    xy.setRange(-100, 400);
+    xy.setWindowSeconds(5);
+    DashWidgetDialog xyDialog(xy, dbc, nullptr, 1, 12);
+    QVERIFY(xyDialog.errorText().isEmpty());
+    out = xyDialog.config();
+    QCOMPARE(out.signalRefs, xy.signalRefs);
+    QVERIFY(out.hasXRange());
+    QCOMPARE(out.xRangeMin(), 0.0);
+    QCOMPARE(out.xRangeMax(), 8000.0);
+    QCOMPARE(out.rangeMin(), -100.0);
+    QCOMPARE(out.windowSeconds(), 5);
+
+    DashWidgetConfig hist;
+    hist.type = "histogram";
+    hist.signalRefs = {ref("ENGINE", "RPM")};
+    hist.setBinWidth(250);
+    DashWidgetDialog histDialog(hist, dbc, nullptr, 1, 12);
+    QCOMPARE(histDialog.config().binWidth(), 250.0);
+}
+
+void TestDashboard::testAnalysisSettings()
+{
+    DashWidgetConfig cfg;
+    cfg.type = "cells";
+    QCOMPARE(cfg.signalPattern(), QString());
+    cfg.setSignalPattern("Cell_V_*");
+    cfg.setFlagColumns(12);
+    cfg.setXRange(1, 2);
+    cfg.setBinWidth(0.5);
+    DashLayout layout;
+    layout.pages.append(DashPage());
+    layout.pages[0].widgets.append(cfg);
+    const QString path = dir.filePath("analysis.sdash");
+    QString error;
+    QVERIFY(layout.save(path, &error));
+    DashLayout loaded;
+    QVERIFY(loaded.load(path, &error));
+    const DashWidgetConfig back = loaded.pages[0].widgets[0];
+    QCOMPARE(back.signalPattern(), QString("Cell_V_*"));
+    QCOMPARE(back.flagColumns(), 12);
+    QVERIFY(back.hasXRange());
+    QCOMPARE(back.xRangeMin(), 1.0);
+    QCOMPARE(back.xRangeMax(), 2.0);
+    QCOMPARE(back.binWidth(), 0.5);
+    cfg.setSignalPattern(QString());
+    cfg.clearXRange();
+    cfg.setBinWidth(0);
+    QVERIFY(!cfg.extra.contains("pattern"));
+    QVERIFY(!cfg.hasXRange());
+    QVERIFY(!cfg.extra.contains("binWidth"));
+    for (const QString &type : {"cells", "xy", "timeline", "histogram"})
+    {
+        QVERIFY(DashWidget::types().contains(type));
+        QVERIFY(!DashWidget::typeName(type).isEmpty());
+    }
+    QVERIFY(DashWidget::keepsHistory("xy") && DashWidget::keepsHistory("timeline") && DashWidget::keepsHistory("histogram"));
+    QVERIFY(!DashWidget::keepsHistory("cells"));
+    QVERIFY(DashWidget::takesSignalList("cells") && DashWidget::takesSignalList("xy") && DashWidget::takesSignalList("timeline"));
+    QVERIFY(!DashWidget::takesSignalList("histogram"));
+}
+
+void TestDashboard::testWindowAnalysisWidgets()
+{
+    loadCellsDbc(dbc, dir);
+    frames << cellFrames(0);
+    DashboardWindow window(&frames, dbc, 1);
+    QVERIFY(window.addCellGrid("Cell_V_*"));
+    QVERIFY(window.addXYPlot(ref("ENGINE", "RPM"), ref("ENGINE", "Torque")));
+    DashWidget *timeline = window.addWidgetForSignal("timeline", ref("ENGINE", "Gear"));
+    QVERIFY(qobject_cast<TimelineWidget *>(timeline));
+    window.dropSignalsOn(timeline, {ref("ENGINE", "Coolant")});
+    QCOMPARE(timeline->config().signalRefs.size(), 2);
+    QVERIFY(qobject_cast<HistogramWidget *>(window.addWidgetForSignal("histogram", ref("ENGINE", "RPM"))));
+
+    QString path = dir.filePath("analysis-window.sdash");
+    QString error;
+    QVERIFY(window.saveFile(path, &error));
+    DashboardWindow reopened(&frames, dbc, 1);
+    const QList<DashWidget *> widgets = reopened.canvas()->dashWidgets();
+    QCOMPARE(widgets.count(), 4);
+    QVERIFY(qobject_cast<CellGridWidget *>(widgets[0]));
+    QCOMPARE(widgets[0]->config().signalRefs.size(), 24);
+    QCOMPARE(widgets[0]->config().signalPattern(), QString("Cell_V_*"));
+    QVERIFY(qobject_cast<XYPlotWidget *>(widgets[1]));
+    QVERIFY(qobject_cast<TimelineWidget *>(widgets[2]));
+    QVERIFY(qobject_cast<HistogramWidget *>(widgets[3]));
+    QCOMPARE(qobject_cast<CellGridWidget *>(widgets[0])->stats().count, 24);
+}
+
+void TestDashboard::testScreenshotAnalysis()
+{
+    loadCellsDbc(dbc, dir);
+    DashboardWindow window(&frames, dbc, 1);
+    window.resize(1200, 640);
+    window.renamePage(0, "Analysis");
+    auto *grid = window.addCellGrid("Cell_V_*");
+    QVERIFY(grid);
+    DashWidgetConfig cells = grid->config();
+    cells.setRect(QRect(0, 0, 7, 4));
+    cells.setZones({{0.0, 3.25, QColor(0x3b, 0x8e, 0xd0)}, {3.34, 5.0, QColor(0xd0, 0x40, 0x40)}});
+    window.applyConfig(grid, cells);
+    DashWidgetConfig xy;
+    xy.type = "xy";
+    xy.signalRefs = {ref("ENGINE", "RPM"), ref("ENGINE", "Torque")};
+    xy.setWindowSeconds(8);
+    xy.setRect(QRect(7, 0, 5, 4));
+    window.addWidget(xy);
+    DashWidgetConfig timeline;
+    timeline.type = "timeline";
+    timeline.signalRefs = {ref("ENGINE", "Gear")};
+    timeline.signalRefs.append(matchSignals("BMS_TEMPS.Status", dbc).value(0));
+    timeline.setWindowSeconds(10);
+    timeline.setRect(QRect(0, 4, 7, 2));
+    window.addWidget(timeline);
+    DashWidgetConfig hist;
+    hist.type = "histogram";
+    hist.signalRefs = {ref("ENGINE", "RPM")};
+    hist.setRect(QRect(7, 4, 5, 2));
+    window.addWidget(hist);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    for (int i = 0; i < 200; i++)
+    {
+        const double t = i * 0.05;
+        const double rpm = 2500 + 1500 * std::sin(t * 0.9) + 300 * std::sin(t * 3.1);
+        const double torque = 80 + rpm * 0.04 + 40 * std::sin(t * 1.7);
+        CommFrame e = engineTorque(rpm, torque, qint64(i) * 50000);
+        QByteArray data = e.payload();
+        data[2] = char(t < 2.5 ? 0 : t < 6.0 ? 3 : t < 8.0 ? 2 : 3);
+        e.setPayload(data);
+        frames << e;
+        int n = 1;
+        if (i % 10 == 0)
+        {
+            const QVector<CommFrame> c = cellFrames(qint64(i) * 50000 + 10, t < 3.0 ? 0 : t < 7.0 ? 2 : 1);
+            frames << c;
+            n += int(c.size());
+        }
+        window.updatedFrames(n);
+    }
+    QTest::qWait(50);
+    const QString shots = qEnvironmentVariable("SAVVYCAN_SCREENSHOTS");
+    if (!shots.isEmpty()) window.grab().save(shots + "/dashboard-analysis.png");
 }
 
 QTEST_MAIN(TestDashboard)

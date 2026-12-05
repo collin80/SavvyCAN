@@ -44,6 +44,8 @@ public:
     DashWidget *addValueForSignal(const SignalRef &ref);
     DashWidget *addWidgetForSignal(const QString &type, const SignalRef &ref); //default size, first free space
     DashWidget *addWidgetForMessage(const QString &type, const MessageRef &ref); //raw message, message rate
+    DashWidget *addCellGrid(const QString &pattern); //every signal matching; null when none do
+    DashWidget *addXYPlot(const SignalRef &x, const SignalRef &y);
     QList<MessageRef> seenMessages() const; //each ID and bus in the frame list, for the message picker
     //widgets on any page
     DashWidget *duplicateWidget(DashWidget *widget);

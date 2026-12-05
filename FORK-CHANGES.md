@@ -25,7 +25,8 @@ README notice again (`e56f5a3`); they stay on `fork-ci` only.
 | Signal dashboard, phase 5b: triggers (a formula or a DTC appearing) that alert, flash, mark the log, switch page, snapshot or start/stop logging; an event log; Find in Log | `dashboard-phase5b-triggers`, merged as `cf8aff3` (#30) | not offered yet |
 | OBD-II Poller reads trouble codes: Mode 03/07/0A (read-only) once or while polling, in a new DTCs tab; still never clears them | `obd2-dtc-polling`, merged as `43c5a5b` (#31) | not offered yet |
 | OBD-II Poller reads UDS trouble codes: ReadDTCInformation (19 02) from UDS ECUs the user lists, in the DTCs tab (normal addressing) | `obd2-uds-dtcs`, merged as `85e2b7c` (#32) | not offered yet |
-| Signal dashboard, phase 6a: raw message (bit grid with fading changes and the DBC's signals), message rate (with "missing") and bit flags widgets; a "message missing" trigger | `dashboard-phase6a-re` | not offered yet |
+| Signal dashboard, phase 6a: raw message (bit grid with fading changes and the DBC's signals), message rate (with "missing") and bit flags widgets; a "message missing" trigger | `dashboard-phase6a-re`, merged as `3f28a31` (#33) | not offered yet |
+| Signal dashboard, phase 6b: cell grid (signals by pattern, min/max/avg/spread), XY plot with a fading trail, state timeline, histogram | `dashboard-phase6b-analysis` | not offered yet |
 | This file and the README notice | `fork-ci` only | removed upstream (`e56f5a3`) |
 
 **Builds:** every push to `fork-ci` builds a Linux x64 AppImage and a Windows x64 package. Download them from the
@@ -163,6 +164,20 @@ LilyGO T-2CAN-FD hardware.
 ---
 
 ## Change log
+
+### 2026-12-05: Dashboard analysis widgets (`dashboard-phase6b-analysis`, dashboard phase 6b)
+
+- **Cell Grid:** many alike signals (cell voltages, temperatures) as small bars, added by a pattern such as
+  `Cell_V_*` or `BMS_Cells.*` and sorted by the number in their names. A header gives min and max (with their
+  cells, outlined blue and red), average and spread; zones colour the bars.
+- **XY Plot:** one signal against another as a trail of the last N seconds that fades with age, the newest point
+  marked; fitted or fixed X and Y ranges.
+- **State Timeline:** value-table signals as coloured, labelled bands over time, a row each; a click reviews that
+  moment.
+- **Histogram:** how often a signal had each value over its window, with fitted or fixed-width bins and the current
+  value marked.
+- **Checked:** `TestDashboard` 119 tests under AddressSanitizer and UBSan, in the `savvycan-test:qt6.10` image.
+  Help page and roadmap updated. Not yet tried with a live bus.
 
 ### 2026-12-05: Dashboard reverse-engineering widgets (`dashboard-phase6a-re`, dashboard phase 6a)
 

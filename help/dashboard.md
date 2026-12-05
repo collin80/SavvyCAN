@@ -42,6 +42,12 @@ Adding Widgets
      Reverse-Engineering Widgets below). It needs a message, not a signal.
    - **Message Rate**: how often a message comes, and whether it has gone missing. It needs a message.
    - **Bit Flags**: one signal's bits, or several signals, as a row of small lamps with labels.
+   - **Cell Grid**: many alike signals (a battery's cell voltages or temperatures) as a grid of small bars, with the
+     lowest, highest, average and spread (see Analysis Widgets below). Pick any one of the cells; the others with
+     the same name and another number come too.
+   - **XY Plot**: one signal against another, as a trail that fades with age. It asks for the X signal, then the Y.
+   - **State Timeline**: signals with states (gear, contactor, BMS state) as coloured bands over time.
+   - **Histogram**: how often a signal had each value over the last 60 seconds.
 2. Find the signal (for a Raw Message or Message Rate, the message: see below). The search box matches signal names, message names and comments, so typing part of a name is
    usually enough. Double-click the signal, or select it and click OK.
 3. The widget goes into the first free space on the page.
@@ -320,6 +326,56 @@ Labels come from the DBC (the value table's name for that bit's value, such as `
 name), or type your own in Properties, one per line, bit 0 first; an empty line keeps the DBC's. **Active** lights
 the lamps when the bit is 0 instead, **Lamps per row** fixes the layout (Auto fits it to the widget) and **Lit
 colour** sets the colour.
+
+
+Analysis Widgets
+================
+
+Cell Grid
+---------
+
+For a battery's 96 cell voltages or 24 temperatures, where a table of rows doesn't work. Each signal is a small
+cell with its number and a bar. The header gives the **Min** and **Max** with the cell they're in, the **Avg** and
+the spread (**Δ**, highest minus lowest); the lowest cell is outlined in blue and the highest in red. Zones colour
+the bars, for example red above 4.15 V.
+
+The cells come from a **pattern**: `Cell_V_*` takes every signal whose name starts `Cell_V_`, in every loaded DBC
+file, and `?` stands for one character. `BMS_Cells.*` takes every signal of the message `BMS_Cells`, and
+`BMS_Cell?.Temp*` limits a pattern to some messages. Case doesn't matter. Cells are sorted by the number in their
+names, so `Cell_V_10` comes after `Cell_V_9`. Adding a Cell Grid from the Add menu asks for one of the cells and
+makes the pattern from it (its last number becomes `*`; a signal with no number takes its whole message). In
+Properties, change the **Pattern** and click **Find** to fill the signal list again; the list can also be edited by
+hand, and signals dropped on the grid are added to it.
+
+The bars span the values seen, so small differences between cells show; set a **Range** (for example 2.8 to
+4.2 V) to see how full each cell is instead. **Cells per row** fixes the layout; Auto fits it to the widget.
+
+XY Plot
+-------
+
+One signal against the other: torque against RPM, current against voltage. Each time either changes, a point is
+drawn at both signals' latest values, and the points join into a trail of the last 10 seconds (**Trail**) that
+fades with age. The newest point is the red dot, and its values are written at the top. The axes fit the trail, or
+set them: **X range** for the first signal and **Y range** for the second. In Properties the first signal in the
+list is X and the second is Y; an XY plot takes exactly two.
+
+State Timeline
+--------------
+
+Each signal is a row of coloured bands over the last 30 seconds, a band for each time it held one value, labelled
+with the DBC's value table name (`Drive`, `Charging`) or the number. Each value has its own colour unless a zone
+gives it one. The axis counts seconds back from now. Click a band to review that moment, the same as clicking a
+graph. Drop more signals on it to add rows.
+
+Histogram
+---------
+
+How often a signal had each value over the last 60 seconds: bars of how many values fell in each bin, with the
+current value as a red line. Bins are fitted to the values, never finer than one step of the signal (so a gear
+gets one bar per gear), or set **Bin width**. Zones colour the bars.
+
+When reviewing a log, the XY plot shows the trail up to the moment reviewed, and the timeline and histogram show
+the time around it.
 
 
 Derived Signals

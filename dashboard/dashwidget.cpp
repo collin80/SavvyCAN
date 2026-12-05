@@ -5,6 +5,7 @@
 #include "dashevents.h"
 #include "dashpanels.h"
 #include "dashre.h"
+#include "dashanalysis.h"
 #include <QContextMenuEvent>
 #include <QHelpEvent>
 #include <QMenu>
@@ -362,6 +363,11 @@ QString DashWidget::titleText() const
     for (const SignalRef &ref : cfg.signalRefs) names << ref.displayName();
     if (names.isEmpty() && cfg.type == "dtclist") return tr("Trouble codes (DTCs)");
     if (names.isEmpty() && cfg.type == "eventlog") return tr("Events");
+    if (cfg.type == "cells" && names.size() > 1) //a pattern says it shorter than 96 names
+    {
+        const QString count = tr("%1 cells").arg(names.size());
+        return cfg.signalPattern().isEmpty() ? count : QString("%1 (%2)").arg(cfg.signalPattern(), count);
+    }
     if (names.isEmpty() && usesMessage())
     {
         const MessageRef msg = cfg.messageRef();
@@ -385,7 +391,7 @@ bool DashWidget::isMissing() const
 QStringList DashWidget::types()
 {
     return {"value", "gauge", "bar", "indicator", "graph", "stats", "table", "dtclist", "eventlog",
-            "rawmessage", "msgrate", "flags"};
+            "rawmessage", "msgrate", "flags", "cells", "xy", "timeline", "histogram"};
 }
 
 QString DashWidget::typeName(const QString &type)
@@ -402,6 +408,10 @@ QString DashWidget::typeName(const QString &type)
     if (type == "rawmessage") return tr("Raw Message");
     if (type == "msgrate") return tr("Message Rate");
     if (type == "flags") return tr("Bit Flags");
+    if (type == "cells") return tr("Cell Grid");
+    if (type == "xy") return tr("XY Plot");
+    if (type == "timeline") return tr("State Timeline");
+    if (type == "histogram") return tr("Histogram");
     return type;
 }
 
@@ -418,7 +428,21 @@ QSize DashWidget::defaultSize(const QString &type)
     if (type == "rawmessage") return QSize(6, 4);
     if (type == "msgrate") return QSize(3, 3);
     if (type == "flags") return QSize(4, 2);
+    if (type == "cells") return QSize(8, 4);
+    if (type == "xy") return QSize(5, 4);
+    if (type == "timeline") return QSize(8, 3);
+    if (type == "histogram") return QSize(4, 3);
     return QSize(3, 2);
+}
+
+bool DashWidget::keepsHistory(const QString &type)
+{
+    return type == "graph" || type == "stats" || type == "xy" || type == "timeline" || type == "histogram";
+}
+
+bool DashWidget::takesSignalList(const QString &type)
+{
+    return type == "graph" || type == "table" || type == "flags" || type == "cells" || type == "xy" || type == "timeline";
 }
 
 DashWidget *DashWidget::create(const DashWidgetConfig &config, SignalHub *hub, QWidget *parent)
@@ -434,6 +458,10 @@ DashWidget *DashWidget::create(const DashWidgetConfig &config, SignalHub *hub, Q
     if (config.type == "rawmessage") return new RawMessageWidget(config, hub, parent);
     if (config.type == "msgrate") return new MessageRateWidget(config, hub, parent);
     if (config.type == "flags") return new BitFlagsWidget(config, hub, parent);
+    if (config.type == "cells") return new CellGridWidget(config, hub, parent);
+    if (config.type == "xy") return new XYPlotWidget(config, hub, parent);
+    if (config.type == "timeline") return new TimelineWidget(config, hub, parent);
+    if (config.type == "histogram") return new HistogramWidget(config, hub, parent);
     //value, and unknown types (from a newer version) so the file keeps them on save
     return new ValueWidget(config, hub, parent);
 }

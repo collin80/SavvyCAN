@@ -87,6 +87,8 @@ public:
     static QStringList types();
     static QString typeName(const QString &type);
     static QSize defaultSize(const QString &type); //in cells
+    static bool keepsHistory(const QString &type); //shows values over time: the hub keeps them for it
+    static bool takesSignalList(const QString &type); //several signals (graph, table, ...), not one
 
 signals:
     void propertiesRequested(DashWidget *widget);

@@ -256,6 +256,7 @@ set(TEST_SOURCES_DASHBOARD
     ../dashboard/dashlayout.cpp
     ../dashboard/dashpanels.cpp
     ../dashboard/dashre.cpp
+    ../dashboard/dashanalysis.cpp
     ../dashboard/messagepickerdialog.cpp
     ../dashboard/dashwidget.cpp
     ../dashboard/dashwidgetdialog.cpp

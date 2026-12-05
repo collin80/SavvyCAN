@@ -62,6 +62,8 @@ public:
     void setMessage(const MessageRef &ref);
     MessageRef currentMessage() const;
     void setSeenMessages(const QList<MessageRef> &list) { seenMessages = list; }
+    //cell grid: fill the signal list with every signal matching a pattern; how many matched
+    int applyPattern(const QString &pattern);
 
 public slots:
     void accept() override;
@@ -102,6 +104,11 @@ private:
     QPlainTextEdit *labelsEdit;
     QCheckBox *activeLowCheck;
     QSpinBox *columnsSpin;
+    QLineEdit *patternEdit;
+    QLabel *patternLabel;
+    QCheckBox *xRangeAuto;
+    QDoubleSpinBox *xMinSpin, *xMaxSpin;
+    QDoubleSpinBox *binSpin;
     QListWidget *signalList;
     QSpinBox *secondsSpin;
     QComboBox *busBox;

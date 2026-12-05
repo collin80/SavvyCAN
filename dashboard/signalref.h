@@ -63,6 +63,16 @@ struct MessageRef
 
 size_t qHash(const MessageRef &ref, size_t seed = 0);
 
+//Signals by pattern, for widgets that show many alike (a battery's cell voltages): "Cell_V_*" matches signal names
+//in every loaded file and message, "BMS_Cells.*" every signal of a message (* and ? wildcards, case ignored).
+//Sorted by the numbers in their names, so Cell_V_2 comes before Cell_V_10.
+QList<SignalRef> matchSignals(const QString &pattern, DBCHandler *handler);
+//a pattern that finds a signal and its siblings: the last number in its name made a wildcard
+//("Cell_V_12" -> "Cell_V_*"), or every signal of its message when the name has no number
+QString patternFor(const SignalRef &ref);
+bool naturalLess(const QString &a, const QString &b); //"Cell2" < "Cell10"
+int nameNumber(const QString &name);                  //the last number in a name; -1 if none
+
 struct ResolvedSignal
 {
     DBCFile *file = nullptr;

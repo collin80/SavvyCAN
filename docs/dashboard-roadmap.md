@@ -25,8 +25,9 @@ playback graph fix.
 | 5c: DTC polling in the OBD-II Poller | Merged: #31 → `43c5a5b` (2026-12-05). Fork Build CI passed (Linux, Windows, unit tests). Not yet tried on a car |
 | 5d: UDS DTC polling (in the OBD-II Poller, normal addressing) | Merged: #32 → `85e2b7c` (2026-12-05). Fork Build CI passed (Linux, Windows, unit tests). Not yet tried on a car |
 | 5e-5f: J1939/KWP2000, clearing | Planned (2026-12-04), section 5 |
-| 6a: raw message, message rate and bit flags widgets; "message missing" trigger | Built on `dashboard-phase6a-re` (2026-12-05, from `fork-ci` `85e2b7c`): `TestDashboard` 110/110 under ASan/UBSan; not yet tried with a live bus |
-| 6b-6c: cell grid, XY plot, state timeline, histogram; label, sparkline, several needles, compass | Planned (2026-12-04), section 5 |
+| 6a: raw message, message rate and bit flags widgets; "message missing" trigger | Merged: #33 → `3f28a31` (2026-12-05). 110/110 under ASan/UBSan; Fork Build CI passed (Linux, Windows, unit tests). Not yet tried with a live bus |
+| 6b: cell grid, XY plot, state timeline, histogram | Built on `dashboard-phase6b-analysis` (2026-12-05, from `fork-ci` `3f28a31`): `TestDashboard` 119/119 under ASan/UBSan; not yet tried with a live bus |
+| 6c: label, sparkline, several needles, compass | Planned (2026-12-04), section 5 |
 | 7: controls that send frames | Not planned: written up in section 5 for a decision after phase 5 (question 10) |
 
 ---
@@ -499,7 +500,7 @@ The widgets suggested alongside phase 5, in three parts by how much new plumbing
 Add menu entry, a type in the properties dialog, a `.sdash` type name, help text and tests. Question 5 can add to
 or trim this list.
 
-#### 6a: reverse-engineering widgets (`dashboard-phase6a-re`, built 2026-12-05)
+#### 6a: reverse-engineering widgets (`dashboard-phase6a-re`, merged 2026-12-05 as #33)
 
 These look at messages rather than DBC signals, so the hub gets **raw message subscriptions**: a message (ID and
 bus) instead of a `SignalRef`. For each, the hub keeps the latest payload, the one before it, when each bit last
@@ -544,7 +545,7 @@ works whether or not any DBC describes it, which matters most on an unknown bus.
   painting at several sizes (64-byte CAN FD too); the picker, Properties rows and the trigger dialog; the window
   (add, flash, save and reopen, removal). A screenshot, `dashboard-re.png`.
 
-#### 6b: analysis widgets (`dashboard-phase6b-analysis`)
+#### 6b: analysis widgets (`dashboard-phase6b-analysis`, built 2026-12-05)
 
 These need nothing new in the hub beyond the history it keeps already.
 
@@ -565,6 +566,32 @@ These need nothing new in the hub beyond the history it keeps already.
   width, with the current value marked. For temperature, speed or current distributions.
 - Tests: pattern matching and sorting, cell statistics, XY pairing and trail trimming, timeline bands from history,
   histogram bins, each widget painted, settings round trip.
+
+**As built (2026-12-05):**
+
+- All four are drawn with QPainter in `dashboard/dashanalysis.*`, not QCustomPlot: a trail whose segments fade
+  one by one, and bands with labels inside, are simpler to draw directly, and nothing needs QCustomPlot's zoom.
+- **Patterns** (`matchSignals` in `signalref.*`): `Signal`, or `Message.Signal` split at the last dot, with `*` and
+  `?`, case ignored, over every loaded file and message; sorted naturally by signal name (then message). A pattern
+  from one signal (`patternFor`) turns its last number into `*`, or is `Message.*` when it has none. The grid keeps
+  the pattern (`"pattern"`) and the explicit list it gave, so a reopened file shows the same cells even if a DBC
+  changes; Find in Properties expands it again. Multiplexed values aren't expanded separately: each multiplexed
+  signal in the DBC is one cell.
+- **Cell grid:** min (blue outline), max (red), average and spread; bars fitted to the values seen (min − ½ spread to
+  max + ¼ spread) unless a range is set; cells per row fitted (cells a little taller than wide) or set
+  (`"columns"`). Its title is the pattern and the cell count. It keeps no history.
+- **XY plot:** the two histories merged by frame time, a frame changing both giving one point; trail of
+  `"seconds"` (10 by default), older segments fainter; newest point red with its values; fixed X (`"xMin"`,
+  `"xMax"`) and Y (`"min"`, `"max"`) ranges or fitted. Reviewing shows the trail up to the moment.
+- **State timeline:** equal consecutive values merge into a band; labels from the value table (raw value worked
+  back through factor and offset) or the number; zone colours or a 10-colour palette by value; the axis in seconds
+  from now; a click reviews that moment (not in edit mode).
+- **Histogram:** bins fitted (√n bins, 5 to 40, a 1/2/5 width, no finer than the signal's step and a whole number of
+  steps, centred on values when one step wide) or a set width (`"binWidth"`), at most 200 bins.
+- Tests: `TestDashboard` 119 (9 more): pattern matching, natural sort and patterns from a signal; cell statistics,
+  bar range and columns; XY pairing, trail trimming, ranges and review; timeline bands, labels, colours, clipping,
+  review and a click; histogram bin widths and bins; the Properties rows and settings round trip; the window (add,
+  drop, save and reopen). A screenshot, `dashboard-analysis.png`.
 
 #### 6c: smaller additions (`dashboard-phase6c-polish`)
 
@@ -672,8 +699,9 @@ In order:
    in Docker" and done. Anything found becomes a fix PR into `fork-ci`.
 2. **Phase 5:** 5a to 5d merged. Next, try them on a car: the OBD-II Poller reading codes, with the dashboard's
    DTC list and a DTC trigger watching. Then 5e (J1939, KWP2000) and 5f (clearing).
-3. **Phase 6:** 6a (raw message, message rate, bit flags, "message missing") built; try it on a live bus (press
-   buttons with a Raw Message open, pull an ECU's fuse with a Message Rate open). Then 6b and 6c.
+3. **Phase 6:** 6a (raw message, message rate, bit flags, "message missing") merged and 6b (cell grid, XY plot,
+   state timeline, histogram) built; try them on a live bus (press buttons with a Raw Message open, pull an ECU's
+   fuse with a Message Rate open, watch a pack's cells on a Cell Grid). Then 6c.
 4. **Decide on phase 7** (question 10). Nothing in it gets built without that decision.
 5. **Tidy up:** delete the merged branches `dashboard-phase1`, `dashboard-phase2-widgets`,
    `dashboard-phase3-layout` and `dashboard-phase4` (GitHub and local), and the dashboard worktree.

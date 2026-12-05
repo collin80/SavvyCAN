@@ -92,6 +92,12 @@ void DashWidgetConfig::setMessageRef(const MessageRef &ref)
     else extra.remove("message");
 }
 
+void DashWidgetConfig::setSignalPattern(const QString &pattern)
+{
+    if (pattern.trimmed().isEmpty()) extra.remove("pattern");
+    else extra["pattern"] = pattern.trimmed();
+}
+
 QStringList DashWidgetConfig::bitLabels() const
 {
     QStringList labels;

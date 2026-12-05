@@ -76,7 +76,7 @@ struct DashWidgetConfig
     void setShowDtcEvents(bool on) { extra["dtcEvents"] = on; }
     int windowSeconds() const
     {
-        const int fallback = type == "stats" ? 60 : type == "msgrate" ? 10 : 30;
+        const int fallback = type == "stats" || type == "histogram" ? 60 : type == "msgrate" || type == "xy" ? 10 : 30;
         return std::clamp(extra.value("seconds").toInt(fallback), 1, 3600);
     }
     void setWindowSeconds(int s) { extra["seconds"] = std::clamp(s, 1, 3600); }
@@ -96,7 +96,19 @@ struct DashWidgetConfig
     void setMissingPeriods(int n) { extra["missingPeriods"] = std::clamp(n, 1, 100); }
     int expectedMs() const { return std::clamp(extra.value("expectedMs").toInt(0), 0, 3600000); }
     void setExpectedMs(int ms) { extra["expectedMs"] = std::clamp(ms, 0, 3600000); }
-    //bit flags: a label per bit or signal (empty: from the DBC), lit when 0, lamps per row (0: fitted)
+    //cell grid: the pattern its signals were picked by ("Cell_V_*", "BMS_Cells.*"); empty: picked one by one
+    QString signalPattern() const { return extra.value("pattern").toString(); }
+    void setSignalPattern(const QString &pattern);
+    //XY plot: the X axis range (the Y axis uses the range above); fitted to the points without one
+    bool hasXRange() const { return extra.contains("xMin") && extra.contains("xMax"); }
+    double xRangeMin() const { return extra.value("xMin").toDouble(0.0); }
+    double xRangeMax() const { return extra.value("xMax").toDouble(100.0); }
+    void setXRange(double min, double max) { extra["xMin"] = min; extra["xMax"] = max; }
+    void clearXRange() { extra.remove("xMin"); extra.remove("xMax"); }
+    //histogram: width of each bin; 0 fits them to the values
+    double binWidth() const { return std::max(0.0, extra.value("binWidth").toDouble(0.0)); }
+    void setBinWidth(double w) { if (w > 0.0) extra["binWidth"] = w; else extra.remove("binWidth"); }
+    //bit flags: a label per bit or signal (empty: from the DBC), lit when 0, lamps per row (0: fitted; cell grid too)
     QStringList bitLabels() const;
     void setBitLabels(const QStringList &labels);
     bool activeLow() const { return extra.value("activeLow").toBool(false); }
