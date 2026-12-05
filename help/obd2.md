@@ -8,8 +8,9 @@ battery voltage and so on) over and over, and shows the answers. The requests an
 like any other traffic, so a log saved while polling holds them next to whatever else was captured, for example
 another bus you're logging at the same time.
 
-The poller only reads. It sends nothing but Mode 01 (current data), Mode 09 (vehicle information) and trouble code
-(Mode 03, 07 and 0A) requests: it never clears fault codes or sends anything that changes the vehicle.
+The poller only reads. It sends nothing but Mode 01 (current data), Mode 09 (vehicle information), trouble code
+(Mode 03, 07 and 0A) requests, and UDS ReadDTCInformation (19 02) to the UDS ECUs you list: it never clears fault
+codes or sends anything that changes the vehicle.
 
 
 Before You Start
@@ -69,7 +70,16 @@ in the ECUs.
 The poller never clears trouble codes (Mode 04). The replies are in the capture like everything else, so the
 Dashboard's DTC List (see the Dashboard help) shows the same codes, and its triggers can act when one appears.
 
-Save Poll Set... keeps whether DTCs are read while polling, and how often.
+**UDS ECUs:** ECUs that don't answer OBD-II requests, or have more codes than OBD-II shows, can be read with UDS.
+Click **Add UDS ECU** and give its name, request ID and reply ID in hex (for example 7A0 and 7A8; 29-bit IDs work
+too). Their codes are read with ReadDTCInformation by status mask (19 02) at the same times as the OBD-II ECUs', and
+show in the same list with their failure type (P0301-1C) and status in words (failing now, pending, confirmed,
+warning lamp). A UDS code counts as present while it's failing, pending or confirmed. **Status mask** is sent with
+the request: FF (the default) reports every code the ECU has stored, 09 only those failing now or confirmed. An ECU
+that refuses 19 02 is named under the list and not asked again. Only normal addressing works for now: ECUs that put
+an address byte before the data (extended addressing, as BMW uses) can't be read yet.
+
+Save Poll Set... keeps whether DTCs are read while polling, how often, the UDS ECUs and the status mask.
 
 Poll Sets
 =========

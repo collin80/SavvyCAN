@@ -14,6 +14,7 @@
 #include <QJsonDocument>
 #include <QKeyEvent>
 #include <QLabel>
+#include <QLineEdit>
 #include <QMessageBox>
 #include <QPushButton>
 #include <QSettings>
@@ -224,10 +225,54 @@ void Obd2Window::buildLayout(int numBuses)
     dtcLayout->addLayout(dtcControls);
     dtcLayout->addWidget(dtcTableWidget, 1);
     dtcLayout->addWidget(lblDtcStatus);
-    QLabel *dtcNote = new QLabel(tr("Stored codes (Mode 03), pending codes (07) and permanent codes (0A), read only. "
+    QLabel *dtcNote = new QLabel(tr("Stored codes (Mode 03), pending codes (07) and permanent codes (0A) from the "
+                                     "OBD-II ECUs found, and 19 02 from the UDS ECUs listed, read only. "
                                      "Codes aren't cleared from here."));
     dtcNote->setWordWrap(true);
     dtcNote->setStyleSheet("color: gray;");
+    //UDS ECUs: their DTCs come from ReadDTCInformation (19 02), asked of each at its own request ID
+    udsTableWidget = new QTableWidget(0, 3);
+    udsTableWidget->setObjectName("udsTable");
+    udsTableWidget->setHorizontalHeaderLabels({tr("UDS ECU"), tr("Request ID"), tr("Reply ID")});
+    udsTableWidget->verticalHeader()->hide();
+    udsTableWidget->verticalHeader()->setDefaultSectionSize(udsTableWidget->fontMetrics().height() + 6);
+    udsTableWidget->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
+    udsTableWidget->setMaximumHeight(udsTableWidget->fontMetrics().height() * 7);
+    udsTableWidget->setToolTip(tr("Other ECUs to read DTCs from with UDS (19 02), each by its own request and reply "
+                                     "IDs in hex, such as 7A0 and 7A8. Normal addressing only."));
+    QPushButton *addUds = new QPushButton(tr("Add UDS ECU"));
+    QPushButton *removeUds = new QPushButton(tr("Remove"));
+    udsMaskEdit = new QLineEdit("FF");
+    udsMaskEdit->setObjectName("udsMaskEdit");
+    udsMaskEdit->setMaximumWidth(udsMaskEdit->fontMetrics().horizontalAdvance("MMMM"));
+    udsMaskEdit->setToolTip(tr("The DTC status mask sent with 19 02, in hex: FF reports every code the ECU has stored, "
+                               "09 only those failing now or confirmed"));
+    QHBoxLayout *udsButtons = new QHBoxLayout;
+    udsButtons->addWidget(addUds);
+    udsButtons->addWidget(removeUds);
+    udsButtons->addSpacing(16);
+    udsButtons->addWidget(new QLabel(tr("Status mask:")));
+    udsButtons->addWidget(udsMaskEdit);
+    udsButtons->addStretch(1);
+    dtcLayout->addWidget(udsTableWidget);
+    dtcLayout->addLayout(udsButtons);
+    connect(addUds, &QPushButton::clicked, this, [this]() {
+        updatingUds = true;
+        const int row = udsTableWidget->rowCount();
+        udsTableWidget->insertRow(row);
+        for (int c = 0; c < 3; c++) udsTableWidget->setItem(row, c, new QTableWidgetItem);
+        updatingUds = false;
+        udsTableWidget->setCurrentCell(row, 0);
+        udsTableWidget->editItem(udsTableWidget->item(row, 0));
+    });
+    connect(removeUds, &QPushButton::clicked, this, [this]() {
+        const int row = udsTableWidget->currentRow();
+        if (row < 0) return;
+        udsTableWidget->removeRow(row);
+        udsEcusChanged();
+    });
+    connect(udsTableWidget, &QTableWidget::itemChanged, this, [this]() { if (!updatingUds) udsEcusChanged(); });
+    connect(udsMaskEdit, &QLineEdit::editingFinished, this, &Obd2Window::udsEcusChanged);
     dtcLayout->addWidget(dtcNote);
 
     tabs = new QTabWidget;
@@ -400,6 +445,12 @@ QString Obd2Window::ecuText(quint32 ecuReplyId) const
     if (ecuReplyId == 0)
         return tr("All (%1)").arg(addressingMode() == Obd2Poller::Addressing::Standard11Bit ? QString("0x7DF")
                                                                                             : QString("0x18DB33F1"));
+    for (int r = 0; r < udsTableWidget->rowCount(); r++) //a UDS ECU listed with a name
+    {
+        QTableWidgetItem *reply = udsTableWidget->item(r, 2), *name = udsTableWidget->item(r, 0);
+        if (reply && name && !name->text().trimmed().isEmpty() && reply->text().toUInt(nullptr, 16) == ecuReplyId)
+            return QString("%1 (%2)").arg(name->text().trimmed(), hex(ecuReplyId, ecuReplyId > 0x7FF ? 8 : 3));
+    }
     return hex(ecuReplyId, ecuReplyId > 0x7FF ? 8 : 3);
 }
 
@@ -744,6 +795,17 @@ QJsonObject Obd2Window::pollSetToJson() const
     json["maxRequestRate"] = spinRate->value();
     json["items"] = items;
     json["dtcIntervalMs"] = ckDtcPolling->isChecked() ? spinDtcSeconds->value() * 1000 : 0;
+    QJsonArray uds;
+    for (const Obd2Poller::UdsEcu &ecu : udsEcus())
+    {
+        QJsonObject o;
+        o["name"] = ecu.name;
+        o["request"] = hex(ecu.requestId, ecu.requestId > 0x7FF ? 8 : 3);
+        o["reply"] = hex(ecu.replyId, ecu.replyId > 0x7FF ? 8 : 3);
+        uds.append(o);
+    }
+    if (!uds.isEmpty()) json["udsEcus"] = uds;
+    json["udsStatusMask"] = hex(udsMaskEdit->text().toUInt(nullptr, 16) & 0xFF, 2);
     return json;
 }
 
@@ -778,6 +840,18 @@ bool Obd2Window::pollSetFromJson(const QJsonObject &json, QString *error)
     if (json.contains("maxRequestRate")) spinRate->setValue(json["maxRequestRate"].toInt());
     const int dtcMs = json["dtcIntervalMs"].toInt(0);
     setDtcPolling(dtcMs > 0, dtcMs > 0 ? qMax(1, dtcMs / 1000) : spinDtcSeconds->value());
+    QList<Obd2Poller::UdsEcu> uds;
+    for (const QJsonValue &value : json["udsEcus"].toArray())
+    {
+        const QJsonObject o = value.toObject();
+        Obd2Poller::UdsEcu ecu;
+        ecu.name = o["name"].toString();
+        ecu.requestId = o["request"].toString().toUInt(nullptr, 0);
+        ecu.replyId = o["reply"].toString().toUInt(nullptr, 0);
+        uds.append(ecu);
+    }
+    udsMaskEdit->setText(json.contains("udsStatusMask") ? json["udsStatusMask"].toString().mid(2) : QString("FF"));
+    setUdsEcus(uds);
 
     updatingTable = true;
     for (int row = 0; row < pidTable->rowCount(); row++) pidTable->item(row, COL_POLL)->setCheckState(Qt::Unchecked);
@@ -892,9 +966,9 @@ void Obd2Window::dtcSettingsChanged()
 
 void Obd2Window::readDtcs()
 {
-    if (state.ecus.isEmpty())
+    if (state.ecus.isEmpty() && udsEcus().isEmpty())
     {
-        lblDtcStatus->setText(tr("Discover the ECUs first: DTCs are asked of each ECU found."));
+        lblDtcStatus->setText(tr("Discover the ECUs first, or list UDS ECUs: DTCs are asked of each ECU."));
         return;
     }
     lblDtcStatus->setText(tr("Reading DTCs..."));
@@ -934,7 +1008,8 @@ void Obd2Window::dtcsRead(quint32 ecuReplyId, const QByteArray &payload)
         }
         it->last = now;
         it->count++;
-        it->present = true;
+        it->dtc.status = dtc.status;
+        it->present = dtc.kind != DtcDecode::Kind::Uds || DtcDecode::udsIsActive(dtc.status);
     }
     rebuildDtcTable();
 }
@@ -954,7 +1029,10 @@ void Obd2Window::rebuildDtcTable()
     for (int r = 0; r < sorted.size(); r++)
     {
         const DtcRow &row = sorted[r];
-        const QStringList texts = {ecuText(row.ecu), row.dtc.text(), DtcDecode::kindName(row.dtc.kind),
+        QString kind = DtcDecode::kindName(row.dtc.kind);
+        if (row.dtc.kind == DtcDecode::Kind::Uds && row.dtc.status != 0)
+            kind += ": " + DtcDecode::udsStatusText(row.dtc.status);
+        const QStringList texts = {ecuText(row.ecu), row.dtc.text(), kind,
                                    row.present ? tr("yes") : tr("cleared"), QString::number(row.count),
                                    row.first.toString("HH:mm:ss"), row.last.toString("HH:mm:ss")};
         for (int c = 0; c < texts.size(); c++)
@@ -985,6 +1063,8 @@ void Obd2Window::updateDtcStatus()
         if (ecu.unsupportedServices.contains(OBD2::PERMANENT_DTCS)) modes << tr("permanent (0A)");
         if (!modes.isEmpty()) refused << tr("%1 doesn't report %2 codes").arg(ecuText(ecu.replyId), modes.join(", "));
     }
+    for (quint32 id : state.udsRefused) refused << tr("%1 doesn't support 19 02").arg(ecuText(id));
+    refused.sort();
     if (!refused.isEmpty()) text += " " + refused.join("; ") + ".";
     lblDtcStatus->setText(text);
 }
@@ -992,4 +1072,95 @@ void Obd2Window::updateDtcStatus()
 QString Obd2Window::dtcStatusText() const
 {
     return lblDtcStatus->text();
+}
+
+// ---------- UDS ECUs ----------
+
+void Obd2Window::setUdsEcus(const QList<Obd2Poller::UdsEcu> &ecus)
+{
+    updatingUds = true;
+    udsTableWidget->setRowCount(ecus.size());
+    for (int r = 0; r < ecus.size(); r++)
+    {
+        const Obd2Poller::UdsEcu &ecu = ecus[r];
+        udsTableWidget->setItem(r, 0, new QTableWidgetItem(ecu.name));
+        udsTableWidget->setItem(r, 1, new QTableWidgetItem(QString::number(ecu.requestId, 16).toUpper()));
+        udsTableWidget->setItem(r, 2, new QTableWidgetItem(QString::number(ecu.replyId, 16).toUpper()));
+    }
+    updatingUds = false;
+    udsEcusChanged();
+}
+
+QList<Obd2Poller::UdsEcu> Obd2Window::udsEcus() const
+{
+    QList<Obd2Poller::UdsEcu> list;
+    for (int r = 0; r < udsTableWidget->rowCount(); r++)
+    {
+        auto text = [this, r](int c) {
+            QTableWidgetItem *item = udsTableWidget->item(r, c);
+            return item ? item->text().trimmed() : QString();
+        };
+        bool okRequest = false, okReply = false;
+        QString request = text(1), reply = text(2);
+        if (request.startsWith("0x", Qt::CaseInsensitive)) request = request.mid(2);
+        if (reply.startsWith("0x", Qt::CaseInsensitive)) reply = reply.mid(2);
+        Obd2Poller::UdsEcu ecu;
+        ecu.name = text(0);
+        ecu.requestId = request.toUInt(&okRequest, 16);
+        ecu.replyId = reply.toUInt(&okReply, 16);
+        if (!okRequest || !okReply || ecu.requestId == 0 || ecu.replyId == 0 || ecu.requestId == ecu.replyId
+            || ecu.requestId > 0x1FFFFFFF || ecu.replyId > 0x1FFFFFFF)
+            continue;
+        bool taken = false;
+        for (const Obd2Poller::UdsEcu &other : list) taken = taken || other.replyId == ecu.replyId;
+        if (!taken) list.append(ecu);
+    }
+    return list;
+}
+
+void Obd2Window::udsEcusChanged()
+{
+    //say which rows can't be used, so a typo doesn't just quietly do nothing
+    QStringList problems;
+
+    QSet<QString> replies;
+    for (int r = 0; r < udsTableWidget->rowCount(); r++)
+    {
+        auto text = [this, r](int c) {
+            QTableWidgetItem *item = udsTableWidget->item(r, c);
+            return item ? item->text().trimmed() : QString();
+        };
+        if (text(1).isEmpty() && text(2).isEmpty()) continue; //still being filled in
+        QString request = text(1), reply = text(2);
+        if (request.startsWith("0x", Qt::CaseInsensitive)) request = request.mid(2);
+        if (reply.startsWith("0x", Qt::CaseInsensitive)) reply = reply.mid(2);
+        bool okRequest = false, okReply = false;
+        const uint requestId = request.toUInt(&okRequest, 16), replyId = reply.toUInt(&okReply, 16);
+        const QString which = text(0).isEmpty() ? tr("Row %1").arg(r + 1) : text(0);
+        if (!okRequest || !okReply || requestId == 0 || replyId == 0 || requestId > 0x1FFFFFFF || replyId > 0x1FFFFFFF)
+            problems << tr("%1: the IDs must be in hex, such as 7A0 and 7A8").arg(which);
+        else if (requestId == replyId) problems << tr("%1: the request and reply IDs must differ").arg(which);
+        else if (replies.contains(reply.toUpper())) problems << tr("%1: another UDS ECU has that reply ID").arg(which);
+        else
+        {
+            replies.insert(reply.toUpper());
+        }
+    }
+    bool okMask = false;
+    const uint mask = udsMaskEdit->text().trimmed().toUInt(&okMask, 16);
+    if (!okMask || mask > 0xFF)
+    {
+        problems << tr("The status mask must be one byte in hex, such as FF");
+        udsMaskEdit->setText("FF");
+    }
+    udsError = problems.join("; ");
+    if (!udsError.isEmpty()) lblDtcStatus->setText(udsError + ".");
+
+    const QList<Obd2Poller::UdsEcu> ecus = udsEcus();
+    const quint8 statusMask = quint8(udsMaskEdit->text().toUInt(nullptr, 16) & 0xFF);
+    call([p = poller, ecus, statusMask]() {
+        p->setUdsStatusMask(statusMask);
+        p->setUdsEcus(ecus);
+    });
+
 }

@@ -4,6 +4,7 @@
 #include <QJsonArray>
 #include <QPushButton>
 #include <QJsonDocument>
+#include <QLineEdit>
 #include <QTableWidget>
 #include <QTemporaryDir>
 #include "isotp_handler.h"
@@ -42,6 +43,7 @@ private slots:
     void testPollerInItsOwnThread();
     void testDiscoveryWithTheCarsAnswers();
     void testDtcTab();
+    void testUdsEcus();
     void testScreenshot();
 
 signals:
@@ -645,6 +647,70 @@ void TestObd2Window::testDtcTab()
     QCOMPARE(t->rowCount(), 1);
     window->findChild<QComboBox *>("busCombo")->setCurrentIndex(1);
     QCOMPARE(t->rowCount(), 0);
+}
+
+
+// UDS ECUs in the DTCs tab: listed by request and reply ID, read with 19 02, named in the list, kept in poll sets
+void TestObd2Window::testUdsEcus()
+{
+    window->setUdsEcus({{0x7A0, 0x7A8, "Gateway"}});
+    QCOMPARE(window->obd2Poller()->udsEcus().size(), 1);
+    QVERIFY(window->udsEcuError().isEmpty());
+
+    window->readDtcs(); //no discovery needed for a UDS ECU
+    QCOMPARE(sentFrames.back().frameId(), 0x7A0u);
+    QCOMPARE(sentFrames.back().payload(), QByteArray::fromHex("031902FFAAAAAAAA"));
+    receive(0x7A8, "075902FF03011C2F"); //P0301-1C: failing now, pending, confirmed
+    QTableWidget *t = window->dtcTable();
+    QCOMPARE(t->rowCount(), 1);
+    QCOMPARE(t->item(0, Obd2Window::DTC_COL_ECU)->text(), QString("Gateway (0x7A8)"));
+    QCOMPARE(t->item(0, Obd2Window::DTC_COL_CODE)->text(), QString("P0301-1C"));
+    QVERIFY(t->item(0, Obd2Window::DTC_COL_KIND)->text().startsWith("UDS: failing now"));
+    QCOMPARE(t->item(0, Obd2Window::DTC_COL_PRESENT)->text(), QString("yes"));
+
+    //the code no longer failing or confirmed: listed, but not present
+    advance(50);
+    window->readDtcs();
+    receive(0x7A8, "075902FF03011C20");
+    QCOMPARE(t->item(0, Obd2Window::DTC_COL_PRESENT)->text(), QString("cleared"));
+
+    //an ECU that refuses is named
+    advance(50);
+    window->readDtcs();
+    receive(0x7A8, "037F1911");
+    QVERIFY(window->dtcStatusText().contains("Gateway (0x7A8) doesn't support 19 02"));
+
+    //rows that can't be used are named, and left out
+    QTableWidget *u = window->udsTable();
+    u->setRowCount(2);
+    u->setItem(1, 0, new QTableWidgetItem("Typo"));
+    u->setItem(1, 1, new QTableWidgetItem("zz"));
+    u->setItem(1, 2, new QTableWidgetItem("7B8"));
+    QVERIFY(window->udsEcuError().contains("Typo"));
+    QCOMPARE(window->udsEcus().size(), 1);
+    u->item(1, 1)->setText("7B8");
+    QVERIFY(window->udsEcuError().contains("differ"));
+    u->item(1, 1)->setText("0x7B0");
+    QVERIFY(window->udsEcuError().isEmpty());
+    QCOMPARE(window->obd2Poller()->udsEcus().size(), 2);
+
+    //poll sets keep them, and the status mask
+    window->findChild<QLineEdit *>("udsMaskEdit")->setText("09");
+    window->setUdsEcus(window->udsEcus()); //what editing the mask then leaving it does
+    QJsonObject json = window->pollSetToJson();
+    QCOMPARE(json["udsEcus"].toArray().size(), 2);
+    QCOMPARE(json["udsStatusMask"].toString(), QString("0x09"));
+    window->setUdsEcus({});
+    QCOMPARE(window->obd2Poller()->udsEcus().size(), 0);
+    QVERIFY(window->pollSetFromJson(json));
+    QCOMPARE(window->udsEcus().size(), 2);
+    QCOMPARE(window->udsEcus().first().name, QString("Gateway"));
+    QCOMPARE(window->obd2Poller()->udsStatusMask(), quint8(0x09));
+    json.remove("udsEcus");
+    json.remove("udsStatusMask");
+    QVERIFY(window->pollSetFromJson(json)); //an older poll set: none
+    QVERIFY(window->udsEcus().isEmpty());
+    QCOMPARE(window->obd2Poller()->udsStatusMask(), quint8(0xFF));
 }
 
 QTEST_MAIN(TestObd2Window)

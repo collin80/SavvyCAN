@@ -13,6 +13,7 @@
 class QCheckBox;
 class QComboBox;
 class QLabel;
+class QLineEdit;
 class QPushButton;
 class QSpinBox;
 class QTableWidget;
@@ -112,6 +113,11 @@ public:
     QString dtcStatusText() const;
     //what the DTCs tab's "Read DTCs while polling" box and its seconds do
     void setDtcPolling(bool on, int seconds = 5);
+    //the DTCs tab's UDS ECUs (19 02); udsEcuError() says why a row was left out
+    void setUdsEcus(const QList<Obd2Poller::UdsEcu> &ecus);
+    QList<Obd2Poller::UdsEcu> udsEcus() const;
+    QString udsEcuError() const { return udsError; }
+    QTableWidget *udsTable() const { return udsTableWidget; }
     bool isDtcPolling() const;
 
 public slots:
@@ -146,6 +152,7 @@ private slots:
     void stateUpdated(const Obd2Poller::State &newState);
     void dtcsRead(quint32 ecuReplyId, const QByteArray &payload);
     void dtcSettingsChanged();
+    void udsEcusChanged();
 
 private:
     struct RowKey
@@ -208,6 +215,10 @@ private:
     QPushButton *btnClearDtcs;
     QTableWidget *dtcTableWidget;
     QLabel *lblDtcStatus;
+    QTableWidget *udsTableWidget;
+    QLineEdit *udsMaskEdit;
+    QString udsError;
+    bool updatingUds = false;
     struct DtcRow
     {
         quint32 ecu = 0;

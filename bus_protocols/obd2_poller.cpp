@@ -42,15 +42,28 @@ Obd2Poller::Obd2Poller(ISOTP_HANDLER *isotp, Clock clock, QObject *parent)
 Obd2Poller::~Obd2Poller()
 {
     disconnect(isotpConnection);
-    if (frameFilterHook && filterRegistered) frameFilterHook(filterBus, filterId, filterMask, false);
+    if (frameFilterHook)
+        for (const Filter &f : registeredFilters) frameFilterHook(f.bus, f.id, f.mask, false);
 }
 
 void Obd2Poller::setFrameFilterHook(FrameFilterHook hook)
 {
-    if (frameFilterHook && filterRegistered) frameFilterHook(filterBus, filterId, filterMask, false);
-    filterRegistered = false;
+    if (frameFilterHook)
+        for (const Filter &f : registeredFilters) frameFilterHook(f.bus, f.id, f.mask, false);
+    registeredFilters.clear();
     frameFilterHook = hook;
     refreshFrameFilter();
+}
+
+//The replies the poller listens for: the OBD-II reply IDs, then each UDS ECU's reply ID
+QList<Obd2Poller::Filter> Obd2Poller::replyFilters() const
+{
+    QList<Filter> list;
+    if (addressMode == Addressing::Standard11Bit) list.append({busNum, REPLY_BASE_11BIT, REPLY_MASK_11BIT});
+    else list.append({busNum, REPLY_BASE_29BIT, REPLY_MASK_29BIT});
+    for (const UdsEcu &ecu : udsList)
+        list.append({busNum, ecu.replyId, ecu.replyId > 0x7FF ? 0x1FFFFFFFu : 0x7FFu});
+    return list;
 }
 
 //Registered again on every discovery, start and request too, since a connection opened after the poller was made
@@ -58,12 +71,9 @@ void Obd2Poller::setFrameFilterHook(FrameFilterHook hook)
 void Obd2Poller::refreshFrameFilter()
 {
     if (!frameFilterHook) return;
-    if (filterRegistered) frameFilterHook(filterBus, filterId, filterMask, false);
-    filterBus = busNum;
-    filterId = (addressMode == Addressing::Standard11Bit) ? REPLY_BASE_11BIT : REPLY_BASE_29BIT;
-    filterMask = (addressMode == Addressing::Standard11Bit) ? REPLY_MASK_11BIT : REPLY_MASK_29BIT;
-    frameFilterHook(filterBus, filterId, filterMask, true);
-    filterRegistered = true;
+    for (const Filter &f : registeredFilters) frameFilterHook(f.bus, f.id, f.mask, false);
+    registeredFilters = replyFilters();
+    for (const Filter &f : registeredFilters) frameFilterHook(f.bus, f.id, f.mask, true);
 }
 
 void Obd2Poller::gotTargettedFrame(const CommFrame &frame)
@@ -79,6 +89,7 @@ Obd2Poller::State Obd2Poller::state() const
     s.running = running;
     s.discovering = discovering;
     s.ecus = ecuList;
+    s.udsRefused = udsRefused;
     s.stats = statistics;
     return s;
 }
@@ -94,9 +105,8 @@ void Obd2Poller::configureHandler()
     isotp->clearAllFilters();
     isotp->setProcessAll(false);
     isotp->setExtendedAddressing(false);
-    if (addressMode == Addressing::Standard11Bit) isotp->addFilter(busNum, REPLY_BASE_11BIT, REPLY_MASK_11BIT);
-    else isotp->addFilter(busNum, REPLY_BASE_29BIT, REPLY_MASK_29BIT);
-    isotp->setFlowCtrl(true); //Mode 09 replies span several frames
+    for (const Filter &f : replyFilters()) isotp->addFilter(f.bus, f.id, f.mask);
+    isotp->setFlowCtrl(true); //Mode 09 replies and replies with many DTCs span several frames
     isotp->setReception(true);
     refreshFrameFilter();
 }
@@ -106,6 +116,7 @@ void Obd2Poller::reset()
     queue.clear();
     ecuList.clear();
     bitmapsAsked.clear();
+    udsRefused.clear();
     outstanding = Outstanding();
     discovering = false;
 }
@@ -164,15 +175,55 @@ void Obd2Poller::queueDtcRequests()
             if (!queued) queue.append({ecu.replyId, payload, Kind::Dtc});
         }
     }
+    //and the UDS ECUs listed, with ReadDTCInformation by status mask
+    const QByteArray uds = QByteArray::fromRawData("\x19\x02", 2) + char(udsMask);
+    for (const UdsEcu &ecu : udsList)
+    {
+        if (udsRefused.contains(ecu.replyId)) continue;
+        bool queued = false;
+        for (const Request &req : queue) queued = queued || (req.kind == Kind::UdsDtc && req.ecuReplyId == ecu.replyId);
+        if (!queued) queue.append({ecu.replyId, uds, Kind::UdsDtc, ecu.requestId});
+    }
 }
 
 bool Obd2Poller::readDtcs()
 {
-    if (ecuList.isEmpty()) return false;
+    if (ecuList.isEmpty() && udsList.isEmpty()) return false;
     queueDtcRequests();
     refreshFrameFilter();
     service();
     return true;
+}
+
+void Obd2Poller::setUdsEcus(const QList<UdsEcu> &list)
+{
+    udsList.clear();
+    for (const UdsEcu &ecu : list)
+    {
+        //one ECU per reply ID, and never a request ID that is someone's reply ID (it would hear itself)
+        if (ecu.replyId == 0 || ecu.requestId == 0 || ecu.requestId == ecu.replyId) continue;
+        if (ecu.replyId > 0x1FFFFFFF || ecu.requestId > 0x1FFFFFFF) continue;
+        bool taken = false;
+        for (const UdsEcu &other : udsList) taken = taken || other.replyId == ecu.replyId;
+        if (!taken) udsList.append(ecu);
+    }
+    udsRefused.clear();
+    for (int i = queue.size() - 1; i >= 0; i--)
+        if (queue[i].kind == Kind::UdsDtc) queue.removeAt(i); //for ECUs that may not be listed any more
+    configureHandler();
+    publish();
+}
+
+bool Obd2Poller::isUdsDtcRequest(const QByteArray &payload)
+{
+    return payload.size() == 3 && quint8(payload[0]) == 0x19 && quint8(payload[1]) == 0x02;
+}
+
+bool Obd2Poller::isUdsReplyId(quint32 id) const
+{
+    for (const UdsEcu &ecu : udsList)
+        if (ecu.replyId == id) return true;
+    return false;
 }
 
 void Obd2Poller::setPollList(const QList<PollItem> &items)
@@ -185,8 +236,8 @@ void Obd2Poller::setPollList(const QList<PollItem> &items)
 
 bool Obd2Poller::isServiceAllowed(quint8 service)
 {
-    //Read-only services only: current data (01), DTCs (03, 07, 0A) and vehicle information (09). Never clear
-    //DTCs (04), control devices (08) or anything UDS.
+    //Read-only OBD-II services only: current data (01), DTCs (03, 07, 0A) and vehicle information (09). Never clear
+    //DTCs (04) or control devices (08). (The one UDS request, 19 02, is checked apart: isUdsDtcRequest.)
     return service == OBD2::SHOW_CURRENT_DATA || service == OBD2::SHOW_STORED_DTCS
         || service == OBD2::SHOW_PENDING_DTCS || service == OBD2::VEHICLE_INFO || service == OBD2::PERMANENT_DTCS;
 }
@@ -341,8 +392,12 @@ int Obd2Poller::nextDuePollItem(qint64 now) const
 
 bool Obd2Poller::sendRequest(const Request &req, qint64 now)
 {
-    //checked again here so nothing that bypasses request() can send a writing service
-    if (req.payload.isEmpty() || !isServiceAllowed(static_cast<quint8>(req.payload[0]))) return false;
+    //checked again here so nothing that bypasses request() can send a writing service: an OBD-II read, or 19 02 to a
+    //UDS ECU the user listed, at its own request ID
+    if (req.payload.isEmpty()) return false;
+    const bool uds = req.kind == Kind::UdsDtc;
+    if (uds && !(isUdsDtcRequest(req.payload) && isUdsReplyId(req.ecuReplyId) && req.requestId != 0)) return false;
+    if (!uds && !isServiceAllowed(static_cast<quint8>(req.payload[0]))) return false;
 
     outstanding.active = true;
     outstanding.request = req;
@@ -352,7 +407,8 @@ bool Obd2Poller::sendRequest(const Request &req, qint64 now)
     lastSendTime = now;
     statistics.requests++;
 
-    isotp->sendISOTPFrame(busNum, static_cast<int>(requestIdFor(req.ecuReplyId)), req.payload);
+    const quint32 to = uds ? req.requestId : requestIdFor(req.ecuReplyId);
+    isotp->sendISOTPFrame(busNum, static_cast<int>(to), req.payload);
     emit statsChanged();
     publish();
     return true;
@@ -415,12 +471,13 @@ void Obd2Poller::gotISOTPMessage(const ISOTP_MESSAGE &msg)
     if (!msg.isReceived()) return; //our own requests coming back
     if (msg.getBus() != busNum) return;
     quint32 id = msg.frameId();
-    if (!isReplyId(id)) return;
+    const bool obd = isReplyId(id);
+    if (!obd && !isUdsReplyId(id)) return;
     QByteArray payload = msg.payload();
     if (payload.isEmpty()) return;
 
     qint64 now = clock();
-    ecuFor(id);
+    if (obd) ecuFor(id); //a UDS ECU isn't an OBD-II ECU to poll PIDs from
     emit replyReceived(id, payload);
 
     quint8 replyService = static_cast<quint8>(payload[0]);
@@ -439,7 +496,8 @@ void Obd2Poller::gotISOTPMessage(const ISOTP_MESSAGE &msg)
         }
         else if (replyService == OBD2::SHOW_STORED_DTCS + OBD2::POSITIVE_REPLY_OFFSET
                  || replyService == OBD2::SHOW_PENDING_DTCS + OBD2::POSITIVE_REPLY_OFFSET
-                 || replyService == OBD2::PERMANENT_DTCS + OBD2::POSITIVE_REPLY_OFFSET)
+                 || replyService == OBD2::PERMANENT_DTCS + OBD2::POSITIVE_REPLY_OFFSET
+                 || (replyService == 0x59 && payload.size() >= 2 && quint8(payload[1]) == 0x02)) //UDS 19 02
         {
             emit dtcsRead(id, payload);
         }
@@ -535,6 +593,13 @@ void Obd2Poller::handleNegative(quint32 ecuReplyId, const QByteArray &payload, q
                  || code == NRC_REQUEST_OUT_OF_RANGE))
     {
         ecuFor(ecuReplyId).unsupportedServices.insert(service);
+        publish();
+    }
+    else if (service == 0x19 && outstanding.request.kind == Kind::UdsDtc
+             && (code == NRC_SERVICE_NOT_SUPPORTED || code == NRC_SUB_FUNCTION_NOT_SUPPORTED
+                 || code == NRC_REQUEST_OUT_OF_RANGE || code == 0x7E || code == 0x7F)) //or not in this session
+    {
+        udsRefused.insert(ecuReplyId);
         publish();
     }
 

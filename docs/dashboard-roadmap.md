@@ -22,8 +22,9 @@ playback graph fix.
 | Hardware and Windows checks | Not done: no phase has been tried with a live bus, and phases 1, 2 and 4 haven't been tried on Windows by hand (section 7) |
 | 5a: DTC decoding, tracker and DTC list (OBD-II and UDS) | Merged: #29 → `1a2cfa7` (2026-12-04). 91/91; Fork Build CI passed (Linux, Windows, unit tests). Not yet tried with real DTC replies |
 | 5b: triggers, alerts and the event log | Merged: #30 → `cf8aff3` (2026-12-04). 98/98; Fork Build CI passed (Linux, Windows, unit tests). Not yet tried with a live bus |
-| 5c: DTC polling in the OBD-II Poller | Built on `obd2-dtc-polling` (2026-12-05, from `fork-ci` `cf8aff3`): `TestObd2Poller` 29/29, `TestObd2Window` 27/27 under ASan/UBSan; not yet tried on a car |
-| 5d-5f: UDS polling, J1939/KWP2000, clearing | Planned (2026-12-04), section 5 |
+| 5c: DTC polling in the OBD-II Poller | Merged: #31 → `43c5a5b` (2026-12-05). Fork Build CI passed (Linux, Windows, unit tests). Not yet tried on a car |
+| 5d: UDS DTC polling (in the OBD-II Poller, normal addressing) | Built on `obd2-uds-dtcs` (2026-12-05, from `fork-ci` `43c5a5b`): `TestObd2Poller` 31/31, `TestObd2Window` 28/28 under ASan/UBSan; not yet tried on a car |
+| 5e-5f: J1939/KWP2000, clearing | Planned (2026-12-04), section 5 |
 | 6: widget pack (6a raw message, message rate, bit flags; 6b cell grid, XY plot, state timeline, histogram; 6c label, sparkline, several needles, compass) | Planned (2026-12-04), section 5; after phase 5 |
 | 7: controls that send frames | Not planned: written up in section 5 for a decision after phase 5 (question 10) |
 
@@ -298,7 +299,7 @@ Planned as optional items depending on section 8; all were built.
   Signal, errors, renames); derived signals saved, reopened, renamed and deleted in the window. A fourth
   screenshot, `dashboard-phase4.png`.
 
-### Phase 5: DTCs and triggers (5a and 5b merged, 5c built; 5d-5f planned)
+### Phase 5: DTCs and triggers (5a, 5b and 5c merged, 5d built; 5e-5f planned)
 
 Two features that feed each other: the dashboard lists the diagnostic trouble codes (DTCs) it sees, and triggers
 react when a condition becomes true, "a new DTC" being one condition. Each part is its own branch and PR into
@@ -409,7 +410,7 @@ the dashboard picks them up with no link between the two.
   going by itself, a broken trigger in the status line, save and reopen); Find in Log and the dialog (results, review,
   every error); the event log (items, filters, Properties, a real click). A screenshot, `dashboard-triggers.png`.
 
-#### 5c: DTC polling in the OBD-II Poller (`obd2-dtc-polling`, built 2026-12-05)
+#### 5c: DTC polling in the OBD-II Poller (`obd2-dtc-polling`, merged 2026-12-05)
 
 - `Obd2Poller::isServiceAllowed` adds **Mode 03, 07 and 0A**, which are read-only. Mode 04 (clear) stays
   refused, with its test kept. This changes a decision in `docs/obd2-roadmap.md` ("Mode 01 and 09 only"), which
@@ -441,12 +442,36 @@ the dashboard picks them up with no link between the two.
   discovery, codes present and cleared, a refused mode named, polling with only DTCs, poll sets old and new, the
   list emptied by Clear List and by another bus.
 
-#### 5d (optional): UDS DTC polling
+#### 5d: UDS DTC polling (`obd2-uds-dtcs`, built 2026-12-05)
 
 - ReadDTCInformation `19 02 <mask>` to a list of ECUs the user enters (request and reply IDs, addressing). This is
   read-only, but it is UDS and goes to manufacturer ECUs, so it is a separate, explicit opt-in. Where it lives (the
   OBD-II Poller, or a small DTC poller of its own) is decided after 5a to 5c. With UDS a focus, it's worth doing
   soon after 5c.
+- **Decided 2026-12-05** (the user): in the **OBD-II Poller**, and **normal addressing only** for now.
+- Built with these choices:
+  - A **UDS ECUs** list in the DTCs tab (name, request ID, reply ID, in hex; 11 or 29-bit) and a **status mask**
+    (FF by default, so every stored code is reported). `Obd2Poller::setUdsEcus()` and `setUdsStatusMask()`. Rows that
+    can't be used (bad hex, the same request and reply ID, a reply ID listed twice) are named under the list and left
+    out. Poll sets keep the list and the mask (`udsEcus`, `udsStatusMask`).
+  - The safety rule gains exactly one UDS request: `isUdsDtcRequest()` allows `19 02 <mask>` and nothing else (not
+    `19 0A`, not `14` clear), sent only to a listed UDS ECU at its own request ID. `request()` (one-off requests)
+    stays OBD-II only.
+  - UDS ECUs are asked with the OBD-II ECUs, after them, once (Read DTCs Now) or every round while polling. Each
+    goes to one ECU, so flow control works: the ISO-TP handler sends it to the last ID it sent from. A refusal
+    (service or sub-function not supported, out of range, or not in this session) puts the ECU's reply ID in
+    `udsRefused`, which the tab names, and it isn't asked again until the list changes.
+  - UDS replies never make an ECU into an OBD-II ECU (no PIDs or OBD modes are sent to it). Each UDS reply ID gets an
+    ISO-TP filter and, in threaded mode, a frame filter of its own after the OBD-II one.
+  - Codes join the same list as P0301-1C with their status in words. They count as present while failing, pending
+    or confirmed, as in the dashboard's DTC list.
+  - **Extended addressing is not supported:** `ISOTP_HANDLER` never writes the address byte when it sends a request
+    or flow control. Adding it changes code the UDS Scanner and scripting share, so it's a follow-up of its own
+    (section 9).
+- Tests: `TestObd2Poller` 31 (2 more): the one UDS request allowed; bad list entries dropped; a two-frame 19 02
+  reply with flow control to the UDS ECU; another mask; a refusal; UDS after OBD-II in a polling round; frame filters
+  per UDS ECU. `TestObd2Window` 28 (1 more): the list read, named rows, status words, present and cleared, a refusal
+  named, bad rows named, poll sets old and new.
 
 #### 5e (later): J1939 and KWP2000 DTCs
 
@@ -619,9 +644,9 @@ In order:
 
 1. **Try it on hardware and on Windows** (section 7). This is the one thing standing between "built and tested
    in Docker" and done. Anything found becomes a fix PR into `fork-ci`.
-2. **Phase 5** in order: 5a (DTC list, merged), 5b (triggers, merged), 5c (DTC polling in the OBD-II Poller, built), 5d (UDS
-   polling), then 5e (J1939, KWP2000) and 5f (clearing). Trying 5a on a car with the OBD-II Poller or UDS Scanner
-   asking for codes would show how real replies look before 5c.
+2. **Phase 5:** 5a (DTC list), 5b (triggers) and 5c (DTC polling in the OBD-II Poller) merged; 5d (UDS DTC
+   polling) built. Next, try them on a car: the OBD-II Poller reading codes, with the dashboard's DTC list and a DTC
+   trigger watching. Then 5e (J1939, KWP2000) and 5f (clearing).
 3. **Phase 6**, the widget pack, after phase 5. Questions 5 and 11 trim it and set its order.
 4. **Decide on phase 7** (question 10). Nothing in it gets built without that decision.
 5. **Tidy up:** delete the merged branches `dashboard-phase1`, `dashboard-phase2-widgets`,
@@ -633,6 +658,9 @@ Follow-ups left out on purpose, each small enough for its own PR if wanted:
 - A click on a dashboard graph moves the main frame list, but not graph or flow windows. Forwarding it would
   mean MainWindow passing its own `sendCenterTimeID` on, which changes how those windows sync with each other.
 - Several Dashboard windows at once (question 4), if one window with pages turns out not to be enough.
+- UDS ECUs with extended addressing (an address byte before the ISO-TP data, as BMW uses) in the OBD-II Poller.
+  `ISOTP_HANDLER` would have to write the address byte on requests and flow control. The UDS Scanner and scripting
+  share that code, so it needs tests of its own.
 - Controls that send frames: written up as phase 7, waiting on a decision (question 10). Triggers in phase 5
   deliberately have no "send a frame" action.
 - Upstream: none of this has been offered to collin80/SavvyCAN yet (FORK-CHANGES.md).

@@ -17,6 +17,7 @@ timeline (Tom-evnut fork). Written against `fork-ci` (2026-10-25). Each phase br
 | 4: generated OBD DBC, graphing and comparison | Done (`obd2-phase4-dbc`): Make DBC..., Graph Polled PIDs, clock warning; `TestObd2Dbc` (also checked with cantools); two graph/DBC bugs fixed |
 | Car test 1 (Astra J 2011, 2026-10-28) | Polling worked (1,371 of 1,371 answered, ECU in 24 ms); poller stalls behind a busy GUI and missing bitmap PIDs in the DBC fixed in `obd2-car-fixes`; to try on the car again |
 | DTC reading (dashboard roadmap 5c) | Built on `obd2-dtc-polling` (2026-12-05): Mode 03/07/0A allowed, read once or every N s while polling, a DTCs tab; `TestObd2Poller` 29/29, `TestObd2Window` 27/27. To check on the car with the next car test |
+| UDS DTC reading (dashboard roadmap 5d) | Built on `obd2-uds-dtcs` (2026-12-05): UDS ECUs listed in the DTCs tab, read with 19 02; normal addressing only; `TestObd2Poller` 31/31, `TestObd2Window` 28/28 |
 | 5: scripting, Mode 22 DID lists, docs | On hold until the car test is repeated |
 
 ---
@@ -27,7 +28,7 @@ timeline (Tom-evnut fork). Written against `fork-ci` (2026-10-25). Each phase br
 |---|---|
 | New feature or an extension | An extension of the existing ISO-TP/UDS stack, with a new poll engine and window. No new connection type, frame type or graph source |
 | How replies are decoded for graphs | A DBC that SavvyCAN generates, attached to the OBD bus. Graphs, the signal viewer and saved logs then work unchanged, and a saved log can be decoded again later |
-| What gets sent | Read-only services only: Mode 01, Mode 09, the DTC reads Mode 03, 07 and 0A (added 2026-12-05 for the dashboard's DTC list, `dashboard-roadmap.md` 5c) and (phase 5) Mode 22. Mode 04 (clear DTCs) and every writing or control service are never sent by the poller; clearing, when it comes (dashboard roadmap 5f), will be a separate, confirmed action |
+| What gets sent | Read-only services only: Mode 01, Mode 09, the DTC reads Mode 03, 07 and 0A (added 2026-12-05 for the dashboard's DTC list, `dashboard-roadmap.md` 5c) UDS ReadDTCInformation by status mask (`19 02 <mask>`) to UDS ECUs the user lists, at their own request IDs (dashboard roadmap 5d), and (phase 5) Mode 22. Mode 04 (clear DTCs) and every writing or control service are never sent by the poller; clearing, when it comes (dashboard roadmap 5f), will be a separate, confirmed action |
 | One PID per request | Yes by default, so every Mode 01 reply fits in one frame and the DBC can decode it. Several PIDs per request (allowed up to 6) is an option for later |
 | Open (needed from the user, section 8) | One adapter with two buses or two adapters; 11-bit or 29-bit OBD on the target cars; whether manufacturer Mode 22 DIDs are needed; the polling rate wanted |
 | Defaults until the user answers (phase 2) | 11-bit addressing (29-bit is a setting); 50 ms reply wait, 5 s after "response pending"; at most 20 requests a second; Mode 01 and 09 only. One adapter or two both work; with two, phase 4's clock warning applies |

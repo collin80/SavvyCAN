@@ -23,9 +23,11 @@
  *   the next goes out when the reply arrives or the wait for it times out, and never faster than the request rate
  *   limit allows.
  * - DTC reading (optional) asks every ECU found for its stored (Mode 03), pending (07) and permanent (0A) codes
- *   every so often while polling, or once on request. Modes an ECU refuses aren't asked of it again.
- * - Only read-only services (Mode 01, 03, 07, 09 and 0A) are ever sent; anything else is refused. Clearing DTCs
- *   (Mode 04) is never sent from here.
+ *   every so often while polling, or once on request. Modes an ECU refuses aren't asked of it again. UDS ECUs the
+ *   user lists (request and reply IDs, normal addressing) are asked with ReadDTCInformation by status mask (19 02)
+ *   at the same times.
+ * - Only read-only requests are ever sent: OBD-II Mode 01, 03, 07, 09 and 0A, and UDS 19 02 to a listed UDS ECU;
+ *   anything else is refused. Clearing DTCs (Mode 04, UDS 14) is never sent from here.
  *
  * The poller sets the ISO-TP handler's filters, flow control and reception, so give it a handler of its own. It
  * doesn't take ownership of the handler. Timing comes from the clock passed in (milliseconds, only differences
@@ -65,6 +67,15 @@ public:
         QSet<quint8> unsupportedServices; //DTC modes (03, 07, 0A) the ECU refused
     };
 
+    //A UDS ECU to read DTCs from: its own request and reply IDs (normal addressing, 11 or 29-bit)
+    struct UdsEcu
+    {
+        quint32 requestId = 0;
+        quint32 replyId = 0;
+        QString name;
+        bool operator==(const UdsEcu &o) const { return requestId == o.requestId && replyId == o.replyId && name == o.name; }
+    };
+
     struct Stats
     {
         int requests = 0;
@@ -80,6 +91,7 @@ public:
         bool running = false;
         bool discovering = false;
         QList<Ecu> ecus;
+        QSet<quint32> udsRefused; //reply IDs of the UDS ECUs that refused 19 02
         Stats stats;
     };
 
@@ -106,6 +118,11 @@ public:
     //While polling, ask every ECU found for its DTCs this often (ms); 0 doesn't
     void setDtcInterval(int ms);
     int dtcInterval() const { return dtcIntervalMs; }
+    //UDS ECUs whose DTCs are read with 19 02 along with the OBD-II ECUs' (an ECU listed twice by reply ID: the first)
+    void setUdsEcus(const QList<UdsEcu> &list);
+    const QList<UdsEcu> &udsEcus() const { return udsList; }
+    void setUdsStatusMask(quint8 mask) { udsMask = mask; } //the 19 02 status mask: FF reports every code stored
+    quint8 udsStatusMask() const { return udsMask; }
 
     const QList<Ecu> &ecus() const { return ecuList; }
     const Stats &stats() const { return statistics; }
@@ -114,16 +131,19 @@ public:
     State state() const;
 
     static bool isServiceAllowed(quint8 service);
+    //the one UDS request the poller sends: ReadDTCInformation, report DTCs by status mask (19 02 <mask>)
+    static bool isUdsDtcRequest(const QByteArray &payload);
     quint32 functionalRequestId() const;
     quint32 requestIdFor(quint32 ecuReplyId) const;
-    bool isReplyId(quint32 id) const;
+    bool isReplyId(quint32 id) const;    //an OBD-II reply ID
+    bool isUdsReplyId(quint32 id) const; //a listed UDS ECU's reply ID
 
     void discover();
     void start();
     void stop();
     //Mode 09 VIN from one ECU (its reply spans several frames, so it can't go to all ECUs at once)
     bool readVin(quint32 ecuReplyId);
-    //Mode 03, 07 and 0A from every ECU found, once; false when none has been found yet
+    //Mode 03, 07 and 0A from every ECU found, and 19 02 from every UDS ECU listed, once; false when there are none
     bool readDtcs();
     //One request outside the poll list, sent before the next poll; false for a service that isn't read-only
     bool request(quint32 ecuReplyId, const QByteArray &payload);
@@ -139,7 +159,7 @@ signals:
     void pidUpdated(quint32 ecuReplyId, quint8 pid, const QByteArray &data, const QList<OBD2::Value> &values);
     void pidUnsupported(quint32 ecuReplyId, quint8 pid);
     void vehicleInfoRead(quint32 ecuReplyId, quint8 pid, const QString &text);
-    void dtcsRead(quint32 ecuReplyId, const QByteArray &payload); //a positive Mode 03, 07 or 0A reply, whole
+    void dtcsRead(quint32 ecuReplyId, const QByteArray &payload); //a positive Mode 03, 07, 0A or UDS 19 02 reply, whole
     void requestTimedOut(quint32 ecuReplyId, const QByteArray &request);
     void negativeReply(quint32 ecuReplyId, quint8 service, quint8 code);
     void replyReceived(quint32 ecuReplyId, const QByteArray &payload); //every reply, positive or negative
@@ -147,13 +167,20 @@ signals:
     void stateChanged(const Obd2Poller::State &state);
 
 private:
-    enum class Kind { Discovery, Bitmap, Poll, OneOff, Dtc };
+    enum class Kind { Discovery, Bitmap, Poll, OneOff, Dtc, UdsDtc };
 
     struct Request
     {
         quint32 ecuReplyId;
         QByteArray payload;
         Kind kind;
+        quint32 requestId = 0; //a UDS ECU's own; 0: worked out from the reply ID (OBD-II)
+    };
+    struct Filter
+    {
+        int bus;
+        quint32 id;
+        quint32 mask;
     };
 
     struct Outstanding
@@ -188,10 +215,8 @@ private:
     QTimer timer;
     QMetaObject::Connection isotpConnection;
     FrameFilterHook frameFilterHook;
-    bool filterRegistered = false;
-    int filterBus = 0;
-    quint32 filterId = 0;
-    quint32 filterMask = 0;
+    QList<Filter> registeredFilters; //through the hook: the OBD-II replies, then each UDS ECU's
+    QList<Filter> replyFilters() const;
 
     int busNum = 0;
     Addressing addressMode = Addressing::Standard11Bit;
@@ -200,6 +225,9 @@ private:
     int maxRequestRate = DEFAULT_MAX_REQUEST_RATE;
     int dtcIntervalMs = 0;
     qint64 nextDtcDue = 0;
+    QList<UdsEcu> udsList;
+    quint8 udsMask = 0xFF;
+    QSet<quint32> udsRefused; //reply IDs of UDS ECUs that refused 19 02: not asked again
 
     QList<PollItem> pollList;
     QVector<qint64> nextDue;    //per poll item: when it may be sent again

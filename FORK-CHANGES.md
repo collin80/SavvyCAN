@@ -23,7 +23,8 @@ README notice again (`e56f5a3`); they stay on `fork-ci` only.
 | Signal dashboard, phase 4: its own Dashboard menu, derived signals (formulas), log review at the time cursor, fast updates, statistic and table widgets | `dashboard-phase4`, merged as `a3432ca` (#27) | not offered yet |
 | Signal dashboard, phase 5a: a DTC list of the trouble codes in OBD-II (Mode 03/07/0A) and UDS (19 02) replies, with descriptions from a CSV | `dashboard-phase5a-dtc`, merged as `1a2cfa7` (#29) | not offered yet |
 | Signal dashboard, phase 5b: triggers (a formula or a DTC appearing) that alert, flash, mark the log, switch page, snapshot or start/stop logging; an event log; Find in Log | `dashboard-phase5b-triggers`, merged as `cf8aff3` (#30) | not offered yet |
-| OBD-II Poller reads trouble codes: Mode 03/07/0A (read-only) once or while polling, in a new DTCs tab; still never clears them | `obd2-dtc-polling` | not offered yet |
+| OBD-II Poller reads trouble codes: Mode 03/07/0A (read-only) once or while polling, in a new DTCs tab; still never clears them | `obd2-dtc-polling`, merged as `43c5a5b` (#31) | not offered yet |
+| OBD-II Poller reads UDS trouble codes: ReadDTCInformation (19 02) from UDS ECUs the user lists, in the DTCs tab (normal addressing) | `obd2-uds-dtcs` | not offered yet |
 | This file and the README notice | `fork-ci` only | removed upstream (`e56f5a3`) |
 
 **Builds:** every push to `fork-ci` builds a Linux x64 AppImage and a Windows x64 package. Download them from the
@@ -161,6 +162,19 @@ LilyGO T-2CAN-FD hardware.
 ---
 
 ## Change log
+
+### 2026-12-05: OBD-II Poller reads UDS trouble codes (`obd2-uds-dtcs`, dashboard phase 5d)
+
+- **UDS ECUs** in the OBD-II Poller's DTCs tab: name, request ID and reply ID (hex, 11 or 29-bit). Their codes
+  are read with ReadDTCInformation by status mask (19 02, mask FF by default) along with the OBD-II ECUs', once
+  or while polling, and join the same list with their failure type (P0301-1C) and status in words. An ECU
+  that refuses is named and not asked again; rows that can't be used are named. Poll sets keep the list.
+- The safety rule gains exactly one UDS request, `19 02 <mask>`, sent only to a listed ECU at its own request
+  ID. Clearing (Mode 04, UDS 14) and everything else UDS are still refused.
+- Normal addressing only: extended addressing (BMW) needs the ISO-TP handler to send the address byte, a
+  follow-up.
+- **Checked:** `TestObd2Poller` 31 and `TestObd2Window` 28 tests under AddressSanitizer and UBSan, in the
+  `savvycan-test:qt6.10` image. Help page and both roadmaps updated. Not yet tried on a car.
 
 ### 2026-12-05: OBD-II Poller reads trouble codes (`obd2-dtc-polling`, dashboard phase 5c)
 
