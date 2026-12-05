@@ -22,7 +22,10 @@
  * - Polling takes the poll list in turn, weighted by each item's interval, with one request outstanding at a time:
  *   the next goes out when the reply arrives or the wait for it times out, and never faster than the request rate
  *   limit allows.
- * - Only read-only services (Mode 01 and Mode 09) are ever sent; anything else is refused.
+ * - DTC reading (optional) asks every ECU found for its stored (Mode 03), pending (07) and permanent (0A) codes
+ *   every so often while polling, or once on request. Modes an ECU refuses aren't asked of it again.
+ * - Only read-only services (Mode 01, 03, 07, 09 and 0A) are ever sent; anything else is refused. Clearing DTCs
+ *   (Mode 04) is never sent from here.
  *
  * The poller sets the ISO-TP handler's filters, flow control and reception, so give it a handler of its own. It
  * doesn't take ownership of the handler. Timing comes from the clock passed in (milliseconds, only differences
@@ -59,6 +62,7 @@ public:
         quint32 replyId;
         QList<quint8> supportedPids;    //from the bitmaps, without the bitmap PIDs themselves
         QSet<quint8> unsupportedPids;   //PIDs the ECU refused with a negative reply
+        QSet<quint8> unsupportedServices; //DTC modes (03, 07, 0A) the ECU refused
     };
 
     struct Stats
@@ -99,6 +103,9 @@ public:
     void setMaxRequestRate(int perSecond);
     void setPollList(const QList<PollItem> &items);
     void setFrameFilterHook(FrameFilterHook hook);
+    //While polling, ask every ECU found for its DTCs this often (ms); 0 doesn't
+    void setDtcInterval(int ms);
+    int dtcInterval() const { return dtcIntervalMs; }
 
     const QList<Ecu> &ecus() const { return ecuList; }
     const Stats &stats() const { return statistics; }
@@ -116,6 +123,8 @@ public:
     void stop();
     //Mode 09 VIN from one ECU (its reply spans several frames, so it can't go to all ECUs at once)
     bool readVin(quint32 ecuReplyId);
+    //Mode 03, 07 and 0A from every ECU found, once; false when none has been found yet
+    bool readDtcs();
     //One request outside the poll list, sent before the next poll; false for a service that isn't read-only
     bool request(quint32 ecuReplyId, const QByteArray &payload);
 
@@ -130,6 +139,7 @@ signals:
     void pidUpdated(quint32 ecuReplyId, quint8 pid, const QByteArray &data, const QList<OBD2::Value> &values);
     void pidUnsupported(quint32 ecuReplyId, quint8 pid);
     void vehicleInfoRead(quint32 ecuReplyId, quint8 pid, const QString &text);
+    void dtcsRead(quint32 ecuReplyId, const QByteArray &payload); //a positive Mode 03, 07 or 0A reply, whole
     void requestTimedOut(quint32 ecuReplyId, const QByteArray &request);
     void negativeReply(quint32 ecuReplyId, quint8 service, quint8 code);
     void replyReceived(quint32 ecuReplyId, const QByteArray &payload); //every reply, positive or negative
@@ -137,7 +147,7 @@ signals:
     void stateChanged(const Obd2Poller::State &state);
 
 private:
-    enum class Kind { Discovery, Bitmap, Poll, OneOff };
+    enum class Kind { Discovery, Bitmap, Poll, OneOff, Dtc };
 
     struct Request
     {
@@ -165,6 +175,7 @@ private:
     bool sendRequest(const Request &req, qint64 now);
     void finishOutstanding();
     void checkDiscoveryDone();
+    void queueDtcRequests();
     int nextDuePollItem(qint64 now) const;
     bool rateAllows(qint64 now) const;
     void countReply(qint64 now);
@@ -187,6 +198,8 @@ private:
     int replyTimeoutMs = DEFAULT_REPLY_TIMEOUT_MS;
     int pendingTimeoutMs = DEFAULT_PENDING_TIMEOUT_MS;
     int maxRequestRate = DEFAULT_MAX_REQUEST_RATE;
+    int dtcIntervalMs = 0;
+    qint64 nextDtcDue = 0;
 
     QList<PollItem> pollList;
     QVector<qint64> nextDue;    //per poll item: when it may be sent again

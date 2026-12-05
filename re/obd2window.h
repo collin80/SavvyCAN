@@ -7,6 +7,8 @@
 #include <functional>
 
 #include "bus_protocols/obd2_poller.h"
+#include "bus_protocols/dtc_decode.h"
+#include <QDateTime>
 
 class QCheckBox;
 class QComboBox;
@@ -14,11 +16,13 @@ class QLabel;
 class QPushButton;
 class QSpinBox;
 class QTableWidget;
+class QTabWidget;
 
 /*
  * Send Frames > OBD-II Poller: discovers the ECUs on a bus, polls the PIDs ticked in the table and shows their
- * values. The requests and replies go into the capture like any other traffic, so the log holds them next to the
- * other buses.
+ * values. Its DTCs tab reads the ECUs' stored, pending and permanent trouble codes (Mode 03, 07, 0A), once or
+ * every few seconds while polling; it never clears them. The requests and replies go into the capture like any
+ * other traffic, so the log holds them next to the other buses.
  *
  * The window drives an Obd2Poller it's given (and takes ownership of). What it needs from the rest of SavvyCAN
  * comes in through setters, so the unit tests can build it without a MainWindow.
@@ -92,11 +96,31 @@ public:
     QString warningText() const;
     void setPolled(quint32 ecuReplyId, quint8 pid, bool polled, int intervalMs = 0);
 
+    enum DtcColumn
+    {
+        DTC_COL_ECU,
+        DTC_COL_CODE,
+        DTC_COL_KIND,
+        DTC_COL_PRESENT,
+        DTC_COL_TIMES,
+        DTC_COL_FIRST,
+        DTC_COL_LAST,
+        DTC_COL_COUNT
+    };
+    QTableWidget *dtcTable() const { return dtcTableWidget; }
+    QTabWidget *tabWidget() const { return tabs; }
+    QString dtcStatusText() const;
+    //what the DTCs tab's "Read DTCs while polling" box and its seconds do
+    void setDtcPolling(bool on, int seconds = 5);
+    bool isDtcPolling() const;
+
 public slots:
     void discover();
     void startPolling();
     void stopPolling();
     void readVin();
+    void readDtcs();
+    void clearDtcList(); //the list only: nothing is sent
     void graphPolledPids();
 
 protected:
@@ -120,6 +144,8 @@ private slots:
     void loadPollSetDialog();
     void makeDbcDialog();
     void stateUpdated(const Obd2Poller::State &newState);
+    void dtcsRead(quint32 ecuReplyId, const QByteArray &payload);
+    void dtcSettingsChanged();
 
 private:
     struct RowKey
@@ -138,6 +164,8 @@ private:
     void updateWarning();
     QString ecuText(quint32 ecuReplyId) const;
     Obd2Poller::Addressing addressingMode() const;
+    void rebuildDtcTable();
+    void updateDtcStatus();
     int currentBus() const;
     //Runs f on the poller's thread: at once when that's this thread, else queued
     template <typename F> void call(F f) { QMetaObject::invokeMethod(poller, f, Qt::AutoConnection); }
@@ -172,6 +200,24 @@ private:
     QLabel *lblVin;
 
     QHash<RowKey, int> rows;    //table row of each (ECU, PID)
+
+    QTabWidget *tabs;
+    QCheckBox *ckDtcPolling;
+    QSpinBox *spinDtcSeconds;
+    QPushButton *btnReadDtcs;
+    QPushButton *btnClearDtcs;
+    QTableWidget *dtcTableWidget;
+    QLabel *lblDtcStatus;
+    struct DtcRow
+    {
+        quint32 ecu = 0;
+        DtcDecode::Dtc dtc;
+        QDateTime first, last;
+        int count = 0;
+        bool present = false;
+    };
+    QList<DtcRow> dtcRows;
+    QDateTime lastDtcRead;
 };
 
 #endif // OBD2WINDOW_H

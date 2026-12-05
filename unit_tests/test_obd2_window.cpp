@@ -41,6 +41,7 @@ private slots:
     void testClockWarning();
     void testPollerInItsOwnThread();
     void testDiscoveryWithTheCarsAnswers();
+    void testDtcTab();
     void testScreenshot();
 
 signals:
@@ -572,6 +573,78 @@ void TestObd2Window::testScreenshot()
         window->show();
         window->grab().save(dir + "/obd2-window.png");
     }
+}
+
+
+// The DTCs tab: read once, codes listed (present first), a second read clearing one, refused modes named,
+// polling them with the PIDs, poll sets keeping the setting
+void TestObd2Window::testDtcTab()
+{
+    QCOMPARE(window->tabWidget()->count(), 2);
+    window->readDtcs();
+    QVERIFY(window->dtcStatusText().contains("Discover"));
+
+    window->discover();
+    receive(0x7E8, "06410080000000");
+    advance(50);
+    QCOMPARE(window->pollerState().ecus.size(), 1);
+
+    const size_t start = sentFrames.size();
+    window->readDtcs();
+    QCOMPARE(sentFrames.size(), start + 1);
+    QCOMPARE(sentFrames.back().payload(), QByteArray::fromHex("0103AAAAAAAAAAAA"));
+    receive(0x7E8, "06430203010171"); //stored: P0301, P0171
+    advance(50); //the window's rate limit: 20 requests a second
+    receive(0x7E8, "024700");
+    advance(50); //the window's rate limit: 20 requests a second
+    receive(0x7E8, "037F0A11"); //no permanent codes from this ECU
+    QTableWidget *t = window->dtcTable();
+    QCOMPARE(t->rowCount(), 2);
+    QCOMPARE(t->item(0, Obd2Window::DTC_COL_CODE)->text(), QString("P0171"));
+    QCOMPARE(t->item(1, Obd2Window::DTC_COL_CODE)->text(), QString("P0301"));
+    QCOMPARE(t->item(0, Obd2Window::DTC_COL_KIND)->text(), QString("stored"));
+    QCOMPARE(t->item(0, Obd2Window::DTC_COL_PRESENT)->text(), QString("yes"));
+    QVERIFY(window->dtcStatusText().contains("2 DTCs present"));
+    QVERIFY(window->dtcStatusText().contains("permanent (0A)"));
+
+    //read again: P0171 has gone
+    window->readDtcs();
+    receive(0x7E8, "0443010301");
+    QCOMPARE(t->rowCount(), 2);
+    QCOMPARE(t->item(0, Obd2Window::DTC_COL_CODE)->text(), QString("P0301"));
+    QCOMPARE(t->item(0, Obd2Window::DTC_COL_TIMES)->text(), QString("2"));
+    QCOMPARE(t->item(1, Obd2Window::DTC_COL_CODE)->text(), QString("P0171"));
+    QCOMPARE(t->item(1, Obd2Window::DTC_COL_PRESENT)->text(), QString("cleared"));
+    QVERIFY(window->dtcStatusText().contains("1 DTC present"));
+
+    //while polling, with no PIDs ticked: DTCs alone are enough to start
+    window->setDtcPolling(true, 2);
+    QVERIFY(window->isDtcPolling());
+    QCOMPARE(window->obd2Poller()->dtcInterval(), 2000);
+    window->startPolling();
+    QVERIFY(window->obd2Poller()->isRunning());
+    window->stopPolling();
+
+    //poll sets keep it
+    QJsonObject json = window->pollSetToJson();
+    QCOMPARE(json["dtcIntervalMs"].toInt(), 2000);
+    window->setDtcPolling(false);
+    QCOMPARE(window->obd2Poller()->dtcInterval(), 0);
+    QVERIFY(window->pollSetFromJson(json));
+    QVERIFY(window->isDtcPolling());
+    QCOMPARE(window->obd2Poller()->dtcInterval(), 2000);
+    json.remove("dtcIntervalMs"); //an older poll set: off
+    QVERIFY(window->pollSetFromJson(json));
+    QVERIFY(!window->isDtcPolling());
+
+    //the list empties on request, and with another bus
+    window->clearDtcList();
+    QCOMPARE(t->rowCount(), 0);
+    window->readDtcs();
+    receive(0x7E8, "0443010301");
+    QCOMPARE(t->rowCount(), 1);
+    window->findChild<QComboBox *>("busCombo")->setCurrentIndex(1);
+    QCOMPARE(t->rowCount(), 0);
 }
 
 QTEST_MAIN(TestObd2Window)

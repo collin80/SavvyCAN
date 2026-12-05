@@ -22,7 +22,8 @@ README notice again (`e56f5a3`); they stay on `fork-ci` only.
 | Signal dashboard, phase 3: live graphs, pages, drag-and-drop layout editing, a Signals panel to drag from, full screen | `dashboard-phase3-layout`, merged as `931cae0` (#26) | not offered yet |
 | Signal dashboard, phase 4: its own Dashboard menu, derived signals (formulas), log review at the time cursor, fast updates, statistic and table widgets | `dashboard-phase4`, merged as `a3432ca` (#27) | not offered yet |
 | Signal dashboard, phase 5a: a DTC list of the trouble codes in OBD-II (Mode 03/07/0A) and UDS (19 02) replies, with descriptions from a CSV | `dashboard-phase5a-dtc`, merged as `1a2cfa7` (#29) | not offered yet |
-| Signal dashboard, phase 5b: triggers (a formula or a DTC appearing) that alert, flash, mark the log, switch page, snapshot or start/stop logging; an event log; Find in Log | `dashboard-phase5b-triggers` | not offered yet |
+| Signal dashboard, phase 5b: triggers (a formula or a DTC appearing) that alert, flash, mark the log, switch page, snapshot or start/stop logging; an event log; Find in Log | `dashboard-phase5b-triggers`, merged as `cf8aff3` (#30) | not offered yet |
+| OBD-II Poller reads trouble codes: Mode 03/07/0A (read-only) once or while polling, in a new DTCs tab; still never clears them | `obd2-dtc-polling` | not offered yet |
 | This file and the README notice | `fork-ci` only | removed upstream (`e56f5a3`) |
 
 **Builds:** every push to `fork-ci` builds a Linux x64 AppImage and a Windows x64 package. Download them from the
@@ -160,6 +161,19 @@ LilyGO T-2CAN-FD hardware.
 ---
 
 ## Change log
+
+### 2026-12-05: OBD-II Poller reads trouble codes (`obd2-dtc-polling`, dashboard phase 5c)
+
+- The poller's read-only list gains **Mode 03, 07 and 0A** (stored, pending and permanent DTCs). Mode 04
+  (clear DTCs) and every writing or control service are still refused.
+- A **DTCs** tab in Send Frames > OBD-II Poller: **Read DTCs Now**, or **Read DTCs while polling** every N
+  seconds (5 by default). Codes are asked of each ECU found, one at a time (replies of several frames work);
+  each row shows the ECU, code, kind, whether it's still present, times seen, and first and last seen. A mode
+  an ECU refuses is named and not asked again. Clear List empties the list only. Poll sets keep the setting.
+- The replies are in the capture, so the dashboard's DTC List and DTC triggers see them too.
+- **Checked:** `TestObd2Poller` 29 and `TestObd2Window` 27 tests under AddressSanitizer and UBSan, and every
+  unit test program, in the `savvycan-test:qt6.10` image. Help pages and both roadmaps updated. Not yet
+  tried on a car.
 
 ### 2026-12-04: signal dashboard, phase 5b (`dashboard-phase5b-triggers`)
 

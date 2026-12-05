@@ -94,6 +94,7 @@ target_link_libraries(TestObd2Poller
 add_executable(TestObd2Window
     test_obd2_window.cpp
     ../re/obd2window.cpp  # the class under test
+    ../bus_protocols/dtc_decode.cpp
     ../bus_protocols/obd2_poller.cpp
     ../bus_protocols/obd2_dbc.cpp
     ../bus_protocols/obd2_pids.cpp

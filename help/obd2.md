@@ -8,8 +8,8 @@ battery voltage and so on) over and over, and shows the answers. The requests an
 like any other traffic, so a log saved while polling holds them next to whatever else was captured, for example
 another bus you're logging at the same time.
 
-The poller only reads. It sends nothing but Mode 01 (current data) and Mode 09 (vehicle information) requests: it
-never clears fault codes or sends anything that changes the vehicle.
+The poller only reads. It sends nothing but Mode 01 (current data), Mode 09 (vehicle information) and trouble code
+(Mode 03, 07 and 0A) requests: it never clears fault codes or sends anything that changes the vehicle.
 
 
 Before You Start
@@ -48,6 +48,28 @@ manages 10 to 30 answers a second in all, so asking for more PIDs makes each one
 **Refused PIDs:** when an ECU answers that it doesn't support a PID, the Value column says so and that PID isn't
 asked for again from that ECU.
 
+
+Trouble Codes (DTCs)
+====================
+
+The **DTCs** tab reads the diagnostic trouble codes each ECU has: **stored** codes (Mode 03), **pending** codes that
+haven't set the warning lamp yet (Mode 07), and **permanent** codes that only the ECU itself can clear (Mode 0A).
+
+1. Discover the ECUs first: the codes are asked of each ECU found, one at a time, since a reply with many codes takes
+   several frames.
+2. Click **Read DTCs Now** to read them once, or tick **Read DTCs while polling** to read them again every few seconds
+   (5 by default) while Start Polling runs, ahead of the PIDs. With it ticked, polling can run with no PIDs ticked.
+
+Each row is one code from one ECU: its code (P0301, U0100...), kind, whether it's still present, how many reads it
+was in, and when it was first and last seen. A code that's gone from the ECU's latest reply of its kind shows as
+**cleared**. An ECU that doesn't support one of the three modes (older ones often lack Mode 0A) is said so under the
+list, and isn't asked for that mode again. **Clear List** empties the list only: nothing is sent, and the codes stay
+in the ECUs.
+
+The poller never clears trouble codes (Mode 04). The replies are in the capture like everything else, so the
+Dashboard's DTC List (see the Dashboard help) shows the same codes, and its triggers can act when one appears.
+
+Save Poll Set... keeps whether DTCs are read while polling, and how often.
 
 Poll Sets
 =========

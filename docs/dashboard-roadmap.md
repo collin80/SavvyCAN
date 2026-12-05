@@ -21,8 +21,9 @@ playback graph fix.
 | 4: Dashboard menu, log review, derived signals, faster updates, statistic and table widgets | Merged: #27 → `a3432ca` (2026-12-04). 84/84 under ASan/UBSan. Built with defaults for the section 8 questions, which hadn't been answered |
 | Hardware and Windows checks | Not done: no phase has been tried with a live bus, and phases 1, 2 and 4 haven't been tried on Windows by hand (section 7) |
 | 5a: DTC decoding, tracker and DTC list (OBD-II and UDS) | Merged: #29 → `1a2cfa7` (2026-12-04). 91/91; Fork Build CI passed (Linux, Windows, unit tests). Not yet tried with real DTC replies |
-| 5b: triggers, alerts and the event log | Built on `dashboard-phase5b-triggers` (2026-12-04, from `fork-ci` `1a2cfa7`): `TestDashboard` 98/98 under ASan/UBSan; not yet tried on Windows or with a live bus |
-| 5c-5f: DTC polling in the OBD-II Poller, UDS polling, J1939/KWP2000, clearing | Planned (2026-12-04), section 5 |
+| 5b: triggers, alerts and the event log | Merged: #30 → `cf8aff3` (2026-12-04). 98/98; Fork Build CI passed (Linux, Windows, unit tests). Not yet tried with a live bus |
+| 5c: DTC polling in the OBD-II Poller | Built on `obd2-dtc-polling` (2026-12-05, from `fork-ci` `cf8aff3`): `TestObd2Poller` 29/29, `TestObd2Window` 27/27 under ASan/UBSan; not yet tried on a car |
+| 5d-5f: UDS polling, J1939/KWP2000, clearing | Planned (2026-12-04), section 5 |
 | 6: widget pack (6a raw message, message rate, bit flags; 6b cell grid, XY plot, state timeline, histogram; 6c label, sparkline, several needles, compass) | Planned (2026-12-04), section 5; after phase 5 |
 | 7: controls that send frames | Not planned: written up in section 5 for a decision after phase 5 (question 10) |
 
@@ -297,7 +298,7 @@ Planned as optional items depending on section 8; all were built.
   Signal, errors, renames); derived signals saved, reopened, renamed and deleted in the window. A fourth
   screenshot, `dashboard-phase4.png`.
 
-### Phase 5: DTCs and triggers (5a merged, 5b built, 2026-12-04; the rest planned)
+### Phase 5: DTCs and triggers (5a and 5b merged, 5c built; 5d-5f planned)
 
 Two features that feed each other: the dashboard lists the diagnostic trouble codes (DTCs) it sees, and triggers
 react when a condition becomes true, "a new DTC" being one condition. Each part is its own branch and PR into
@@ -349,7 +350,7 @@ the dashboard picks them up with no link between the two.
   descriptions, a real click reviewing the right moment, save and reopen, a bad file, the settings dialog). A
   screenshot, `dashboard-dtc.png`.
 
-#### 5b: triggers, alerts and the event log (`dashboard-phase5b-triggers`, built 2026-12-04)
+#### 5b: triggers, alerts and the event log (`dashboard-phase5b-triggers`, merged 2026-12-04)
 
 - **A trigger** has a name, a condition and one or more actions, saved in the `.sdash` file (`triggers`).
   - Condition: a formula, as for derived signals (`Pack_Temp > 55 && Contactor == 1`), using the same parser
@@ -408,7 +409,7 @@ the dashboard picks them up with no link between the two.
   going by itself, a broken trigger in the status line, save and reopen); Find in Log and the dialog (results, review,
   every error); the event log (items, filters, Properties, a real click). A screenshot, `dashboard-triggers.png`.
 
-#### 5c: DTC polling in the OBD-II Poller (`obd2-dtc-polling`)
+#### 5c: DTC polling in the OBD-II Poller (`obd2-dtc-polling`, built 2026-12-05)
 
 - `Obd2Poller::isServiceAllowed` adds **Mode 03, 07 and 0A**, which are read-only. Mode 04 (clear) stays
   refused, with its test kept. This changes a decision in `docs/obd2-roadmap.md` ("Mode 01 and 09 only"), which
@@ -420,6 +421,25 @@ the dashboard picks them up with no link between the two.
   same car test would check it.
 - Tests: the allowlist (03/07/0A allowed, 04 still refused); DTC items scheduled at their interval among PID polls;
   replies decoded into the tab; a multi-frame Mode 03 reply.
+- **Built 2026-12-05**, with these choices:
+  - The DTC requests aren't items in the poll list. `Obd2Poller::setDtcInterval(ms)` queues Mode 03, 07 and 0A for
+    each ECU found, every `ms` while polling (at once when polling starts), ahead of the PIDs like discovery and
+    one-off requests. `readDtcs()` does the same once, without polling. Requests go to each ECU on its own, never
+    to all, because a reply with many codes spans several frames and flow control goes to one ECU.
+  - A mode an ECU refuses (service or sub-function not supported, request out of range) goes into the ECU's
+    `unsupportedServices` and isn't asked of it again until the next discovery. The tab names it, so a missing kind
+    isn't read as "no codes".
+  - The poller hands whole positive replies out through `dtcsRead(ecu, payload)`; the window decodes them with
+    `dtc_decode`, so the poller itself stays free of DTC formats.
+  - The DTCs tab (ECU, code, kind, present, times, first and last seen by the clock) sits next to a PIDs tab. Its
+    controls: Read DTCs while polling every N s (off by default), Read DTCs Now, and Clear List, which empties the
+    list only. Poll sets save the setting (`dtcIntervalMs`); older ones load with it off. With it ticked, polling
+    can start with no PIDs ticked.
+- Tests: `TestObd2Poller` 29 (2 more): the allowlist; a polling round to two ECUs in order, with a four-code reply
+  in two frames and its flow control; a refused mode left out of the next round; rounds stopping when turned off;
+  reading once without polling, and Mode 04 still refused. `TestObd2Window` 27 (1 more): the tab before and after
+  discovery, codes present and cleared, a refused mode named, polling with only DTCs, poll sets old and new, the
+  list emptied by Clear List and by another bus.
 
 #### 5d (optional): UDS DTC polling
 
@@ -599,7 +619,7 @@ In order:
 
 1. **Try it on hardware and on Windows** (section 7). This is the one thing standing between "built and tested
    in Docker" and done. Anything found becomes a fix PR into `fork-ci`.
-2. **Phase 5** in order: 5a (DTC list, merged), 5b (triggers, built), 5c (DTC polling in the OBD-II Poller), 5d (UDS
+2. **Phase 5** in order: 5a (DTC list, merged), 5b (triggers, merged), 5c (DTC polling in the OBD-II Poller, built), 5d (UDS
    polling), then 5e (J1939, KWP2000) and 5f (clearing). Trying 5a on a car with the OBD-II Poller or UDS Scanner
    asking for codes would show how real replies look before 5c.
 3. **Phase 6**, the widget pack, after phase 5. Questions 5 and 11 trim it and set its order.

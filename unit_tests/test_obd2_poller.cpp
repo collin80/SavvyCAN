@@ -35,6 +35,8 @@ private slots:
     void testRunsInItsOwnThread();
     void testDiscoveryWithTheCarsAnswers();
     void testLateBitmapAnswer();
+    void testDtcPolling();
+    void testReadDtcsOnce();
 
 signals:
     void framesReceived(void*, const QVector<CommFrame>& frames);
@@ -109,7 +111,7 @@ void TestObd2Poller::testRequestIds()
     QVERIFY(!poller->isReplyId(0x7E8));
 }
 
-// The safety list: nothing but Mode 01 and Mode 09 ever goes out
+// The safety list: nothing but Mode 01, 09 and the DTC reads 03, 07, 0A ever goes out; never 04 (clear DTCs)
 void TestObd2Poller::testOnlyReadOnlyServices()
 {
     QVERIFY(!poller->request(0x7E8, QByteArray::fromHex("04")));     //clear DTCs
@@ -123,7 +125,7 @@ void TestObd2Poller::testOnlyReadOnlyServices()
     QVERIFY(sentFrames.empty());
 
     for (int s = 0; s < 256; s++)
-        QCOMPARE(Obd2Poller::isServiceAllowed(quint8(s)), s == 0x01 || s == 0x09);
+        QCOMPARE(Obd2Poller::isServiceAllowed(quint8(s)), s == 0x01 || s == 0x03 || s == 0x07 || s == 0x09 || s == 0x0A);
 
     QVERIFY(poller->request(0x7E8, QByteArray::fromHex("010C")));
     QCOMPARE(sentFrames.size(), 1u);
@@ -678,6 +680,111 @@ void TestObd2Poller::testLateBitmapAnswer()
     advance(10);
     QCOMPARE(sentFrames.size(), 3u);
     QVERIFY(!poller->isDiscovering());
+}
+
+
+// DTC reading while polling: Mode 03, 07 and 0A to each ECU found, before the PIDs, again every interval; a mode an
+// ECU refuses isn't asked again
+void TestObd2Poller::testDtcPolling()
+{
+    QList<QPair<quint32, QByteArray>> read;
+    connect(poller.get(), &Obd2Poller::dtcsRead, this,
+            [&](quint32 ecu, const QByteArray &payload) { read.append({ecu, payload}); });
+    poller->discover();
+    receive(0x7E8, "06410080000000"); //engine: PID 0x01 only
+    receive(0x7E9, "06410080000000"); //gearbox
+    advance(50);
+    QCOMPARE(poller->ecus().size(), 2);
+    const size_t start = sentFrames.size();
+
+    poller->setPollList({{0x7E8, 0x0C, 0}});
+    poller->setDtcInterval(5000);
+    QCOMPARE(poller->dtcInterval(), 5000);
+    poller->start();
+    advance(1);
+    QCOMPARE(sentFrames.size(), start + 1);
+    QCOMPARE(sentFrames[start].frameId(), 0x7E0u); //to the engine alone
+    QCOMPARE(sentPayload(int(start)), QByteArray::fromHex("0103AAAAAAAAAAAA"));
+
+    receive(0x7E8, "0443010301"); //stored: P0301
+    QCOMPARE(read.size(), 1);
+    QCOMPARE(read[0].first, 0x7E8u);
+    QCOMPARE(read[0].second, QByteArray::fromHex("43010301"));
+    advance(1);
+    QCOMPARE(sentPayload(int(start + 1)), QByteArray::fromHex("0107AAAAAAAAAAAA"));
+    receive(0x7E8, "024700");
+    advance(1);
+    QCOMPARE(sentPayload(int(start + 2)), QByteArray::fromHex("010AAAAAAAAAAAAA"));
+    receive(0x7E8, "037F0A11"); //permanent codes: service not supported
+    QVERIFY(poller->ecus()[0].unsupportedServices.contains(0x0A));
+    advance(1);
+    QCOMPARE(sentFrames[start + 3].frameId(), 0x7E1u); //then the gearbox
+    QCOMPARE(sentPayload(int(start + 3)), QByteArray::fromHex("0103AAAAAAAAAAAA"));
+
+    //four codes: two frames, with the flow control the poller's handler sends
+    receive(0x7E9, "100A430403010171");
+    const size_t afterFirst = sentFrames.size();
+    QVERIFY(afterFirst > start + 4);
+    QCOMPARE(quint8(sentFrames[afterFirst - 1].payload()[0]) & 0xF0, 0x30); //flow control
+    receive(0x7E9, "2104200133");
+    QCOMPARE(read.size(), 3);
+    QCOMPARE(read.last().first, 0x7E9u);
+    QCOMPARE(read.last().second, QByteArray::fromHex("43040301017104200133"));
+    advance(1);
+    receive(0x7E9, "024700");
+    advance(1);
+    receive(0x7E9, "024A00");
+    advance(1);
+    //then the PIDs
+    QCOMPARE(sentFrames.back().frameId(), 0x7E0u);
+    QCOMPARE(sentFrames.back().payload(), QByteArray::fromHex("02010CAAAAAAAAAA"));
+
+    //the next round: the engine isn't asked for 0A again
+    receive(0x7E8, "03410C1AF8");
+    QByteArrayList asked;
+    for (int i = 0; i < 5100 && asked.size() < 5; i++)
+    {
+        const size_t before = sentFrames.size();
+        advance(1);
+        if (sentFrames.size() == before) continue;
+        const CommFrame &f = sentFrames.back();
+        const QByteArray p = f.payload();
+        if (p.size() >= 2 && p[1] != char(0x01)) //not a PID poll
+        {
+            asked << QByteArray::number(f.frameId(), 16) + ":" + p.mid(1, 1).toHex();
+            receive(f.frameId() + 8, QByteArray("02" + QByteArray::number(quint8(p[1]) + 0x40, 16) + "00").constData());
+        }
+        else receive(0x7E8, "03410C1AF8");
+    }
+    QCOMPARE(asked, QByteArrayList({"7e0:03", "7e0:07", "7e1:03", "7e1:07", "7e1:0a"}));
+
+    //off: no more rounds
+    poller->setDtcInterval(0);
+    const int roundsBefore = int(read.size());
+    for (int i = 0; i < 6000; i += 50) advance(50);
+    QCOMPARE(int(read.size()), roundsBefore);
+}
+
+void TestObd2Poller::testReadDtcsOnce()
+{
+    QVERIFY(!poller->readDtcs()); //no ECU found yet
+    QVERIFY(sentFrames.empty());
+    poller->discover();
+    receive(0x7E8, "06410080000000");
+    advance(50);
+    const size_t start = sentFrames.size();
+    QVERIFY(poller->readDtcs()); //works without polling
+    QVERIFY(!poller->isRunning());
+    QCOMPARE(sentPayload(int(start)), QByteArray::fromHex("0103AAAAAAAAAAAA"));
+    receive(0x7E8, "024300");
+    advance(1);
+    receive(0x7E8, "024700");
+    advance(1);
+    receive(0x7E8, "024A00");
+    advance(1);
+    QCOMPARE(sentFrames.size(), start + 3); //once only
+    QVERIFY(!Obd2Poller::isServiceAllowed(0x04));
+    QVERIFY(!poller->request(0x7E8, QByteArray::fromHex("04"))); //and clearing them is still refused
 }
 
 QTEST_MAIN(TestObd2Poller)

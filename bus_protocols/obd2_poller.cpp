@@ -143,6 +143,38 @@ void Obd2Poller::setMaxRequestRate(int perSecond)
     maxRequestRate = qBound(1, perSecond, 1000);
 }
 
+void Obd2Poller::setDtcInterval(int ms)
+{
+    dtcIntervalMs = qMax(0, ms);
+    nextDtcDue = clock(); //the first round goes out at once
+}
+
+void Obd2Poller::queueDtcRequests()
+{
+    static const quint8 modes[] = {OBD2::SHOW_STORED_DTCS, OBD2::SHOW_PENDING_DTCS, OBD2::PERMANENT_DTCS};
+    for (const Ecu &ecu : ecuList)
+    {
+        for (quint8 mode : modes)
+        {
+            if (ecu.unsupportedServices.contains(mode)) continue;
+            //to each ECU on its own: a reply with many codes spans several frames, and flow control goes to one ECU
+            const QByteArray payload(1, char(mode));
+            bool queued = false;
+            for (const Request &req : queue) queued = queued || (req.ecuReplyId == ecu.replyId && req.payload == payload);
+            if (!queued) queue.append({ecu.replyId, payload, Kind::Dtc});
+        }
+    }
+}
+
+bool Obd2Poller::readDtcs()
+{
+    if (ecuList.isEmpty()) return false;
+    queueDtcRequests();
+    refreshFrameFilter();
+    service();
+    return true;
+}
+
 void Obd2Poller::setPollList(const QList<PollItem> &items)
 {
     pollList = items;
@@ -153,8 +185,10 @@ void Obd2Poller::setPollList(const QList<PollItem> &items)
 
 bool Obd2Poller::isServiceAllowed(quint8 service)
 {
-    //Read-only services only: never clear DTCs (04), control devices (08) or anything UDS
-    return service == OBD2::SHOW_CURRENT_DATA || service == OBD2::VEHICLE_INFO;
+    //Read-only services only: current data (01), DTCs (03, 07, 0A) and vehicle information (09). Never clear
+    //DTCs (04), control devices (08) or anything UDS.
+    return service == OBD2::SHOW_CURRENT_DATA || service == OBD2::SHOW_STORED_DTCS
+        || service == OBD2::SHOW_PENDING_DTCS || service == OBD2::VEHICLE_INFO || service == OBD2::PERMANENT_DTCS;
 }
 
 quint32 Obd2Poller::functionalRequestId() const
@@ -194,6 +228,7 @@ void Obd2Poller::discover()
 void Obd2Poller::start()
 {
     running = true;
+    nextDtcDue = clock(); //DTCs read at once, then every dtcIntervalMs
     refreshFrameFilter();
     service();
     publish();
@@ -240,6 +275,12 @@ void Obd2Poller::service()
             publish();
         }
         finishOutstanding();
+    }
+
+    if (running && dtcIntervalMs > 0 && now >= nextDtcDue)
+    {
+        queueDtcRequests(); //ahead of the PIDs, like discovery and one-off requests
+        nextDtcDue = now + dtcIntervalMs;
     }
 
     if (!outstanding.active && rateAllows(now))
@@ -396,6 +437,12 @@ void Obd2Poller::gotISOTPMessage(const ISOTP_MESSAGE &msg)
         {
             handleMode01(id, payload);
         }
+        else if (replyService == OBD2::SHOW_STORED_DTCS + OBD2::POSITIVE_REPLY_OFFSET
+                 || replyService == OBD2::SHOW_PENDING_DTCS + OBD2::POSITIVE_REPLY_OFFSET
+                 || replyService == OBD2::PERMANENT_DTCS + OBD2::POSITIVE_REPLY_OFFSET)
+        {
+            emit dtcsRead(id, payload);
+        }
         else if (replyService == OBD2::VEHICLE_INFO + OBD2::POSITIVE_REPLY_OFFSET && payload.size() >= 2)
         {
             quint8 pid = static_cast<quint8>(payload[1]);
@@ -482,6 +529,13 @@ void Obd2Poller::handleNegative(quint32 ecuReplyId, const QByteArray &payload, q
             ecu.unsupportedPids.insert(pid);
             emit pidUnsupported(ecuReplyId, pid);
         }
+    }
+    else if ((service == OBD2::SHOW_STORED_DTCS || service == OBD2::SHOW_PENDING_DTCS || service == OBD2::PERMANENT_DTCS)
+             && (code == NRC_SERVICE_NOT_SUPPORTED || code == NRC_SUB_FUNCTION_NOT_SUPPORTED
+                 || code == NRC_REQUEST_OUT_OF_RANGE))
+    {
+        ecuFor(ecuReplyId).unsupportedServices.insert(service);
+        publish();
     }
 
     outstanding.gotReply = true;

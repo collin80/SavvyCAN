@@ -19,6 +19,7 @@
 #include <QSettings>
 #include <QSpinBox>
 #include <QTableWidget>
+#include <QTabWidget>
 #include <QThread>
 #include <QVBoxLayout>
 #include <algorithm>
@@ -66,6 +67,7 @@ Obd2Window::Obd2Window(Obd2Poller *poller, int numBuses, QWidget *parent)
     connect(poller, &Obd2Poller::pidUnsupported, this, &Obd2Window::pidUnsupported);
     connect(poller, &Obd2Poller::requestTimedOut, this, &Obd2Window::requestTimedOut);
     connect(poller, &Obd2Poller::vehicleInfoRead, this, &Obd2Window::vehicleInfoRead);
+    connect(poller, &Obd2Poller::dtcsRead, this, &Obd2Window::dtcsRead);
     connect(poller, &Obd2Poller::stateChanged, this, &Obd2Window::stateUpdated);
 
     state = poller->state();
@@ -110,6 +112,7 @@ void Obd2Window::stateUpdated(const Obd2Poller::State &newState)
     state = newState;
     updateControls();
     statsChanged();
+    updateDtcStatus(); //an ECU may have refused a DTC mode
 }
 
 Obd2Poller::Addressing Obd2Window::addressingMode() const
@@ -188,6 +191,49 @@ void Obd2Window::buildLayout(int numBuses)
     pidTable->setColumnWidth(COL_UPDATES, 70);
     pidTable->setColumnWidth(COL_TIMEOUTS, 70);
 
+    //DTCs: read-only, from the ECUs found by discovery
+    ckDtcPolling = new QCheckBox(tr("Read DTCs while polling, every"));
+    ckDtcPolling->setToolTip(tr("Ask each ECU found for its stored (Mode 03), pending (07) and permanent (0A) codes"));
+    spinDtcSeconds = new QSpinBox;
+    spinDtcSeconds->setRange(1, 600);
+    spinDtcSeconds->setValue(5);
+    spinDtcSeconds->setSuffix(tr(" s"));
+    btnReadDtcs = new QPushButton(tr("Read DTCs Now"));
+    btnReadDtcs->setToolTip(tr("Ask each ECU found for its codes once (discover the ECUs first)"));
+    btnClearDtcs = new QPushButton(tr("Clear List"));
+    btnClearDtcs->setToolTip(tr("Empty this list. Nothing is sent: the codes stay in the ECUs."));
+    dtcTableWidget = new QTableWidget(0, DTC_COL_COUNT);
+    dtcTableWidget->setHorizontalHeaderLabels({tr("ECU"), tr("Code"), tr("Kind"), tr("Present"), tr("Times"),
+                                               tr("First seen"), tr("Last seen")});
+    dtcTableWidget->verticalHeader()->hide();
+    dtcTableWidget->verticalHeader()->setDefaultSectionSize(dtcTableWidget->fontMetrics().height() + 6);
+    dtcTableWidget->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    dtcTableWidget->setSelectionBehavior(QAbstractItemView::SelectRows);
+    dtcTableWidget->horizontalHeader()->setStretchLastSection(true);
+    lblDtcStatus = new QLabel;
+    lblDtcStatus->setWordWrap(true);
+    QWidget *dtcPage = new QWidget;
+    QVBoxLayout *dtcLayout = new QVBoxLayout(dtcPage);
+    QHBoxLayout *dtcControls = new QHBoxLayout;
+    dtcControls->addWidget(ckDtcPolling);
+    dtcControls->addWidget(spinDtcSeconds);
+    dtcControls->addSpacing(16);
+    dtcControls->addWidget(btnReadDtcs);
+    dtcControls->addStretch(1);
+    dtcControls->addWidget(btnClearDtcs);
+    dtcLayout->addLayout(dtcControls);
+    dtcLayout->addWidget(dtcTableWidget, 1);
+    dtcLayout->addWidget(lblDtcStatus);
+    QLabel *dtcNote = new QLabel(tr("Stored codes (Mode 03), pending codes (07) and permanent codes (0A), read only. "
+                                     "Codes aren't cleared from here."));
+    dtcNote->setWordWrap(true);
+    dtcNote->setStyleSheet("color: gray;");
+    dtcLayout->addWidget(dtcNote);
+
+    tabs = new QTabWidget;
+    tabs->addTab(pidTable, tr("PIDs"));
+    tabs->addTab(dtcPage, tr("DTCs"));
+
     btnStart = new QPushButton(tr("Start Polling"));
     btnStop = new QPushButton(tr("Stop"));
     btnSave = new QPushButton(tr("Save Poll Set..."));
@@ -217,7 +263,7 @@ void Obd2Window::buildLayout(int numBuses)
     QVBoxLayout *layout = new QVBoxLayout(this);
     layout->addLayout(setup);
     layout->addWidget(lblWarning);
-    layout->addWidget(pidTable, 1);
+    layout->addWidget(tabs, 1);
     layout->addWidget(lblVin);
     layout->addWidget(lblStatus);
     layout->addLayout(buttons);
@@ -238,6 +284,10 @@ void Obd2Window::buildLayout(int numBuses)
     connect(btnMakeDbc, &QPushButton::clicked, this, &Obd2Window::makeDbcDialog);
     connect(btnGraph, &QPushButton::clicked, this, &Obd2Window::graphPolledPids);
     connect(pidTable, &QTableWidget::itemChanged, this, &Obd2Window::tableChanged);
+    connect(ckDtcPolling, &QCheckBox::toggled, this, &Obd2Window::dtcSettingsChanged);
+    connect(spinDtcSeconds, &QSpinBox::valueChanged, this, &Obd2Window::dtcSettingsChanged);
+    connect(btnReadDtcs, &QPushButton::clicked, this, &Obd2Window::readDtcs);
+    connect(btnClearDtcs, &QPushButton::clicked, this, &Obd2Window::clearDtcList);
 }
 
 void Obd2Window::setListenOnlyCheck(std::function<bool(int bus)> check)
@@ -533,6 +583,7 @@ void Obd2Window::busChanged()
     int bus = currentBus();
     call([p = poller, bus]() { p->setBus(bus); });
     state.ecus.clear(); //the poller forgets them too
+    clearDtcList(); //another bus or addressing: other ECUs
     cbVinEcu->clear();
     rebuildTable();
     updateWarning();
@@ -543,6 +594,7 @@ void Obd2Window::addressingChanged()
     Obd2Poller::Addressing mode = addressingMode();
     call([p = poller, mode]() { p->setAddressing(mode); });
     state.ecus.clear();
+    clearDtcList(); //another bus or addressing: other ECUs
     cbVinEcu->clear();
     rebuildTable();
 }
@@ -589,9 +641,9 @@ void Obd2Window::startPolling()
     {
         if (pidTable->item(row, COL_POLL)->checkState() == Qt::Checked) any = true;
     }
-    if (!any)
+    if (!any && !ckDtcPolling->isChecked())
     {
-        lblStatus->setText(tr("Tick the PIDs to poll first."));
+        lblStatus->setText(tr("Tick the PIDs to poll, or Read DTCs while polling, first."));
         return;
     }
     call([p = poller]() { p->start(); });
@@ -691,6 +743,7 @@ QJsonObject Obd2Window::pollSetToJson() const
     json["addressing"] = cbAddressing->currentIndex() == 1 ? "29-bit" : "11-bit";
     json["maxRequestRate"] = spinRate->value();
     json["items"] = items;
+    json["dtcIntervalMs"] = ckDtcPolling->isChecked() ? spinDtcSeconds->value() * 1000 : 0;
     return json;
 }
 
@@ -723,6 +776,8 @@ bool Obd2Window::pollSetFromJson(const QJsonObject &json, QString *error)
     if (bus >= 0 && bus < cbBus->count()) cbBus->setCurrentIndex(bus);
     cbAddressing->setCurrentIndex(json["addressing"].toString() == "29-bit" ? 1 : 0);
     if (json.contains("maxRequestRate")) spinRate->setValue(json["maxRequestRate"].toInt());
+    const int dtcMs = json["dtcIntervalMs"].toInt(0);
+    setDtcPolling(dtcMs > 0, dtcMs > 0 ? qMax(1, dtcMs / 1000) : spinDtcSeconds->value());
 
     updatingTable = true;
     for (int row = 0; row < pidTable->rowCount(); row++) pidTable->item(row, COL_POLL)->setCheckState(Qt::Unchecked);
@@ -813,4 +868,128 @@ void Obd2Window::keyPressEvent(QKeyEvent *event)
         return;
     }
     QDialog::keyPressEvent(event);
+}
+
+// ---------- DTCs ----------
+
+void Obd2Window::setDtcPolling(bool on, int seconds)
+{
+    spinDtcSeconds->setValue(seconds);
+    ckDtcPolling->setChecked(on);
+    dtcSettingsChanged();
+}
+
+bool Obd2Window::isDtcPolling() const
+{
+    return ckDtcPolling->isChecked();
+}
+
+void Obd2Window::dtcSettingsChanged()
+{
+    const int ms = ckDtcPolling->isChecked() ? spinDtcSeconds->value() * 1000 : 0;
+    call([p = poller, ms]() { p->setDtcInterval(ms); });
+}
+
+void Obd2Window::readDtcs()
+{
+    if (state.ecus.isEmpty())
+    {
+        lblDtcStatus->setText(tr("Discover the ECUs first: DTCs are asked of each ECU found."));
+        return;
+    }
+    lblDtcStatus->setText(tr("Reading DTCs..."));
+    call([p = poller]() { p->readDtcs(); });
+}
+
+void Obd2Window::clearDtcList()
+{
+    dtcRows.clear();
+    lastDtcRead = QDateTime();
+    rebuildDtcTable();
+    lblDtcStatus->clear();
+}
+
+void Obd2Window::dtcsRead(quint32 ecuReplyId, const QByteArray &payload)
+{
+    DtcDecode::Reply reply;
+    if (!DtcDecode::decode(payload, &reply)) return;
+    const QDateTime now = QDateTime::currentDateTime();
+    lastDtcRead = now;
+    //the latest reply of a kind from an ECU says what's present now
+    for (DtcRow &row : dtcRows)
+        if (row.ecu == ecuReplyId && row.dtc.kind == reply.kind) row.present = false;
+    for (const DtcDecode::Dtc &dtc : reply.dtcs)
+    {
+        auto it = std::find_if(dtcRows.begin(), dtcRows.end(), [&](const DtcRow &row) {
+            return row.ecu == ecuReplyId && row.dtc.kind == dtc.kind && row.dtc.code == dtc.code;
+        });
+        if (it == dtcRows.end())
+        {
+            DtcRow row;
+            row.ecu = ecuReplyId;
+            row.dtc = dtc;
+            row.first = now;
+            dtcRows.append(row);
+            it = dtcRows.end() - 1;
+        }
+        it->last = now;
+        it->count++;
+        it->present = true;
+    }
+    rebuildDtcTable();
+}
+
+void Obd2Window::rebuildDtcTable()
+{
+    QList<DtcRow> sorted = dtcRows;
+    //present ones first, then by ECU and code
+    std::stable_sort(sorted.begin(), sorted.end(), [](const DtcRow &a, const DtcRow &b) {
+        if (a.present != b.present) return a.present;
+        if (a.ecu != b.ecu) return a.ecu < b.ecu;
+        if (a.dtc.kind != b.dtc.kind) return int(a.dtc.kind) < int(b.dtc.kind);
+        return a.dtc.code < b.dtc.code;
+    });
+    dtcTableWidget->setRowCount(sorted.size());
+    const QColor gone = palette().color(QPalette::Disabled, QPalette::Text);
+    for (int r = 0; r < sorted.size(); r++)
+    {
+        const DtcRow &row = sorted[r];
+        const QStringList texts = {ecuText(row.ecu), row.dtc.text(), DtcDecode::kindName(row.dtc.kind),
+                                   row.present ? tr("yes") : tr("cleared"), QString::number(row.count),
+                                   row.first.toString("HH:mm:ss"), row.last.toString("HH:mm:ss")};
+        for (int c = 0; c < texts.size(); c++)
+        {
+            auto *item = new QTableWidgetItem(texts[c]);
+            if (!row.present) item->setForeground(gone);
+            dtcTableWidget->setItem(r, c, item);
+        }
+    }
+    updateDtcStatus();
+}
+
+void Obd2Window::updateDtcStatus()
+{
+    if (!lastDtcRead.isValid()) return;
+    int present = 0;
+    for (const DtcRow &row : dtcRows) present += row.present ? 1 : 0;
+    QString text = present == 0 ? tr("No DTCs present (read at %1).").arg(lastDtcRead.toString("HH:mm:ss"))
+                       : present == 1 ? tr("1 DTC present (read at %1).").arg(lastDtcRead.toString("HH:mm:ss"))
+                                      : tr("%1 DTCs present (read at %2).").arg(present).arg(lastDtcRead.toString("HH:mm:ss"));
+    //the modes an ECU refused, so a missing kind isn't mistaken for "no codes"
+    QStringList refused;
+    for (const Obd2Poller::Ecu &ecu : state.ecus)
+    {
+        QStringList modes;
+        if (ecu.unsupportedServices.contains(OBD2::SHOW_STORED_DTCS)) modes << tr("stored (03)");
+        if (ecu.unsupportedServices.contains(OBD2::SHOW_PENDING_DTCS)) modes << tr("pending (07)");
+        if (ecu.unsupportedServices.contains(OBD2::PERMANENT_DTCS)) modes << tr("permanent (0A)");
+        if (!modes.isEmpty()) refused << tr("%1 doesn't report %2 codes").arg(ecuText(ecu.replyId), modes.join(", "));
+    }
+    if (!refused.isEmpty()) text += " " + refused.join("; ") + ".";
+    lblDtcStatus->setText(text);
+}
+
+QString Obd2Window::dtcStatusText() const
+{
+    return lblDtcStatus->text();
 }
