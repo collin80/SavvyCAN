@@ -27,7 +27,8 @@ README notice again (`e56f5a3`); they stay on `fork-ci` only.
 | OBD-II Poller reads UDS trouble codes: ReadDTCInformation (19 02) from UDS ECUs the user lists, in the DTCs tab (normal addressing) | `obd2-uds-dtcs`, merged as `85e2b7c` (#32) | not offered yet |
 | Signal dashboard, phase 6a: raw message (bit grid with fading changes and the DBC's signals), message rate (with "missing") and bit flags widgets; a "message missing" trigger | `dashboard-phase6a-re`, merged as `3f28a31` (#33) | not offered yet |
 | Signal dashboard, phase 6b: cell grid (signals by pattern, min/max/avg/spread), XY plot with a fading trail, state timeline, histogram | `dashboard-phase6b-analysis`, merged as `2e49396` (#34) | not offered yet |
-| Signal dashboard, phase 6c: label widget, sparkline under a value, up to three needles on a gauge, compass | `dashboard-phase6c-polish` | not offered yet |
+| Signal dashboard, phase 6c: label widget, sparkline under a value, up to three needles on a gauge, compass | `dashboard-phase6c-polish`, merged as `1531618` (#35) | not offered yet |
+| Signal dashboard, phase 5e: J1939 DM1/DM2 and KWP2000 (18) trouble codes in the DTC list, with the J1939 transport protocol and a stale DM1 | `dashboard-phase5e-j1939-kwp` | not offered yet |
 | This file and the README notice | `fork-ci` only | removed upstream (`e56f5a3`) |
 
 **Builds:** every push to `fork-ci` builds a Linux x64 AppImage and a Windows x64 package. Download them from the
@@ -165,6 +166,17 @@ LilyGO T-2CAN-FD hardware.
 ---
 
 ## Change log
+
+### 2026-12-05: Dashboard reads J1939 and KWP2000 trouble codes (`dashboard-phase5e-j1939-kwp`, dashboard phase 5e)
+
+- **J1939:** the DTC list reads DM1 (active) and DM2 (previously active) broadcasts from any ECU, single frames and
+  multi-packet messages (BAM and RTS/CTS), shown as `SPN 110 FMI 0` with the lamps and occurrence count. The ECU is
+  its source address. Active codes grey out when that ECU's DM1 stops for 3 s. DTC Settings can turn it off.
+- **KWP2000:** replies to ReadDTCsByStatus (`18`) on the usual reply IDs, with the status in words.
+- **Codes from** in the list's Properties can pick KWP2000 or J1939; trigger patterns and the descriptions CSV take
+  `SPN 110 FMI 0` and `SPN 110`.
+- **Checked:** `TestDashboard` 129 tests under AddressSanitizer and UBSan, in the `savvycan-test:qt6.10` image.
+  Help page and roadmap updated (6c marked merged). Not yet tried with a live bus.
 
 ### 2026-12-05: Dashboard labels, sparklines, needles and compass (`dashboard-phase6c-polish`, dashboard phase 6c)
 

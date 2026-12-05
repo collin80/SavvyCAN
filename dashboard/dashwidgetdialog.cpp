@@ -464,9 +464,11 @@ DashWidgetDialog::DashWidgetDialog(const DashWidgetConfig &config, DBCHandler *h
     form->addRow(tr("Show:"), presentOnlyCheck);
     rows["presentOnly"] = presentOnlyCheck;
     dtcSourceBox = new QComboBox(this);
-    dtcSourceBox->addItem(tr("OBD-II and UDS"), "all");
+    dtcSourceBox->addItem(tr("All (OBD-II, UDS, KWP2000, J1939)"), "all");
     dtcSourceBox->addItem(tr("OBD-II only (Mode 03, 07, 0A)"), "obd");
     dtcSourceBox->addItem(tr("UDS only (19 02)"), "uds");
+    dtcSourceBox->addItem(tr("KWP2000 only (18)"), "kwp");
+    dtcSourceBox->addItem(tr("J1939 only (DM1, DM2)"), "j1939");
     dtcSourceBox->setCurrentIndex(std::max(0, dtcSourceBox->findData(config.dtcSource())));
     form->addRow(tr("Codes from:"), dtcSourceBox);
     rows["dtcSource"] = dtcSourceBox;

@@ -196,6 +196,10 @@ private slots:
     void testValueSparkline();
     void testPolishSettings();
     void testScreenshotPolish();
+    void testJ1939Decode();
+    void testJ1939Transport();
+    void testDtcJ1939Tracker();
+    void testDtcJ1939List();
 
 private:
     void loadTestDbc(int bus = -1);
@@ -205,6 +209,7 @@ private:
     static CommFrame engineTorque(double rpm, double torque, qint64 us);
     static DerivedSignal powerSignal(const SignalRef &rpm, const SignalRef &torque);
     static QVector<CommFrame> dtcFrames();
+    static QVector<CommFrame> j1939Frames();
 
     QTemporaryDir dir;
     DBCHandler *dbc = nullptr;
@@ -5405,6 +5410,294 @@ void TestDashboard::testScreenshotPolish()
     QTest::qWait(300); //needles arrive
     const QString shots = qEnvironmentVariable("SAVVYCAN_SCREENSHOTS");
     if (!shots.isEmpty()) window.grab().save(shots + "/dashboard-polish.png");
+}
+
+// ---------- phase 5e: J1939 DM1/DM2 and KWP2000 trouble codes ----------
+
+void TestDashboard::testJ1939Decode()
+{
+    using namespace DtcDecode;
+    QCOMPARE(j1939Pgn(0x18FECA00), PgnDm1);
+    QCOMPARE(j1939Pgn(0x18FECB03), PgnDm2);
+    QCOMPARE(j1939Pgn(0x1CECFF00), PgnTpCm);
+    QCOMPARE(j1939Pgn(0x1CEBF903), PgnTpDt); //PDU1: the destination isn't part of the PGN
+    QCOMPARE(j1939Pgn(0x18DAF110), 0xDA00u);
+
+    //DM1 in one frame: MIL and amber lamps on, SPN 110 FMI 0 seen once, then padding
+    Reply r;
+    QVERIFY(decodeJ1939(QByteArray::fromHex("44FF6E000001FFFF"), false, &r));
+    QCOMPARE(r.kind, Kind::J1939Active);
+    QCOMPARE(r.dtcs.count(), 1);
+    Dtc d = r.dtcs.first();
+    QCOMPARE(d.text(), QString("SPN 110 FMI 0"));
+    QCOMPARE(d.baseText(), QString("SPN 110"));
+    QCOMPARE(j1939Spn(d.code), 110u);
+    QCOMPARE(j1939Fmi(d.code), 0);
+    QCOMPARE(d.status, quint8(1));
+    QCOMPARE(d.lamps, quint8(0x44));
+    QCOMPARE(statusText(d), QString("MIL, amber warning, 1 occurrence"));
+    QVERIFY(warningLamp(d));
+    QVERIFY(isActive(d));
+    QCOMPARE(sourceOf(d.kind), QString("j1939"));
+    QCOMPARE(kindName(d.kind), QString("active (DM1)"));
+
+    //the top three SPN bits sit in byte 2 over the FMI; byte 3's top bit is the conversion method
+    QVERIFY(decodeJ1939(QByteArray::fromHex("10FF341283850000"), true, &r));
+    QCOMPARE(r.kind, Kind::J1939Previous);
+    QCOMPARE(r.dtcs.count(), 1);
+    d = r.dtcs.first();
+    QCOMPARE(d.text(), QString("SPN 266804 FMI 3"));
+    QCOMPARE(d.status, quint8(5));
+    QCOMPARE(statusText(d), QString("red stop, 5 occurrences"));
+    QVERIFY(warningLamp(d));
+    QCOMPARE(kindName(d.kind), QString("previously active (DM2)"));
+    QCOMPARE(j1939LampText(0x00), QString());
+    QCOMPARE(j1939LampText(0xFF), QString()); //11: not available
+    QCOMPARE(j1939LampText(0x05), QString("amber warning, protect"));
+    d.lamps = 0x04;
+    QVERIFY(!warningLamp(d)); //amber alone isn't the warning lamp
+
+    //an ECU with nothing to report sends zeros; too short is no DM at all
+    QVERIFY(decodeJ1939(QByteArray::fromHex("00FF00000000FFFF"), false, &r));
+    QVERIFY(r.dtcs.isEmpty());
+    QVERIFY(!decodeJ1939(QByteArray::fromHex("00FF0000"), false, &r));
+
+    //KWP2000 ReadDTCsByStatus: a count, then code and status
+    QVERIFY(decode(QByteArray::fromHex("580203 01E0 042020"), &r));
+    QCOMPARE(r.kind, Kind::Kwp);
+    QCOMPARE(r.dtcs.count(), 2);
+    QCOMPARE(r.dtcs[0].text(), QString("P0301"));
+    QCOMPARE(r.dtcs[0].status, quint8(0xE0));
+    QCOMPARE(statusText(r.dtcs[0]), QString("present now, warning lamp"));
+    QVERIFY(warningLamp(r.dtcs[0]));
+    QCOMPARE(r.dtcs[1].text(), QString("P0420"));
+    QCOMPARE(statusText(r.dtcs[1]), QString("stored"));
+    QVERIFY(!warningLamp(r.dtcs[1]));
+    QCOMPARE(sourceOf(Kind::Kwp), QString("kwp"));
+    QCOMPARE(kindName(Kind::Kwp), QString("KWP2000"));
+    QCOMPARE(kwpStatusText(0x40), QString("intermittent"));
+    QCOMPARE(kwpStatusText(0x00), QString("not detected"));
+    Dtc gone;
+    gone.kind = Kind::Kwp;
+    gone.status = 0x00;
+    QVERIFY(!isActive(gone));
+    QVERIFY(decode(QByteArray::fromHex("5800"), &r));
+    QVERIFY(r.dtcs.isEmpty());
+    QVERIFY(!decode(QByteArray::fromHex("580203"), &r)); //cut short
+    QCOMPARE(sourceOf(Kind::ObdStored), QString("obd"));
+    QCOMPARE(sourceOf(Kind::Uds), QString("uds"));
+}
+
+void TestDashboard::testJ1939Transport()
+{
+    const QByteArray bam = QByteArray::fromHex("200A0002FFCAFE00"); //10 bytes in 2 packets, PGN 0xFECA
+    const QByteArray dt1 = QByteArray::fromHex("0144FF6E00000134");
+    const QByteArray dt2 = QByteArray::fromHex("02128385FFFFFFFF");
+    J1939TransportListener l;
+    quint32 pgn = 0;
+    quint8 sa = 0;
+    QByteArray msg;
+    QVERIFY(!l.feed(0, 0x1CECFF03, bam, &pgn, &sa, &msg));
+    QVERIFY(!l.feed(0, 0x1CEBFF03, dt1, &pgn, &sa, &msg));
+    QVERIFY(l.feed(0, 0x1CEBFF03, dt2, &pgn, &sa, &msg));
+    QCOMPARE(pgn, DtcDecode::PgnDm1);
+    QCOMPARE(sa, quint8(3));
+    QCOMPARE(msg, QByteArray::fromHex("44FF6E00000134128385")); //cut to the announced size
+    DtcDecode::Reply r;
+    QVERIFY(DtcDecode::decodeJ1939(msg, false, &r));
+    QCOMPARE(r.dtcs.count(), 2);
+    QCOMPARE(r.dtcs[1].text(), QString("SPN 266804 FMI 3"));
+    QCOMPARE(r.dtcs[1].lamps, quint8(0x44));
+
+    //a missed packet drops the message
+    QVERIFY(!l.feed(0, 0x1CECFF03, bam, &pgn, &sa, &msg));
+    QVERIFY(!l.feed(0, 0x1CEBFF03, dt2, &pgn, &sa, &msg));
+    QVERIFY(!l.feed(0, 0x1CEBFF03, dt1, &pgn, &sa, &msg));
+    QVERIFY(!l.feed(0, 0x1CEBFF03, dt2, &pgn, &sa, &msg));
+
+    //so does an abort
+    QVERIFY(!l.feed(0, 0x1CECFF03, bam, &pgn, &sa, &msg));
+    QVERIFY(!l.feed(0, 0x1CEBFF03, dt1, &pgn, &sa, &msg));
+    QVERIFY(!l.feed(0, 0x1CECFF03, QByteArray::fromHex("FF01FFFFFFCAFE00"), &pgn, &sa, &msg));
+    QVERIFY(!l.feed(0, 0x1CEBFF03, dt2, &pgn, &sa, &msg));
+
+    //senders and buses are kept apart
+    QVERIFY(!l.feed(0, 0x1CECFF03, bam, &pgn, &sa, &msg));
+    QVERIFY(!l.feed(1, 0x1CECFF03, bam, &pgn, &sa, &msg));
+    QVERIFY(!l.feed(0, 0x1CEBFF03, dt1, &pgn, &sa, &msg));
+    QVERIFY(!l.feed(1, 0x1CEBFF03, dt1, &pgn, &sa, &msg));
+    QVERIFY(!l.feed(0, 0x1CEBFF05, dt2, &pgn, &sa, &msg)); //another sender: nothing to add to
+    QVERIFY(l.feed(1, 0x1CEBFF03, dt2, &pgn, &sa, &msg));
+    QVERIFY(l.feed(0, 0x1CEBFF03, dt2, &pgn, &sa, &msg));
+
+    //to one address (RTS/CTS): it reads the data while the two ECUs talk; the CTS is skipped
+    QVERIFY(!l.feed(0, 0x1CECF903, QByteArray::fromHex("100A0002FFCBFE00"), &pgn, &sa, &msg));
+    QVERIFY(!l.feed(0, 0x1CEC03F9, QByteArray::fromHex("1102 01FFFFCBFE00"), &pgn, &sa, &msg));
+    QVERIFY(!l.feed(0, 0x1CEBF903, dt1, &pgn, &sa, &msg));
+    QVERIFY(l.feed(0, 0x1CEBF903, dt2, &pgn, &sa, &msg));
+    QCOMPARE(pgn, DtcDecode::PgnDm2);
+
+    //sizes that don't add up are ignored
+    QVERIFY(!l.feed(0, 0x1CECFF03, QByteArray::fromHex("20140002FFCAFE00"), &pgn, &sa, &msg)); //20 bytes in 2
+    QVERIFY(!l.feed(0, 0x1CEBFF03, dt1, &pgn, &sa, &msg));
+    QVERIFY(!l.feed(0, 0x1CEBFF03, dt2, &pgn, &sa, &msg));
+    QVERIFY(!l.feed(0, 0x18FECA00, QByteArray::fromHex("44FF6E000001FFFF"), &pgn, &sa, &msg)); //not transport
+}
+
+//J1939 from two ECUs and a KWP2000 reply over ISO-TP
+QVector<CommFrame> TestDashboard::j1939Frames()
+{
+    return {frame(0x18FECA00, "44FF6E000001FFFF", 1000000),
+            frame(0x7E8, "0558010301E0AAAA", 1500000),
+            frame(0x18FECA00, "44FF6E000002FFFF", 2000000),
+            frame(0x1CECFF03, "200A0002FFCAFE00", 2500000),
+            frame(0x1CEBFF03, "0144FF6E00000134", 2510000),
+            frame(0x1CEBFF03, "02128385FFFFFFFF", 2520000),
+            frame(0x18FECB00, "00FF5B00030AFFFF", 3000000),
+            frame(0x18FECA00, "00FF00000000FFFF", 4000000),
+            frame(0x100, "00", 6000000)};
+}
+
+void TestDashboard::testDtcJ1939Tracker()
+{
+    frames = j1939Frames();
+    QVERIFY(frames.first().hasExtendedFrameFormat());
+    SignalHub hub(dbc);
+    DtcTracker &t = hub.dtcTracker();
+    t.addUser();
+    for (int i = 0; i < frames.count(); i++)
+        hub.framesUpdated(frames.mid(0, i + 1), 1);
+    const QStringList live = dtcSummary(t.entries());
+    QCOMPARE(live, QStringList({"0 SPN 110 FMI 0 active (DM1) x2 gone", "7e8 P0301 KWP2000 x1 present",
+                                "3 SPN 110 FMI 0 active (DM1) x1 present", "3 SPN 266804 FMI 3 active (DM1) x1 present",
+                                "0 SPN 91 FMI 3 previously active (DM2) x1 present"}));
+    QList<DtcEntry> e = t.entries();
+    QCOMPARE(e[0].dtc.status, quint8(2)); //the latest occurrence count
+    QCOMPARE(e[0].ecuText(), QString("SA 0x00"));
+    QCOMPARE(e[1].ecuText(), QString("0x7E8"));
+    QCOMPARE(e[2].ecuText(), QString("SA 0x03"));
+    QCOMPARE(e[2].frameId, 0x1CEBFF03u);
+    QCOMPARE(e[0].frameId, 0x18FECA00u);
+    QCOMPARE(e[3].dtc.lamps, quint8(0x44));
+
+    //SA 0x03's DM1 stopped at 2.5 s: stale by 6 s; DM2 and KWP2000 codes don't go stale
+    QVERIFY(!e[0].stale);
+    QVERIFY(!e[1].stale);
+    QVERIFY(e[2].stale);
+    QVERIFY(e[3].stale);
+    QVERIFY(!e[4].stale);
+    hub.reviewFrames(frames, 4500000);
+    e = t.entries();
+    QVERIFY(!e[2].stale);
+    QCOMPARE(e[0].present, false); //the empty DM1 at 4 s
+    hub.reviewFrames(frames, 3500000);
+    e = t.entries();
+    QVERIFY(e[0].present);
+    hub.reloadFromFrames(frames);
+    QCOMPARE(dtcSummary(t.entries()), live);
+
+    //a reload gives the same list
+    hub.framesUpdated(frames, -2);
+    QCOMPARE(dtcSummary(t.entries()), live);
+
+    //J1939 switched off: only the KWP2000 reply is left
+    DtcSettings s;
+    s.j1939 = false;
+    t.setSettings(s);
+    hub.framesUpdated(frames, -2);
+    QCOMPARE(dtcSummary(t.entries()), QStringList({"7e8 P0301 KWP2000 x1 present"}));
+
+    //saved only when off
+    QVERIFY(!DtcSettings().toJson().contains("j1939"));
+    QCOMPARE(s.toJson().value("j1939").toBool(true), false);
+    QCOMPARE(DtcSettings::fromJson(s.toJson()), s);
+    QVERIFY(DtcSettings::fromJson(QJsonObject()).j1939);
+    QVERIFY(!(s == DtcSettings()));
+    DtcSettingsDialog dialog(s);
+    QCOMPARE(dialog.settings().j1939, false);
+    t.removeUser();
+
+    //descriptions for J1939 codes, written as the list shows them; the ECU is the source address
+    DtcDescriptions descriptions;
+    QVERIFY(descriptions.parse("code,description,ecu\nSPN 110 FMI 0,Coolant temperature high\n"
+                               "spn91,Accelerator pedal\nSPN 0110,Coolant temperature,0x03\n", nullptr));
+    QCOMPARE(descriptions.count(), 3);
+    DtcDecode::Dtc d;
+    d.kind = DtcDecode::Kind::J1939Active;
+    d.code = 110u << 5;
+    QCOMPARE(descriptions.lookup(d, 0), QString("Coolant temperature high"));
+    d.code = (110u << 5) | 1u;
+    QCOMPARE(descriptions.lookup(d, 3), QString("Coolant temperature"));
+    QCOMPARE(descriptions.lookup(d, 0), QString());
+    d.code = (91u << 5) | 3u;
+    QCOMPARE(descriptions.lookup(d, 0), QString("Accelerator pedal"));
+    QString error;
+    QVERIFY(!descriptions.parse("P0301,Misfire\nSPN x,Nothing\n", &error));
+    QVERIFY(error.contains("Line 2"));
+}
+
+void TestDashboard::testDtcJ1939List()
+{
+    frames = j1939Frames();
+    DashboardWindow window(&frames, dbc, 1);
+    window.resize(1100, 640);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    auto *list = qobject_cast<DtcListWidget *>(window.addDtcList());
+    QVERIFY(list);
+    QCOMPARE(list->rows().count(), 5);
+
+    DashWidgetConfig cfg = list->config();
+    cfg.setDtcSource("j1939");
+    list = qobject_cast<DtcListWidget *>(window.applyConfig(list, cfg));
+    QCOMPARE(list->rows().count(), 4);
+    cfg.setDtcSource("kwp");
+    list = qobject_cast<DtcListWidget *>(window.applyConfig(list, cfg));
+    QCOMPARE(list->rows().count(), 1);
+    QCOMPARE(list->rows().first().dtc.text(), QString("P0301"));
+    cfg.setDtcSource("obd");
+    list = qobject_cast<DtcListWidget *>(window.applyConfig(list, cfg));
+    QCOMPARE(list->rows().count(), 0);
+    cfg.setDtcSource("j1939");
+    cfg.setPresentOnly(true);
+    list = qobject_cast<DtcListWidget *>(window.applyConfig(list, cfg));
+    QCOMPARE(list->rows().count(), 3); //stale codes still count as present
+
+    //the source box offers the new kinds
+    DashWidgetDialog dialog(list->config(), dbc, window.signalHub(), 1, 12);
+    QCOMPARE(dialog.config().dtcSource(), QString("j1939"));
+
+    //a click goes to the frame the code came in
+    list->resize(900, 300);
+    list->grab();
+    int rowY = -1;
+    for (int y = 0; y < list->height() && rowY < 0; y++)
+        if (list->rowAt(QPoint(20, y)) == 0) rowY = y + 3;
+    QVERIFY(rowY > 0);
+    const DtcEntry first = list->rows().first();
+    QSignalSpy sent(&window, &DashboardWindow::sendCenterTimeID);
+    QTest::mouseClick(list, Qt::LeftButton, {}, QPoint(20, rowY));
+    QCOMPARE(sent.count(), 1);
+    QCOMPARE(sent.first().at(0).toUInt(), first.frameId);
+    window.endReview();
+
+    //trigger patterns: "SPN 110" keeps its space; FMI is optional
+    DtcEntry entry = first;
+    entry.dtc.kind = DtcDecode::Kind::J1939Active;
+    entry.dtc.code = (110u << 5) | 3u;
+    QVERIFY(SignalHub::dtcMatches("SPN 110", entry));
+    QVERIFY(SignalHub::dtcMatches("spn110 fmi 3", entry));
+    QVERIFY(SignalHub::dtcMatches("P0301, SPN 110 FMI 3", entry));
+    QVERIFY(SignalHub::dtcMatches("SPN 11*", entry));
+    QVERIFY(!SignalHub::dtcMatches("SPN 110 FMI 4", entry));
+    QVERIFY(!SignalHub::dtcMatches("SPN 11", entry));
+    QVERIFY(!SignalHub::dtcMatches("110", entry));
+
+    list->resize(700, 260);
+    QImage shot = list->grab().toImage();
+    QVERIFY(!shot.isNull());
+    const QString shots = qEnvironmentVariable("SAVVYCAN_SCREENSHOTS");
+    if (!shots.isEmpty()) shot.save(QDir(shots).filePath("dashboard-dtc-j1939.png"));
 }
 
 QTEST_MAIN(TestDashboard)

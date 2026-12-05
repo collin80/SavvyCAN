@@ -24,10 +24,11 @@ playback graph fix.
 | 5b: triggers, alerts and the event log | Merged: #30 → `cf8aff3` (2026-12-04). 98/98; Fork Build CI passed (Linux, Windows, unit tests). Not yet tried with a live bus |
 | 5c: DTC polling in the OBD-II Poller | Merged: #31 → `43c5a5b` (2026-12-05). Fork Build CI passed (Linux, Windows, unit tests). Not yet tried on a car |
 | 5d: UDS DTC polling (in the OBD-II Poller, normal addressing) | Merged: #32 → `85e2b7c` (2026-12-05). Fork Build CI passed (Linux, Windows, unit tests). Not yet tried on a car |
-| 5e-5f: J1939/KWP2000, clearing | Planned (2026-12-04), section 5 |
+| 5e: J1939 DM1/DM2 and KWP2000 DTCs | Built on `dashboard-phase5e-j1939-kwp` (2026-12-05, from `fork-ci` `1531618`): `TestDashboard` 129/129 under ASan/UBSan; not yet tried with a live bus |
+| 5f: clearing DTCs | Planned (2026-12-04), section 5 |
 | 6a: raw message, message rate and bit flags widgets; "message missing" trigger | Merged: #33 → `3f28a31` (2026-12-05). 110/110 under ASan/UBSan; Fork Build CI passed (Linux, Windows, unit tests). Not yet tried with a live bus |
 | 6b: cell grid, XY plot, state timeline, histogram | Merged: #34 → `2e49396` (2026-12-05). 119/119 under ASan/UBSan; Fork Build CI passed (Linux, Windows, unit tests). Not yet tried with a live bus |
-| 6c: label, sparkline, several needles, compass | Built on `dashboard-phase6c-polish` (2026-12-05, from `fork-ci` `2e49396`): `TestDashboard` 125/125 under ASan/UBSan; not yet tried with a live bus |
+| 6c: label, sparkline, several needles, compass | Merged: #35 → `1531618` (2026-12-05). 125/125 under ASan/UBSan; Fork Build CI passed (Linux, Windows, unit tests). Not yet tried with a live bus |
 | 7: controls that send frames | Not planned: written up in section 5 for a decision after phase 5 (question 10) |
 
 ---
@@ -301,7 +302,7 @@ Planned as optional items depending on section 8; all were built.
   Signal, errors, renames); derived signals saved, reopened, renamed and deleted in the window. A fourth
   screenshot, `dashboard-phase4.png`.
 
-### Phase 5: DTCs and triggers (5a to 5d merged; 5e-5f planned)
+### Phase 5: DTCs and triggers (5a to 5d merged; 5e built; 5f planned)
 
 Two features that feed each other: the dashboard lists the diagnostic trouble codes (DTCs) it sees, and triggers
 react when a condition becomes true, "a new DTC" being one condition. Each part is its own branch and PR into
@@ -475,13 +476,36 @@ the dashboard picks them up with no link between the two.
   per UDS ECU. `TestObd2Window` 28 (1 more): the list read, named rows, status words, present and cleared, a refusal
   named, bad rows named, poll sets old and new.
 
-#### 5e (later): J1939 and KWP2000 DTCs
+#### 5e: J1939 and KWP2000 DTCs (`dashboard-phase5e-j1939-kwp`)
 
 - J1939 DM1 (active) and DM2 (previously active), PGN 65226/65227: broadcast, so no requests are needed. Lamp
   status, then 4-byte SPN/FMI/occurrence records, shown as `SPN 110 FMI 0`. Single frames and the multi-packet
   transport (TP.BAM `0xECFF`/`0xEBFF`). A DM1 that stops for 3 s goes stale.
 - KWP2000 read DTCs by status (`18` → `58`): a count, then 2-byte codes with a status byte.
 - Both slot into `dtc_decode` and the tracker as new kinds; the list's "Codes from" gets them as choices.
+
+**As built (2026-12-05):**
+
+- `DtcDecode` kinds `Kwp`, `J1939Active` (DM1) and `J1939Previous` (DM2). A J1939 code is held as `SPN << 5 | FMI`;
+  `status` holds the occurrence count and `lamps` the message's lamp byte. Records of all zeros (an ECU with
+  nothing to report) and SPN `0x7FFFF` (padding) are skipped. New helpers shared by the list, the event log and
+  the OBD-II Poller: `sourceOf` (for "Codes from"), `isActive`, `warningLamp` (UDS/KWP2000 bit 7; J1939 MIL or red
+  stop lamp), `statusText`.
+- KWP2000 present = stored, intermittent or present now (status bits 6-5 not 00). It is read on the same reply IDs
+  as OBD-II and UDS, through the same ISO-TP listener.
+- `J1939TransportListener` puts TP.BAM and RTS/CTS messages together by (bus, source, destination); it only
+  listens. A missed packet or an abort drops the message; an announcement whose size doesn't fit its packet count
+  is ignored. Any PGN is put together; the tracker only keeps DM1 and DM2.
+- The tracker reads J1939 from any 29-bit frame (setting `"j1939"`, on by default, saved only when off). The ECU is
+  the source address, shown as `SA 0x00`. Stale: a present DM1 code whose ECU sent no DM1 for 3 s of log time (the
+  newest frame's time, so it works on loaded logs and in review), worked out when the list asks rather than as an
+  event; it greys the row with "no DM1 for 3 s". A click on a J1939 row selects the frame that completed it.
+- Trigger patterns keep `SPN 110 FMI 3` (or `SPN 110`, any FMI) as one pattern, spaces and all. The descriptions
+  CSV takes `SPN 110 FMI 0` and `SPN 110`, with a source address as the ECU.
+- Tests: `TestDashboard` 129 (4 more): J1939 and KWP2000 decoding, lamps and status words; the transport (BAM,
+  RTS/CTS, missed packet, abort, kept apart by sender and bus, bad sizes); the tracker with two J1939 ECUs and a
+  KWP2000 reply (stale, review, reload, the setting off, CSV descriptions); the list filtered by source, a click,
+  trigger patterns and a screenshot.
 
 #### 5f (later): clearing DTCs
 

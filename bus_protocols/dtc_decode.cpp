@@ -11,16 +11,105 @@ QString obdCode(quint16 raw)
         .arg(raw & 0xFFF, 3, 16, QChar('0')).toUpper();
 }
 
+static bool isJ1939(Kind kind)
+{
+    return kind == Kind::J1939Active || kind == Kind::J1939Previous;
+}
+
 QString Dtc::text() const
 {
     if (kind == Kind::Uds)
         return obdCode(quint16(code >> 8)) + "-" + QString("%1").arg(code & 0xFF, 2, 16, QChar('0')).toUpper();
+    if (isJ1939(kind)) return QString("SPN %1 FMI %2").arg(j1939Spn(code)).arg(j1939Fmi(code));
     return obdCode(quint16(code));
 }
 
 QString Dtc::baseText() const
 {
-    return kind == Kind::Uds ? obdCode(quint16(code >> 8)) : obdCode(quint16(code));
+    if (kind == Kind::Uds) return obdCode(quint16(code >> 8));
+    if (isJ1939(kind)) return QString("SPN %1").arg(j1939Spn(code));
+    return obdCode(quint16(code));
+}
+
+quint32 j1939Pgn(quint32 id)
+{
+    const quint32 dp = (id >> 24) & 0x1;
+    const quint32 pf = (id >> 16) & 0xFF;
+    const quint32 ps = (id >> 8) & 0xFF;
+    //PDU1 (PF under 240): PS is a destination address, not part of the PGN
+    return (dp << 16) | (pf << 8) | (pf >= 240 ? ps : 0);
+}
+
+QString sourceOf(Kind kind)
+{
+    switch (kind)
+    {
+    case Kind::Uds: return "uds";
+    case Kind::Kwp: return "kwp";
+    case Kind::J1939Active:
+    case Kind::J1939Previous: return "j1939";
+    default: return "obd";
+    }
+}
+
+bool isActive(const Dtc &dtc)
+{
+    if (dtc.kind == Kind::Uds) return udsIsActive(dtc.status);
+    if (dtc.kind == Kind::Kwp) return (dtc.status & 0x60) != 0; //stored, intermittent or present now
+    return true;
+}
+
+static bool lampOn(quint8 lamps, int shift)
+{
+    return ((lamps >> shift) & 0x3) == 0x1;
+}
+
+bool warningLamp(const Dtc &dtc)
+{
+    if (dtc.kind == Kind::Uds || dtc.kind == Kind::Kwp) return dtc.status & 0x80;
+    if (isJ1939(dtc.kind)) return lampOn(dtc.lamps, 6) || lampOn(dtc.lamps, 4);
+    return false;
+}
+
+QString j1939LampText(quint8 lamps)
+{
+    QStringList words;
+    if (lampOn(lamps, 6)) words << QObject::tr("MIL");
+    if (lampOn(lamps, 4)) words << QObject::tr("red stop");
+    if (lampOn(lamps, 2)) words << QObject::tr("amber warning");
+    if (lampOn(lamps, 0)) words << QObject::tr("protect");
+    return words.join(", ");
+}
+
+QString kwpStatusText(quint8 status)
+{
+    QStringList words;
+    switch ((status >> 5) & 0x3)
+    {
+    case 0x3: words << QObject::tr("present now"); break;
+    case 0x2: words << QObject::tr("intermittent"); break;
+    case 0x1: words << QObject::tr("stored"); break;
+    default: words << QObject::tr("not detected"); break;
+    }
+    if (status & 0x80) words << QObject::tr("warning lamp");
+    return words.join(", ");
+}
+
+QString statusText(const Dtc &dtc)
+{
+    if (dtc.kind == Kind::Uds) return udsStatusText(dtc.status);
+    if (dtc.kind == Kind::Kwp) return kwpStatusText(dtc.status);
+    if (isJ1939(dtc.kind))
+    {
+        QStringList words;
+        const QString lamps = j1939LampText(dtc.lamps);
+        if (!lamps.isEmpty()) words << lamps;
+        const int occurrences = dtc.status & 0x7F;
+        if (occurrences > 0 && occurrences < 127)
+            words << (occurrences == 1 ? QObject::tr("1 occurrence") : QObject::tr("%1 occurrences").arg(occurrences));
+        return words.join(", ");
+    }
+    return QString();
 }
 
 QString kindName(Kind kind)
@@ -31,6 +120,9 @@ QString kindName(Kind kind)
     case Kind::ObdPending: return QObject::tr("pending");
     case Kind::ObdPermanent: return QObject::tr("permanent");
     case Kind::Uds: return QObject::tr("UDS");
+    case Kind::Kwp: return QObject::tr("KWP2000");
+    case Kind::J1939Active: return QObject::tr("active (DM1)");
+    case Kind::J1939Previous: return QObject::tr("previously active (DM2)");
     }
     return QString();
 }
@@ -91,6 +183,46 @@ static bool decodeUds(const QByteArray &p, Reply *out)
     return true;
 }
 
+static bool decodeKwp(const QByteArray &p, Reply *out)
+{
+    //58 <number of DTCs> then 3-byte records: 2-byte code and its status
+    if (p.size() < 2 || (p.size() - 2) % 3 != 0) return false;
+    out->kind = Kind::Kwp;
+    out->dtcs.clear();
+    for (int i = 2; i + 2 < p.size(); i += 3)
+    {
+        Dtc dtc;
+        dtc.kind = Kind::Kwp;
+        dtc.code = quint16((quint8(p[i]) << 8) | quint8(p[i + 1]));
+        dtc.status = quint8(p[i + 2]);
+        if (dtc.code == 0) continue; //padding
+        out->dtcs.append(dtc);
+    }
+    return true;
+}
+
+bool decodeJ1939(const QByteArray &d, bool previous, Reply *out)
+{
+    if (!out || d.size() < 6) return false;
+    out->kind = previous ? Kind::J1939Previous : Kind::J1939Active;
+    out->dtcs.clear();
+    const quint8 lamps = quint8(d[0]);
+    for (int i = 2; i + 3 < d.size(); i += 4)
+    {
+        const quint32 spn = quint32(quint8(d[i])) | (quint32(quint8(d[i + 1])) << 8) | (quint32(quint8(d[i + 2]) >> 5) << 16);
+        const int fmi = quint8(d[i + 2]) & 0x1F;
+        //no code: all zeros (an ECU with nothing to report) or all ones (padding)
+        if ((spn == 0 && fmi == 0) || spn == 0x7FFFF) continue;
+        Dtc dtc;
+        dtc.kind = out->kind;
+        dtc.code = (spn << 5) | quint32(fmi);
+        dtc.status = quint8(d[i + 3]) & 0x7F;
+        dtc.lamps = lamps;
+        out->dtcs.append(dtc);
+    }
+    return true;
+}
+
 bool decode(const QByteArray &payload, Reply *out)
 {
     if (payload.isEmpty() || !out) return false;
@@ -100,9 +232,50 @@ bool decode(const QByteArray &payload, Reply *out)
     case 0x47: return decodeObd(payload, Kind::ObdPending, out);
     case 0x4A: return decodeObd(payload, Kind::ObdPermanent, out);
     case 0x59: return decodeUds(payload, out);
+    case 0x58: return decodeKwp(payload, out);
     default: return false;
     }
 }
+}
+
+bool J1939TransportListener::feed(int bus, quint32 id, const QByteArray &d, quint32 *pgn, quint8 *source, QByteArray *message)
+{
+    const quint32 group = DtcDecode::j1939Pgn(id);
+    if (group != DtcDecode::PgnTpCm && group != DtcDecode::PgnTpDt) return false;
+    const quint8 sa = quint8(id & 0xFF);
+    const quint8 da = quint8((id >> 8) & 0xFF);
+    const quint64 key = (quint64(quint32(bus)) << 16) | (quint64(sa) << 8) | da;
+    if (group == DtcDecode::PgnTpCm)
+    {
+        if (d.size() < 8) return false;
+        const quint8 control = quint8(d[0]);
+        if (control == 32 || control == 16) //broadcast announce, or request to send
+        {
+            Session s;
+            s.size = quint8(d[1]) | (quint8(d[2]) << 8);
+            s.packets = quint8(d[3]);
+            s.pgn = quint32(quint8(d[5])) | (quint32(quint8(d[6])) << 8) | (quint32(quint8(d[7])) << 16);
+            if (s.size < 9 || s.packets < 1 || s.packets * 7 < s.size) return false;
+            sessions.insert(key, s);
+        }
+        else if (control == 255) sessions.remove(key); //abort
+        return false;
+    }
+    auto it = sessions.find(key);
+    if (it == sessions.end() || d.size() < 2) return false;
+    if (quint8(d[0]) != it->next)
+    {
+        sessions.erase(it); //a packet missed
+        return false;
+    }
+    it->data.append(d.mid(1, 7));
+    it->next++;
+    if (it->next <= it->packets) return false;
+    *pgn = it->pgn;
+    *source = sa;
+    *message = it->data.left(it->size);
+    sessions.erase(it);
+    return true;
 }
 
 bool IsoTpListener::feed(int bus, quint32 id, const QByteArray &d, QByteArray *message)

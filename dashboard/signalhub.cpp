@@ -1151,7 +1151,18 @@ QString SignalHub::triggerProblem(int index) const
 
 bool SignalHub::dtcMatches(const QString &patterns, const DtcEntry &entry)
 {
-    const QStringList list = patterns.split(QRegularExpression("[,;\\s]+"), Qt::SkipEmptyParts);
+    //patterns apart by commas or spaces; "SPN 110 FMI 0" (J1939) is one pattern, spaces and all
+    static const QRegularExpression token("SPN\\s*[0-9*?]+(?:\\s*FMI\\s*[0-9*?]+)?|[^,;\\s]+",
+                                          QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression spn("SPN\\s*", QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression fmi("\\s*FMI\\s*", QRegularExpression::CaseInsensitiveOption);
+    QStringList list;
+    for (auto it = token.globalMatch(patterns); it.hasNext();)
+    {
+        QString p = it.next().captured(0);
+        if (p.startsWith("SPN", Qt::CaseInsensitive)) p = p.replace(spn, "SPN ").replace(fmi, " FMI ");
+        list << p;
+    }
     if (list.isEmpty()) return true;
     for (const QString &p : list)
     {
@@ -1242,9 +1253,8 @@ void SignalHub::checkDtcTriggers(qint64 frameUs)
             //each code appearing is an event of its own: it acts once, cooldown allowing
             s.wasTrue = false;
             s.actedThisTime = false;
-            const QString detail = QString("%1 from 0x%2%3").arg(event.entry.dtc.text())
-                                       .arg(QString::number(event.entry.ecu, 16).toUpper())
-                                       .arg(event.entry.description.isEmpty() ? QString() : ": " + event.entry.description);
+            const QString detail = QString("%1 from %2%3").arg(event.entry.dtc.text(), event.entry.ecuText(),
+                                       event.entry.description.isEmpty() ? QString() : ": " + event.entry.description);
             stepTrigger(t, true, frameUs, detail);
         }
     }

@@ -195,22 +195,29 @@ It reads:
   `C0035`, `B1234` or `U0100`.
 - **UDS** replies to ReadDTCInformation by status mask (`19 02`), shown as `P0301-1C` (the code and its failure
   type) with the status in words: failing now, pending, confirmed, warning lamp.
+- **KWP2000** replies to ReadDTCsByStatus (`18`), shown as `P0301` with the status in words: present now,
+  intermittent, stored, warning lamp.
+- **J1939** DM1 (active codes) and DM2 (previously active codes), which ECUs on a truck or machine bus broadcast
+  without being asked, shown as `SPN 110 FMI 0` with the lamps (MIL, red stop, amber warning, protect) and how many
+  times it happened. Messages of more than one frame are put together, broadcast (BAM) or sent to one address.
 
 Replies of more than one frame are put together, as long as the tester sends the flow control frames, which it
 always does.
 
-Each row is one code from one ECU: the code, its description, the ECU (the ID it replied on), its kind or status,
-how many replies it was in, and when it was last seen. Codes still present come first, most recently seen first. A
+Each row is one code from one ECU: the code, its description, the ECU (the ID it replied on, or `SA 0x00` for a
+J1939 source address), its kind or status, how many replies it was in, and when it was last seen. Codes still present come first, most recently seen first. A
 code is present while it's in the latest reply of its kind from that ECU; a UDS code also has to be failing,
-pending or confirmed. A reply with no codes clears that ECU's codes of that kind, and cleared codes stay in the list,
-greyed. Codes first seen in the last 5 seconds have a mark beside them; a UDS code asking for the warning lamp is
-red.
+pending or confirmed, and a KWP2000 code stored, intermittent or present now. A reply with no codes clears that
+ECU's codes of that kind, and cleared codes stay in the list, greyed. Codes first seen in the last 5 seconds have a
+mark beside them; a code asking for the warning lamp (or, for J1939, the MIL or red stop lamp) is red. An ECU sends
+DM1 about once a second; when its DM1 stops for 3 seconds of log time its active codes are greyed with "no DM1 for
+3 s", until it comes back.
 
 **Click a row** to show the log at the moment the code was first seen (see Reviewing a Log); the frame list selects
 the reply there. While reviewing, the list shows the codes as they stood at that moment.
 
-In **Properties**, **Show** can hide codes that are no longer present, and **Codes from** can show only OBD-II or
-only UDS codes.
+In **Properties**, **Show** can hide codes that are no longer present, and **Codes from** can show only OBD-II,
+UDS, KWP2000 or J1939 codes.
 
 The list works on a loaded log too: open a log of a diagnostic session and every code reported in it is listed.
 
@@ -222,11 +229,14 @@ file.
 
 - **Reply IDs**: OBD-II and UDS replies on `0x7E8` to `0x7EF` (11-bit) and `0x18DAF1xx` (29-bit) are read unless
   you untick them. **More reply IDs** adds other ECUs' reply IDs in hex, as single IDs or ranges, for example
-  `0x7A8-0x7AF, 0x6F1`. Tick **Extended addressing** when those ECUs put an address byte first.
+  `0x7A8-0x7AF, 0x6F1`. Tick **Extended addressing** when those ECUs put an address byte first. KWP2000 replies
+  are read on the same IDs.
+- **J1939**: DM1 and DM2 from any ECU on a 29-bit bus are read unless you untick it.
 - **Descriptions**: a CSV file of code descriptions. SavvyCAN doesn't come with any, so use one from your
   manufacturer or make your own. Each line is `code,description`, or `code,description,ECU` for text that only
   applies to one ECU (the ECU as its reply ID, such as `0x7E8`). Codes are written like `P0301`, or `P0301-1C` for
-  one UDS failure type; a UDS code without its own line uses its code's line. A header line, blank lines and lines
+  one UDS failure type, or `SPN 110 FMI 0` for J1939 (or `SPN 110` for any FMI; the ECU as its source address,
+  such as `0x00`); a code without its own line uses its code's line. A header line, blank lines and lines
   starting with `#` are skipped, and a description with a comma goes in double quotes:
 
       code,description,ecu
@@ -251,7 +261,7 @@ Triggers... in the main window), then **New**.
   periods: the period is the average the message came at, or one you type. It acts once each time the message stops,
   and again only after it has come back.
 - **A DTC appears**: a code turning up in the replies the DTC list reads (see Trouble Codes). **Codes** narrows it
-  down, for example `P03*, U0100` (`*` and `?` are wildcards; empty means any code). **Only codes not seen before**
+  down, for example `P03*, U0100, SPN 110` (`*` and `?` are wildcards; empty means any code). **Only codes not seen before**
   leaves out codes coming back after being cleared.
 - **Act**: **once, as it becomes true** (the default), or **again and again while true**, at most once a second.
 - **True for**: the condition has to stay true this long first, so a single odd value doesn't set it off.

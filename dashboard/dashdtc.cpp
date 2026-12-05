@@ -14,20 +14,18 @@
 #include <algorithm>
 
 namespace {
-QString ecuText(quint32 ecu)
+QString ecuText(const DtcEntry &e)
 {
-    return "0x" + QString::number(ecu, 16).toUpper();
+    return e.ecuText();
 }
 
 QString statusText(const DtcEntry &e)
 {
     if (!e.present) return QObject::tr("cleared");
-    if (e.dtc.kind == DtcDecode::Kind::Uds)
-    {
-        QString words = DtcDecode::udsStatusText(e.dtc.status);
-        return words.isEmpty() ? DtcDecode::kindName(e.dtc.kind) : words;
-    }
-    return DtcDecode::kindName(e.dtc.kind);
+    if (e.stale) return QObject::tr("no DM1 for 3 s");
+    const QString words = DtcDecode::statusText(e.dtc);
+    if (e.dtc.kind == DtcDecode::Kind::Uds) return words.isEmpty() ? DtcDecode::kindName(e.dtc.kind) : words;
+    return words.isEmpty() ? DtcDecode::kindName(e.dtc.kind) : DtcDecode::kindName(e.dtc.kind) + ", " + words;
 }
 
 QString secondsText(qint64 us)
@@ -62,8 +60,7 @@ QList<DtcEntry> DtcListWidget::rows() const
     for (const DtcEntry &e : hub->dtcTracker().entries())
     {
         if (cfg.presentOnly() && !e.present) continue;
-        const bool uds = e.dtc.kind == DtcDecode::Kind::Uds;
-        if ((source == "obd" && uds) || (source == "uds" && !uds)) continue;
+        if (source != "all" && DtcDecode::sourceOf(e.dtc.kind) != source) continue;
         list.append(e);
     }
     //present ones first, then the most recently seen
@@ -101,8 +98,9 @@ void DtcListWidget::paintEvent(QPaintEvent *event)
         p.drawText(area, Qt::AlignCenter | Qt::TextWordWrap,
                    hub && hub->dtcTracker().replyCount() > 0
                        ? tr("No DTCs: the ECUs that replied have none")
-                       : tr("No DTC replies seen yet. Replies to OBD-II Mode 03, 07 and 0A and to UDS 19 02 requests "
-                            "(from the OBD-II Poller, the UDS Scanner or a tester) show here."));
+                       : tr("No DTCs seen yet. Replies to OBD-II Mode 03, 07 and 0A, UDS 19 02 and KWP2000 18 requests "
+                            "(from the OBD-II Poller, the UDS Scanner or a tester) show here, and J1939 DM1 and DM2 "
+                            "broadcasts."));
         return;
     }
 
@@ -113,7 +111,7 @@ void DtcListWidget::paintEvent(QPaintEvent *event)
     for (const DtcEntry &e : list)
     {
         codeW = std::max(codeW, fm.horizontalAdvance(e.dtc.text()) + 12);
-        ecuW = std::max(ecuW, fm.horizontalAdvance(ecuText(e.ecu)) + 12);
+        ecuW = std::max(ecuW, fm.horizontalAdvance(ecuText(e)) + 12);
         statusW = std::max(statusW, fm.horizontalAdvance(statusText(e)) + 12);
     }
     statusW = std::min(statusW, area.width() / 3);
@@ -176,17 +174,16 @@ void DtcListWidget::paintEvent(QPaintEvent *event)
         const bool isNew = e.present && now - e.firstUs >= 0 && now - e.firstUs < NewUs;
         if (isNew) p.fillRect(QRect(area.left(), top + 2, 3, rowHeight - 4), accent);
 
-        QColor main = e.present ? textColour() : dimColour();
+        QColor main = e.present && !e.stale ? textColour() : dimColour();
         QColor codeColour = main;
-        if (e.present && e.dtc.kind == DtcDecode::Kind::Uds && (e.dtc.status & DtcDecode::WarningLamp))
-            codeColour = QColor(0xd0, 0x40, 0x40);
+        if (e.present && !e.stale && DtcDecode::warningLamp(e.dtc)) codeColour = QColor(0xd0, 0x40, 0x40);
         QColor desc = main;
         desc.setAlphaF(main.alphaF() * 0.8);
 
         QStringList texts{e.dtc.text()};
         QList<QColor> colours{codeColour};
         if (showDesc) { texts << e.description; colours << desc; }
-        if (showEcu) { texts << ecuText(e.ecu); colours << main; }
+        if (showEcu) { texts << ecuText(e); colours << main; }
         texts << statusText(e);
         colours << main;
         if (showTimes) { texts << QString("×%1").arg(e.count); colours << main; }
@@ -210,7 +207,7 @@ void DtcListWidget::mousePressEvent(QMouseEvent *event)
         const QList<DtcEntry> list = rows();
         if (row < list.size())
         {
-            emit timeClicked(double(list[row].firstUs) / 1e6, list[row].ecu);
+            emit timeClicked(double(list[row].firstUs) / 1e6, list[row].frameId);
             event->accept();
             return;
         }
@@ -231,6 +228,7 @@ QString DtcListWidget::tooltipText() const
     if (t.settings().obd29Bit) where << "0x18DAF1xx";
     if (!t.settings().extraIds.isEmpty()) where << t.settings().extraIdsText();
     lines << tr("Reply IDs: %1").arg(where.isEmpty() ? tr("none") : where.join(", ")).toHtmlEscaped();
+    lines << (t.settings().j1939 ? tr("J1939 DM1 and DM2 from any ECU") : tr("J1939 not read"));
     if (t.descriptionTable().count() > 0) lines << tr("%n description(s) loaded", nullptr, t.descriptionTable().count());
     lines << tr("Click a code to see the log where it was first seen.");
     return lines.join("<br>");
@@ -262,6 +260,9 @@ DtcSettingsDialog::DtcSettingsDialog(const DtcSettings &s, QWidget *parent) : QD
     extendedCheck = new QCheckBox(tr("Extended addressing on these (the first data byte is an address)"), this);
     extendedCheck->setChecked(s.extendedAddressing);
     form->addRow(QString(), extendedCheck);
+    j1939Check = new QCheckBox(tr("J1939 DM1 and DM2 broadcasts, from any ECU (29-bit)"), this);
+    j1939Check->setChecked(s.j1939);
+    form->addRow(tr("J1939:"), j1939Check);
 
     auto *fileRow = new QWidget(this);
     auto *fileLayout = new QHBoxLayout(fileRow);
@@ -279,8 +280,9 @@ DtcSettingsDialog::DtcSettingsDialog(const DtcSettings &s, QWidget *parent) : QD
     form->addRow(QString(), fileStatus);
     auto *csvHelp = new QLabel(tr("<small>A CSV file with lines of <b>code,description</b>, or "
                                   "<b>code,description,ECU</b> for one ECU's own text (ECU as its reply ID, such as "
-                                  "0x7E8). Codes like P0301, or P0301-1C for one UDS failure type. A header line and "
-                                  "lines starting with # are skipped.</small>"), this);
+                                  "0x7E8, or a J1939 source address). Codes like P0301, P0301-1C for one UDS failure "
+                                  "type, or SPN 110 FMI 0 (SPN 110 for every FMI). A header line and lines starting "
+                                  "with # are skipped.</small>"), this);
     csvHelp->setWordWrap(true);
     form->addRow(QString(), csvHelp);
 
@@ -342,6 +344,7 @@ DtcSettings DtcSettingsDialog::settings() const
     s.obd29Bit = obd29->isChecked();
     DtcSettings::parseExtraIds(extraEdit->text(), &s.extraIds, nullptr);
     s.extendedAddressing = extendedCheck->isChecked();
+    s.j1939 = j1939Check->isChecked();
     s.descriptionsFile = fileEdit->text().trimmed();
     return s;
 }

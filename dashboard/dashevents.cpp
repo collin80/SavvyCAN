@@ -65,9 +65,9 @@ QList<EventLogWidget::Item> EventLogWidget::items() const
         {
             Item item;
             item.timeUs = event.timeUs;
-            item.id = event.entry.ecu;
+            item.id = event.entry.frameId;
             item.severity = event.appeared ? "dtc" : "cleared";
-            const QString ecu = "0x" + QString::number(event.entry.ecu, 16).toUpper();
+            const QString ecu = event.entry.ecuText();
             item.text = event.appeared
                             ? tr("%1 from %2%3").arg(event.entry.dtc.text(), ecu,
                                                      event.firstTime ? tr(" (new)") : QString())

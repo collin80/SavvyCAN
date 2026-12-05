@@ -1009,7 +1009,7 @@ void Obd2Window::dtcsRead(quint32 ecuReplyId, const QByteArray &payload)
         it->last = now;
         it->count++;
         it->dtc.status = dtc.status;
-        it->present = dtc.kind != DtcDecode::Kind::Uds || DtcDecode::udsIsActive(dtc.status);
+        it->present = DtcDecode::isActive(dtc);
     }
     rebuildDtcTable();
 }
@@ -1030,8 +1030,8 @@ void Obd2Window::rebuildDtcTable()
     {
         const DtcRow &row = sorted[r];
         QString kind = DtcDecode::kindName(row.dtc.kind);
-        if (row.dtc.kind == DtcDecode::Kind::Uds && row.dtc.status != 0)
-            kind += ": " + DtcDecode::udsStatusText(row.dtc.status);
+        const QString words = DtcDecode::statusText(row.dtc);
+        if (!words.isEmpty()) kind += ": " + words;
         const QStringList texts = {ecuText(row.ecu), row.dtc.text(), kind,
                                    row.present ? tr("yes") : tr("cleared"), QString::number(row.count),
                                    row.first.toString("HH:mm:ss"), row.last.toString("HH:mm:ss")};

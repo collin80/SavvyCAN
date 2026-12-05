@@ -57,6 +57,7 @@ private:
     QCheckBox *obd29;
     QLineEdit *extraEdit;
     QCheckBox *extendedCheck;
+    QCheckBox *j1939Check;
     QLineEdit *fileEdit;
     QLabel *fileStatus;
     QLabel *errorLabel;

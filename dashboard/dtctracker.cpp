@@ -71,6 +71,7 @@ QJsonObject DtcSettings::toJson() const
     if (!extraIds.isEmpty()) obj["extraIds"] = extraIdsText();
     if (extendedAddressing) obj["extendedAddressing"] = true;
     if (!descriptionsFile.isEmpty()) obj["descriptions"] = descriptionsFile;
+    if (!j1939) obj["j1939"] = false;
     return obj;
 }
 
@@ -82,6 +83,7 @@ DtcSettings DtcSettings::fromJson(const QJsonObject &obj)
     parseExtraIds(obj.value("extraIds").toString(), &s.extraIds, nullptr);
     s.extendedAddressing = obj.value("extendedAddressing").toBool(false);
     s.descriptionsFile = obj.value("descriptions").toString();
+    s.j1939 = obj.value("j1939").toBool(true);
     return s;
 }
 
@@ -124,6 +126,7 @@ bool DtcDescriptions::parse(const QString &text, QString *error)
 {
     QHash<QString, QList<Item>> loaded;
     static const QRegularExpression codePattern("^[PCBU][0-3][0-9A-F]{3}(-[0-9A-F]{2})?$");
+    static const QRegularExpression spnPattern("^SPN\\s*(\\d{1,6})(?:\\s*FMI\\s*(\\d{1,2}))?$"); //J1939
     int lineNo = 0;
     for (const QString &raw : text.split('\n'))
     {
@@ -131,11 +134,17 @@ bool DtcDescriptions::parse(const QString &text, QString *error)
         const QString line = raw.trimmed();
         if (line.isEmpty() || line.startsWith('#')) continue;
         const QStringList f = csvFields(line);
-        const QString code = f.value(0).toUpper();
-        if (!codePattern.match(code).hasMatch())
+        QString code = f.value(0).trimmed().toUpper();
+        const QRegularExpressionMatch spn = spnPattern.match(code);
+        if (spn.hasMatch()) //written as the list shows it: "SPN 110 FMI 0", or "SPN 110" for any FMI
+        {
+            code = "SPN " + QString::number(spn.captured(1).toUInt());
+            if (!spn.captured(2).isEmpty()) code += " FMI " + QString::number(spn.captured(2).toUInt());
+        }
+        else if (!codePattern.match(code).hasMatch())
         {
             if (loaded.isEmpty() && lineNo <= 1) continue; //a header line
-            if (error) *error = QObject::tr("Line %1: \"%2\" isn't a code like P0301 or P0301-1C").arg(lineNo).arg(f.value(0));
+            if (error) *error = QObject::tr("Line %1: \"%2\" isn't a code like P0301, P0301-1C or SPN 110 FMI 0").arg(lineNo).arg(f.value(0));
             return false;
         }
         Item item;
@@ -184,6 +193,12 @@ QString DtcDescriptions::lookup(const DtcDecode::Dtc &dtc, quint32 ecu) const
     return text;
 }
 
+QString DtcEntry::ecuText() const
+{
+    if (DtcDecode::sourceOf(dtc.kind) == "j1939") return "SA 0x" + QString("%1").arg(ecu & 0xFF, 2, 16, QChar('0')).toUpper();
+    return "0x" + QString::number(ecu, 16).toUpper();
+}
+
 // ---------- tracker ----------
 
 void DtcTracker::setSettings(const DtcSettings &s)
@@ -200,11 +215,53 @@ void DtcTracker::clear()
     appearedNow.clear();
     plain.reset();
     addressed.reset();
+    j1939Transport.reset();
+    lastDm1Us.clear();
+    newestUs = 0;
     replies = 0;
+}
+
+bool DtcTracker::feedJ1939(const CommFrame &frame, qint64 frameUs, bool *handled)
+{
+    *handled = false;
+    if (!config.j1939 || !frame.hasExtendedFrameFormat()) return false;
+    const quint32 id = frame.frameId();
+    const quint32 pgn = DtcDecode::j1939Pgn(id);
+    QByteArray data;
+    quint32 messagePgn = pgn;
+    quint8 source = quint8(id & 0xFF);
+    if (pgn == DtcDecode::PgnTpCm || pgn == DtcDecode::PgnTpDt)
+    {
+        *handled = true;
+        if (!j1939Transport.feed(frame.getBus(), id, frame.payload(), &messagePgn, &source, &data)) return false;
+    }
+    else if (pgn == DtcDecode::PgnDm1 || pgn == DtcDecode::PgnDm2)
+    {
+        *handled = true;
+        data = frame.payload();
+    }
+    else return false;
+    if (messagePgn != DtcDecode::PgnDm1 && messagePgn != DtcDecode::PgnDm2) return false;
+    DtcDecode::Reply reply;
+    if (!DtcDecode::decodeJ1939(data, messagePgn == DtcDecode::PgnDm2, &reply)) return false;
+    if (messagePgn == DtcDecode::PgnDm1) lastDm1Us.insert((quint64(quint32(frame.getBus())) << 8) | source, frameUs);
+    apply(frame.getBus(), source, reply, frameUs, id);
+    return true;
+}
+
+bool DtcTracker::isStale(const DtcEntry &e) const
+{
+    if (e.dtc.kind != DtcDecode::Kind::J1939Active || !e.present) return false;
+    const qint64 last = lastDm1Us.value((quint64(quint32(e.bus)) << 8) | (e.ecu & 0xFF), e.lastUs);
+    return newestUs - last > StaleUs;
 }
 
 bool DtcTracker::feed(const CommFrame &frame, qint64 frameUs)
 {
+    newestUs = frameUs; //frames come in order; after a jump back the hub reads them again from there
+    bool j1939 = false;
+    const bool changed = feedJ1939(frame, frameUs, &j1939);
+    if (j1939) return changed;
     const quint32 id = frame.frameId();
     const bool ext = frame.hasExtendedFrameFormat();
     if (!config.isReplyId(id, ext)) return false;
@@ -213,11 +270,11 @@ bool DtcTracker::feed(const CommFrame &frame, qint64 frameUs)
     if (!listener.feed(frame.getBus(), id, frame.payload(), &message)) return false;
     DtcDecode::Reply reply;
     if (!DtcDecode::decode(message, &reply)) return false;
-    apply(frame.getBus(), id, reply, frameUs);
+    apply(frame.getBus(), id, reply, frameUs, id);
     return true;
 }
 
-void DtcTracker::apply(int bus, quint32 ecu, const DtcDecode::Reply &reply, qint64 frameUs)
+void DtcTracker::apply(int bus, quint32 ecu, const DtcDecode::Reply &reply, qint64 frameUs, quint32 frameId)
 {
     replies++;
     appearedNow.clear();
@@ -247,7 +304,9 @@ void DtcTracker::apply(int bus, quint32 ecu, const DtcDecode::Reply &reply, qint
         it->dtc.status = dtc.status;
         it->lastUs = frameUs;
         it->count++;
-        it->present = dtc.kind != DtcDecode::Kind::Uds || DtcDecode::udsIsActive(dtc.status);
+        it->dtc.lamps = dtc.lamps;
+        it->frameId = frameId;
+        it->present = DtcDecode::isActive(dtc);
         if (it->present) isPresent.insert(dtc.code);
         if (it->present && !wasPresent.contains(dtc.code))
         {
@@ -284,6 +343,7 @@ QList<DtcEntry> DtcTracker::entries() const
     {
         DtcEntry copy = e;
         copy.description = descriptions.lookup(e.dtc, e.ecu);
+        copy.stale = isStale(e);
         list.append(copy);
     }
     std::sort(list.begin(), list.end(), [](const DtcEntry &a, const DtcEntry &b) {

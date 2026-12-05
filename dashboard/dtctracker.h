@@ -18,6 +18,7 @@ struct DtcSettings
     bool obd29Bit = true;            //0x18DAF1xx
     QList<QPair<quint32, quint32>> extraIds; //more reply IDs, as ranges (both ends included), for manufacturer ECUs
     bool extendedAddressing = false; //on the extra IDs: the first data byte is an address byte
+    bool j1939 = true;               //J1939 DM1 and DM2 (29-bit IDs, any sender), single frames and transport
     QString descriptionsFile;        //CSV of code,description[,ecu]; empty for none
 
     bool isReplyId(quint32 id, bool extendedFrame) const;
@@ -31,13 +32,14 @@ struct DtcSettings
     bool operator==(const DtcSettings &o) const
     {
         return obd11Bit == o.obd11Bit && obd29Bit == o.obd29Bit && extraIds == o.extraIds
-            && extendedAddressing == o.extendedAddressing && descriptionsFile == o.descriptionsFile;
+            && extendedAddressing == o.extendedAddressing && descriptionsFile == o.descriptionsFile && j1939 == o.j1939;
     }
 };
 
 //Code descriptions from a CSV the user supplies: code,description[,ecu]. A header line, blank lines and lines
-//starting with # are skipped; fields can be in double quotes. An ECU (reply ID, as 0x7E8 or 7E8) makes the
-//description that ECU's only.
+//starting with # are skipped; fields can be in double quotes. Codes as P0301, P0301-1C, or SPN 110 FMI 0 and
+//SPN 110 for J1939. An ECU (reply ID, as 0x7E8 or 7E8, or a J1939 source address) makes the description that
+//ECU's only.
 class DtcDescriptions
 {
 public:
@@ -61,13 +63,16 @@ private:
 struct DtcEntry
 {
     DtcDecode::Dtc dtc;   //its status is the latest one
-    quint32 ecu = 0;      //the reply ID it came from
+    quint32 ecu = 0;      //the reply ID it came from; J1939: the sender's source address
+    quint32 frameId = 0;  //the ID of the frame its latest reply ended in (J1939: the DM1/DM2 or transport frame)
     int bus = 0;
     qint64 firstUs = 0;   //frame time of the first reply with it
     qint64 lastUs = 0;
     int count = 0;        //replies it was in
-    bool present = false; //in the latest reply of its kind from that ECU (UDS: and failing, pending or confirmed)
+    bool present = false; //in the latest reply of its kind from that ECU (UDS, KWP2000: and its status says so)
+    bool stale = false;   //J1939 DM1: the ECU hasn't broadcast one for StaleUs, so nobody knows if it's still active
     QString description;
+    QString ecuText() const; //"0x7E8", or "SA 0x00" for a J1939 source address
 };
 
 //A code appearing in, or going from, an ECU's replies: for the event log and DTC triggers
@@ -106,6 +111,7 @@ public:
     //what the last reply read made appear
     const QList<DtcEvent> &appeared() const { return appearedNow; }
     static constexpr int MaxEvents = 2000;
+    static constexpr qint64 StaleUs = 3000000; //a DM1 comes every second while an ECU is on
 
 private:
     struct Key
@@ -118,7 +124,9 @@ private:
     };
     friend size_t qHash(const Key &k, size_t seed) { return qHashMulti(seed, k.bus, k.ecu, int(k.kind), k.code); }
 
-    void apply(int bus, quint32 ecu, const DtcDecode::Reply &reply, qint64 frameUs);
+    void apply(int bus, quint32 ecu, const DtcDecode::Reply &reply, qint64 frameUs, quint32 frameId);
+    bool feedJ1939(const CommFrame &frame, qint64 frameUs, bool *handled);
+    bool isStale(const DtcEntry &e) const;
     void addEvent(const DtcEvent &event);
 
     DtcSettings config;
@@ -126,6 +134,9 @@ private:
     int users = 0;
     IsoTpListener plain;
     IsoTpListener addressed; //extended addressing
+    J1939TransportListener j1939Transport;
+    QHash<quint64, qint64> lastDm1Us; //(bus, source address) -> frame time of its latest DM1
+    qint64 newestUs = 0;
     QHash<Key, DtcEntry> table;
     int replies = 0;
     QVector<DtcEvent> eventList;
