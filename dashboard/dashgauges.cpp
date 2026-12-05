@@ -29,11 +29,21 @@ QFont smallFont(const QFont &base, double pixels)
 
 // ---------- gauge ----------
 
+int GaugeWidget::needleCount() const
+{
+    return std::max(1, std::min(int(cfg.signalRefs.size()), MaxNeedles));
+}
+
 void GaugeWidget::syncTarget() const
 {
-    SignalValue v = primaryValue();
-    if (!v.found || !v.hasValue) anim.reset();
-    else anim.setTarget(v.value, cfg.smooth());
+    const int n = needleCount();
+    if (anims.size() != n) anims.resize(n);
+    for (int i = 0; i < n; i++)
+    {
+        const SignalValue v = hub && i < cfg.signalRefs.size() ? hub->value(cfg.signalRefs[i]) : SignalValue();
+        if (!v.found || !v.hasValue) anims[i].reset();
+        else anims[i].setTarget(v.value, cfg.smooth());
+    }
 }
 
 bool GaugeWidget::advanceAnimation(qint64 ms)
@@ -41,19 +51,38 @@ bool GaugeWidget::advanceAnimation(qint64 ms)
     syncTarget();
     double lo, hi;
     DashFormat::range(cfg, primaryValue().info, &lo, &hi);
-    return anim.step(ms, hi - lo);
+    bool moving = false;
+    for (AnimatedValue &a : anims) moving = a.step(ms, hi - lo) || moving;
+    return moving;
 }
 
-double GaugeWidget::needleValue() const
+double GaugeWidget::needleValue(int needle) const
 {
     syncTarget();
-    return anim.value();
+    return needle >= 0 && needle < anims.size() ? anims[needle].value() : 0.0;
 }
 
-bool GaugeWidget::hasNeedle() const
+bool GaugeWidget::hasNeedle(int needle) const
 {
     syncTarget();
-    return anim.isValid();
+    return needle >= 0 && needle < anims.size() && anims[needle].isValid();
+}
+
+QColor GaugeWidget::extraNeedleColour(int needle)
+{
+    return needle == 1 ? QColor(0xf2, 0x8e, 0x2b) : QColor(0x3b, 0x8e, 0xd0); //orange, blue
+}
+
+QColor GaugeWidget::needleColour(int needle) const
+{
+    if (needle == 0)
+    {
+        const SignalValue v = primaryValue();
+        return !v.found || !v.hasValue || isStale() ? dimColour() : valueColour(v);
+    }
+    const SignalValue v = hub && needle < cfg.signalRefs.size() ? hub->value(cfg.signalRefs[needle]) : SignalValue();
+    return !v.found || !v.hasValue || (hub && hub->isStale(cfg.signalRefs[needle], cfg.staleMs)) ? dimColour()
+                                                                                                    : extraNeedleColour(needle);
 }
 
 void GaugeWidget::paintEvent(QPaintEvent *event)
@@ -63,10 +92,29 @@ void GaugeWidget::paintEvent(QPaintEvent *event)
     p.setRenderHint(QPainter::Antialiasing);
     const QRect area = contentsRect().adjusted(8, 4, -8, -6);
     if (area.width() < 16 || area.height() < 16) return;
-    const QRect rest = paintTitle(p, area);
+    QRect rest = paintTitle(p, area);
     if (rest.height() < 16) return;
 
     syncTarget();
+    //several needles: a legend under the dial says which is which, on one line or a line each
+    const int needles = needleCount();
+    QFont legendFont = smallFont(font(), std::clamp(rest.height() / 12.0, 8.0, 12.0));
+    QFontMetrics legendMetrics(legendFont);
+    const int swatch = legendMetrics.height() * 2 / 3;
+    QStringList legendTexts;
+    int legendWidth = 0;
+    for (int i = 0; i < needles && needles > 1; i++)
+    {
+        const SignalValue nv = hub ? hub->value(cfg.signalRefs[i]) : SignalValue();
+        legendTexts << QString("%1 %2").arg(cfg.signalRefs[i].displayName(),
+                                            DashFormat::valueText(nv, cfg.decimals(), cfg.showUnit(), cfg.unitOverride()));
+        legendWidth += swatch + 4 + legendMetrics.horizontalAdvance(legendTexts.last()) + (i > 0 ? 12 : 0);
+    }
+    const bool legendOneLine = legendWidth <= rest.width();
+    const int legendLines = legendTexts.isEmpty() ? 0 : legendOneLine ? 1 : needles;
+    int legendHeight = legendLines * legendMetrics.height();
+    if (legendLines > 0 && rest.height() > legendHeight + legendMetrics.height() * 4) rest.setBottom(rest.bottom() - legendHeight - 3);
+    else legendHeight = 0;
     const SignalValue v = primaryValue();
     const bool dim = !v.found || !v.hasValue || isStale();
     const int sweep = cfg.sweep();
@@ -131,14 +179,15 @@ void GaugeWidget::paintEvent(QPaintEvent *event)
     QRectF textRect(centre.x() - radius * 0.4, centre.y() + radius * 0.18, radius * 0.8, radius * (belowCentre - 0.16));
     paintValueText(p, textRect.toRect(), v, valueColour(v), radius * 0.28);
 
-    //needle
-    QColor needle = dim ? dimColour() : valueColour(v);
-    if (anim.isValid())
+    //needles, the first on top
+    for (int i = int(anims.size()) - 1; i >= 0; i--)
     {
-        double a = DashFormat::gaugeAngle(DashFormat::fraction(anim.value(), lo, hi), sweep);
-        QPointF tip = polar(centre, radius - trackWidth * 0.6, a);
-        QPointF left = polar(centre, radius * 0.045, a + 90.0);
-        QPointF right = polar(centre, radius * 0.045, a - 90.0);
+        if (!anims[i].isValid()) continue;
+        const double width = i == 0 ? 0.045 : 0.032;
+        double a = DashFormat::gaugeAngle(DashFormat::fraction(anims[i].value(), lo, hi), sweep);
+        QPointF tip = polar(centre, radius - trackWidth * (i == 0 ? 0.6 : 0.9), a);
+        QPointF left = polar(centre, radius * width, a + 90.0);
+        QPointF right = polar(centre, radius * width, a - 90.0);
         QPointF tail = polar(centre, radius * 0.12, a + 180.0);
         QPainterPath path;
         path.moveTo(tip);
@@ -147,8 +196,31 @@ void GaugeWidget::paintEvent(QPaintEvent *event)
         path.lineTo(right);
         path.closeSubpath();
         p.setPen(Qt::NoPen);
-        p.setBrush(needle);
+        p.setBrush(needleColour(i));
         p.drawPath(path);
+    }
+
+    //the legend, just under the dial: a swatch, the name and the value of each needle
+    if (legendHeight > 0)
+    {
+        p.setFont(legendFont);
+        const int lineHeight = legendMetrics.height();
+        int top = std::min(int(textRect.bottom()) + 3, rest.bottom() + 3);
+        int x = rest.left() + std::max(0, (rest.width() - legendWidth) / 2);
+        for (int i = 0; i < legendTexts.size(); i++)
+        {
+            if (!legendOneLine && i > 0) top += lineHeight;
+            if (!legendOneLine) x = rest.left();
+            const QString text = legendMetrics.elidedText(legendTexts[i], Qt::ElideRight, std::max(0, rest.right() - x - swatch - 4));
+            p.setPen(Qt::NoPen);
+            p.setBrush(needleColour(i));
+            p.drawRect(QRectF(x, top + (lineHeight - swatch) / 2.0, swatch, swatch));
+            x += swatch + 4;
+            p.setPen(dim && i == 0 ? dimColour() : textColour());
+            const int w = legendMetrics.horizontalAdvance(text);
+            p.drawText(QRect(x, top, w + 1, lineHeight), Qt::AlignLeft | Qt::AlignVCenter, text);
+            x += w + 12;
+        }
     }
     p.setPen(Qt::NoPen);
     p.setBrush(dim ? dimColour() : textColour());

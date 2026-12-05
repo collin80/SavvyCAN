@@ -2,6 +2,7 @@
 #include "dashboardcanvas.h"
 #include "dashwidget.h"
 #include "dashdtc.h"
+#include "dashgauges.h"
 #include "dashwidgetdialog.h"
 #include "deriveddialog.h"
 #include "dashevents.h"
@@ -566,6 +567,20 @@ void DashboardWindow::dropSignalsOn(DashWidget *widget, const QList<SignalRef> &
         if (cfg.signalRefs != widget->config().signalRefs) applyConfig(widget, cfg);
         return;
     }
+    if (type == "gauge") //more needles, up to the most a gauge has; the rest go into free space
+    {
+        DashWidgetConfig cfg = widget->config();
+        QList<SignalRef> rest;
+        for (const SignalRef &ref : refs)
+        {
+            if (cfg.signalRefs.contains(ref)) continue;
+            if (cfg.signalRefs.size() < GaugeWidget::MaxNeedles) cfg.signalRefs.append(ref);
+            else rest.append(ref);
+        }
+        if (cfg.signalRefs != widget->config().signalRefs) applyConfig(widget, cfg);
+        if (!rest.isEmpty()) dropSignals(page, rest, widget->config().rect().topLeft());
+        return;
+    }
     dropSignals(page, refs, widget->config().rect().topLeft()); //taken: they go into free space
 }
 
@@ -637,6 +652,11 @@ void DashboardWindow::addOfType(const QString &type)
     if (type == "dtclist" || type == "eventlog")
     {
         addWidgetOfType(type); //no signal to pick
+        return;
+    }
+    if (type == "label")
+    {
+        if (DashWidget *label = addWidgetOfType(type)) editWidget(label); //straight to writing its text
         return;
     }
     if (type == "rawmessage" || type == "msgrate")
@@ -715,7 +735,7 @@ DashWidget *DashboardWindow::applyConfig(DashWidget *widget, const DashWidgetCon
     else widget->setConfig(changed);
     page->relayout();
     setDirty(true);
-    if (signalsChanged || DashWidget::keepsHistory(changed.type)) reloadValues(); //history to fill
+    if (signalsChanged || DashWidget::keepsHistory(changed)) reloadValues(); //history to fill
     updateStatus();
     return widget;
 }

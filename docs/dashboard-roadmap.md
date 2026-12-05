@@ -26,8 +26,8 @@ playback graph fix.
 | 5d: UDS DTC polling (in the OBD-II Poller, normal addressing) | Merged: #32 → `85e2b7c` (2026-12-05). Fork Build CI passed (Linux, Windows, unit tests). Not yet tried on a car |
 | 5e-5f: J1939/KWP2000, clearing | Planned (2026-12-04), section 5 |
 | 6a: raw message, message rate and bit flags widgets; "message missing" trigger | Merged: #33 → `3f28a31` (2026-12-05). 110/110 under ASan/UBSan; Fork Build CI passed (Linux, Windows, unit tests). Not yet tried with a live bus |
-| 6b: cell grid, XY plot, state timeline, histogram | Built on `dashboard-phase6b-analysis` (2026-12-05, from `fork-ci` `3f28a31`): `TestDashboard` 119/119 under ASan/UBSan; not yet tried with a live bus |
-| 6c: label, sparkline, several needles, compass | Planned (2026-12-04), section 5 |
+| 6b: cell grid, XY plot, state timeline, histogram | Merged: #34 → `2e49396` (2026-12-05). 119/119 under ASan/UBSan; Fork Build CI passed (Linux, Windows, unit tests). Not yet tried with a live bus |
+| 6c: label, sparkline, several needles, compass | Built on `dashboard-phase6c-polish` (2026-12-05, from `fork-ci` `2e49396`): `TestDashboard` 125/125 under ASan/UBSan; not yet tried with a live bus |
 | 7: controls that send frames | Not planned: written up in section 5 for a decision after phase 5 (question 10) |
 
 ---
@@ -545,7 +545,7 @@ works whether or not any DBC describes it, which matters most on an unknown bus.
   painting at several sizes (64-byte CAN FD too); the picker, Properties rows and the trigger dialog; the window
   (add, flash, save and reopen, removal). A screenshot, `dashboard-re.png`.
 
-#### 6b: analysis widgets (`dashboard-phase6b-analysis`, built 2026-12-05)
+#### 6b: analysis widgets (`dashboard-phase6b-analysis`, merged 2026-12-05 as #34)
 
 These need nothing new in the hub beyond the history it keeps already.
 
@@ -593,7 +593,7 @@ These need nothing new in the hub beyond the history it keeps already.
   review and a click; histogram bin widths and bins; the Properties rows and settings round trip; the window (add,
   drop, save and reopen). A screenshot, `dashboard-analysis.png`.
 
-#### 6c: smaller additions (`dashboard-phase6c-polish`)
+#### 6c: smaller additions (`dashboard-phase6c-polish`, built 2026-12-05)
 
 - **Label** (`label`): text with no signal, for headings and notes on a page (size, alignment, colour). The first
   widget without a signal, so the properties dialog stops requiring one for this type.
@@ -602,6 +602,30 @@ These need nothing new in the hub beyond the history it keeps already.
   its own colour, with a legend.
 - **Compass** (`compass`): a dial that wraps at 360°, for heading or steering angle.
 - Tests: each painted at several sizes; the label with no signal saved and reopened; several needles easing.
+
+**As built (2026-12-05):**
+
+- **Label** (`label`, in `dashboard/dashextras.*`): `"text"`, `"textSize"` (0 or absent: the largest size at which
+  the wrapped text fits, up to 200 px), `"align"` (`left`, `right`, else centred), `"textColour"` (absent: the
+  theme's). No frame and no background, so it sits on the page. The DTC list and event log were already without a
+  signal; Properties now hides the signal, bus, title, number and zone rows for a label too. Adding one opens
+  Properties straight away.
+- **Sparkline** (`"sparkline": true` on a value): the value widget holds hub history for `"seconds"` (30 by
+  default) only while it's on; drawn as steps (each value holds until the next, the last until now) under the
+  number, spanning the lowest to highest value seen, centred on the moment when reviewing.
+  `DashWidget::keepsHistory(config)` covers it, so Properties reloads history when it's turned on.
+- **Several needles:** a gauge's `signalRefs` hold up to three signals (more are kept but not drawn). Needles two and
+  three are orange and blue, slimmer, under the first; each eases on its own. A legend under the dial gives each
+  name and value, on one line or a line each. Properties has a "More needles" row with Choose/Clear for two;
+  dropping signals on a gauge adds needles up to three. Colours are fixed rather than set per needle.
+- **Compass** (`compass`, `dashextras.*`): 0 at the top, clockwise; the value wrapped into 0-360 for the needle,
+  shown as it is in the number. Easing takes the short way round (the target moved by whole turns to within 180°
+  of the needle). Zones are drawn in degrees clockwise from their From. `"compassPoints"` (default true) labels
+  N/E/S/W, else degrees every 30.
+- Tests: `TestDashboard` 125 (6 more): the label's text fitting, alignment, save and reopen, Properties rows and a
+  value turned into a label; compass wrapping, point names, the short way across north, a steering angle past a
+  turn; three needles easing apart, colours, the fourth ignored, Properties and dropping signals; sparkline span,
+  points, review and the hub releasing history; settings round trips. A screenshot, `dashboard-polish.png`.
 
 ### Phase 7: controls that send frames (not planned yet; needs a decision)
 
@@ -699,9 +723,10 @@ In order:
    in Docker" and done. Anything found becomes a fix PR into `fork-ci`.
 2. **Phase 5:** 5a to 5d merged. Next, try them on a car: the OBD-II Poller reading codes, with the dashboard's
    DTC list and a DTC trigger watching. Then 5e (J1939, KWP2000) and 5f (clearing).
-3. **Phase 6:** 6a (raw message, message rate, bit flags, "message missing") merged and 6b (cell grid, XY plot,
-   state timeline, histogram) built; try them on a live bus (press buttons with a Raw Message open, pull an ECU's
-   fuse with a Message Rate open, watch a pack's cells on a Cell Grid). Then 6c.
+3. **Phase 6:** 6a (raw message, message rate, bit flags, "message missing") and 6b (cell grid, XY plot, state
+   timeline, histogram) merged, 6c (label, sparkline, several needles, compass) built; try them on a live bus
+   (press buttons with a Raw Message open, pull an ECU's fuse with a Message Rate open, watch a pack's cells on a
+   Cell Grid).
 4. **Decide on phase 7** (question 10). Nothing in it gets built without that decision.
 5. **Tidy up:** delete the merged branches `dashboard-phase1`, `dashboard-phase2-widgets`,
    `dashboard-phase3-layout` and `dashboard-phase4` (GitHub and local), and the dashboard worktree.

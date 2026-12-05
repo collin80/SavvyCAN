@@ -120,6 +120,7 @@ SOURCES += main.cpp\
     dashboard/dashpanels.cpp \
     dashboard/dashre.cpp \
     dashboard/dashanalysis.cpp \
+    dashboard/dashextras.cpp \
     dashboard/messagepickerdialog.cpp \
     dashboard/dashwidget.cpp \
     dashboard/dashwidgetdialog.cpp \
@@ -264,6 +265,7 @@ HEADERS  += mainwindow.h \
     dashboard/dashpanels.h \
     dashboard/dashre.h \
     dashboard/dashanalysis.h \
+    dashboard/dashextras.h \
     dashboard/messagepickerdialog.h \
     dashboard/dashwidget.h \
     dashboard/dashwidgetdialog.h \

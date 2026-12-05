@@ -6,6 +6,7 @@
 #include "dashpanels.h"
 #include "dashre.h"
 #include "dashanalysis.h"
+#include "dashextras.h"
 #include <QContextMenuEvent>
 #include <QHelpEvent>
 #include <QMenu>
@@ -391,7 +392,7 @@ bool DashWidget::isMissing() const
 QStringList DashWidget::types()
 {
     return {"value", "gauge", "bar", "indicator", "graph", "stats", "table", "dtclist", "eventlog",
-            "rawmessage", "msgrate", "flags", "cells", "xy", "timeline", "histogram"};
+            "rawmessage", "msgrate", "flags", "cells", "xy", "timeline", "histogram", "label", "compass"};
 }
 
 QString DashWidget::typeName(const QString &type)
@@ -412,6 +413,8 @@ QString DashWidget::typeName(const QString &type)
     if (type == "xy") return tr("XY Plot");
     if (type == "timeline") return tr("State Timeline");
     if (type == "histogram") return tr("Histogram");
+    if (type == "label") return tr("Label");
+    if (type == "compass") return tr("Compass");
     return type;
 }
 
@@ -432,12 +435,19 @@ QSize DashWidget::defaultSize(const QString &type)
     if (type == "xy") return QSize(5, 4);
     if (type == "timeline") return QSize(8, 3);
     if (type == "histogram") return QSize(4, 3);
+    if (type == "label") return QSize(4, 1);
+    if (type == "compass") return QSize(3, 3);
     return QSize(3, 2);
 }
 
 bool DashWidget::keepsHistory(const QString &type)
 {
     return type == "graph" || type == "stats" || type == "xy" || type == "timeline" || type == "histogram";
+}
+
+bool DashWidget::keepsHistory(const DashWidgetConfig &config)
+{
+    return keepsHistory(config.type) || (config.type == "value" && config.sparkline());
 }
 
 bool DashWidget::takesSignalList(const QString &type)
@@ -462,6 +472,8 @@ DashWidget *DashWidget::create(const DashWidgetConfig &config, SignalHub *hub, Q
     if (config.type == "xy") return new XYPlotWidget(config, hub, parent);
     if (config.type == "timeline") return new TimelineWidget(config, hub, parent);
     if (config.type == "histogram") return new HistogramWidget(config, hub, parent);
+    if (config.type == "label") return new LabelWidget(config, hub, parent);
+    if (config.type == "compass") return new CompassWidget(config, hub, parent);
     //value, and unknown types (from a newer version) so the file keeps them on save
     return new ValueWidget(config, hub, parent);
 }
@@ -606,6 +618,85 @@ void DashWidget::paintValueText(QPainter &p, const QRect &rect, const SignalValu
     }
 }
 
+ValueWidget::ValueWidget(const DashWidgetConfig &config, SignalHub *hub, QWidget *parent)
+    : DashWidget(config, hub, parent)
+{
+    configChanged();
+}
+
+void ValueWidget::configChanged()
+{
+    if (cfg.sparkline()) holdHistory();
+    else releaseHistory();
+}
+
+void ValueWidget::sparkSpan(double *from, double *to) const
+{
+    const double now = hub ? double(hub->newestFrameTimeUs()) / 1e6 : 0.0;
+    const double w = cfg.windowSeconds();
+    *from = hub && hub->isReviewing() ? now - w / 2.0 : now - w;
+    *to = hub && hub->isReviewing() ? now + w / 2.0 : now;
+}
+
+QVector<QPointF> ValueWidget::sparkPoints() const
+{
+    QVector<QPointF> points;
+    if (!hub || !cfg.sparkline() || cfg.signalRefs.isEmpty()) return points;
+    double from, to;
+    sparkSpan(&from, &to);
+    for (const QPointF &pt : hub->history(primarySignal()))
+        if (pt.x() >= from && pt.x() <= to && std::isfinite(pt.y())) points.append(pt);
+    return points;
+}
+
+void ValueWidget::paintSparkline(QPainter &p, const QRect &rect, const QColor &colour) const
+{
+    const QVector<QPointF> points = sparkPoints();
+    if (points.isEmpty() || rect.width() < 8 || rect.height() < 4) return;
+    double from, to;
+    sparkSpan(&from, &to);
+    double lo = points.first().y(), hi = lo;
+    for (const QPointF &pt : points)
+    {
+        lo = std::min(lo, pt.y());
+        hi = std::max(hi, pt.y());
+    }
+    if (hi - lo < 1e-12) //flat: a line across the middle
+    {
+        lo -= 1.0;
+        hi += 1.0;
+    }
+    auto toPx = [&](double t, double y) {
+        return QPointF(rect.left() + (t - from) / std::max(1e-9, to - from) * rect.width(),
+                       rect.bottom() - (y - lo) / (hi - lo) * rect.height());
+    };
+    //each value holds until the next, and the last until now
+    QPolygonF line;
+    for (int i = 0; i < points.size(); i++)
+    {
+        if (i > 0) line << toPx(points[i].x(), points[i - 1].y());
+        line << toPx(points[i].x(), points[i].y());
+    }
+    const double end = hub && hub->isReviewing() ? std::min(to, double(hub->newestFrameTimeUs()) / 1e6) : to;
+    line << toPx(std::max(end, points.last().x()), points.last().y());
+    p.save();
+    p.setRenderHint(QPainter::Antialiasing);
+    p.setClipRect(rect.adjusted(-2, -2, 2, 2));
+    QPolygonF fill = line;
+    fill << QPointF(line.last().x(), rect.bottom()) << QPointF(line.first().x(), rect.bottom());
+    QColor under = colour;
+    under.setAlphaF(colour.alphaF() * 0.12);
+    p.setPen(Qt::NoPen);
+    p.setBrush(under);
+    p.drawPolygon(fill);
+    QColor stroke = colour;
+    stroke.setAlphaF(colour.alphaF() * 0.8);
+    p.setPen(QPen(stroke, 1.5));
+    p.setBrush(Qt::NoBrush);
+    p.drawPolyline(line);
+    p.restore();
+}
+
 QString ValueWidget::displayText() const
 {
     if (cfg.signalRefs.isEmpty() || !hub) return QStringLiteral("—");
@@ -622,5 +713,13 @@ void ValueWidget::paintEvent(QPaintEvent *event)
 
     SignalValue v = primaryValue();
     QRect valueRect = paintTitle(p, area).adjusted(2, 0, -2, 0);
+    if (cfg.sparkline() && valueRect.height() >= 36)
+    {
+        //the line takes the bottom third, the number the rest
+        const int lineHeight = std::max(12, valueRect.height() / 3);
+        const QRect lineRect(valueRect.left(), valueRect.bottom() - lineHeight + 1, valueRect.width(), lineHeight);
+        valueRect.setBottom(lineRect.top() - 3);
+        paintSparkline(p, lineRect, valueColour(v));
+    }
     paintValueText(p, valueRect, v, valueColour(v));
 }

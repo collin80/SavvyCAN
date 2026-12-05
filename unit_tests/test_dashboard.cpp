@@ -18,6 +18,7 @@
 #include "dashboard/dashtriggerdialog.h"
 #include "dashboard/dashre.h"
 #include "dashboard/dashanalysis.h"
+#include "dashboard/dashextras.h"
 #include "dashboard/messagepickerdialog.h"
 #include "bus_protocols/dtc_decode.h"
 #include <QSignalSpy>
@@ -187,6 +188,14 @@ private slots:
     void testAnalysisSettings();
     void testWindowAnalysisWidgets();
     void testScreenshotAnalysis();
+
+    //phase 6c: label, sparkline, several needles, compass
+    void testLabelWidget();
+    void testCompassWidget();
+    void testGaugeNeedles();
+    void testValueSparkline();
+    void testPolishSettings();
+    void testScreenshotPolish();
 
 private:
     void loadTestDbc(int bus = -1);
@@ -4982,6 +4991,420 @@ void TestDashboard::testScreenshotAnalysis()
     QTest::qWait(50);
     const QString shots = qEnvironmentVariable("SAVVYCAN_SCREENSHOTS");
     if (!shots.isEmpty()) window.grab().save(shots + "/dashboard-analysis.png");
+}
+
+// ---------- phase 6c: label, sparkline, several needles, compass ----------
+
+//a heading, a steering angle, a speed and a target speed
+static const char *navDbc = R"(VERSION ""
+
+BU_: NAV
+
+BO_ 1792 NAV: 8 NAV
+ SG_ Heading : 0|16@1+ (0.01,0) [0|360] "deg" Vector__XXX
+ SG_ Steering : 16|16@1- (0.1,0) [-720|720] "deg" Vector__XXX
+ SG_ Speed : 32|16@1+ (0.01,0) [0|200] "km/h" Vector__XXX
+ SG_ TargetSpeed : 48|16@1+ (0.01,0) [0|200] "km/h" Vector__XXX
+)";
+
+static QString loadNavDbc(DBCHandler *dbc, const QTemporaryDir &dir)
+{
+    const QString path = dir.filePath("nav_test.dbc");
+    QFile file(path);
+    if (!file.open(QIODevice::WriteOnly)) return QString();
+    file.write(navDbc);
+    file.close();
+    DBCFile *loaded = dbc->loadDBCFile(path);
+    return loaded ? loaded->getFilename() : QString();
+}
+
+static CommFrame navFrame(double heading, double steering, double speed, double target, qint64 us)
+{
+    QByteArray data(8, 0);
+    auto put = [&data](int at, int raw) {
+        data[at] = char(raw & 0xFF);
+        data[at + 1] = char((raw >> 8) & 0xFF);
+    };
+    put(0, int(std::lround(heading * 100)));
+    put(2, int(std::lround(steering * 10)));
+    put(4, int(std::lround(speed * 100)));
+    put(6, int(std::lround(target * 100)));
+    CommFrame f;
+    f.setFrameId(0x700);
+    f.setPayload(data);
+    f.setTimeStamp(CommFrame::TimeStamp::fromMicroSeconds(us));
+    return f;
+}
+
+static SignalRef navRef(const QString &file, const QString &signal)
+{
+    SignalRef r;
+    r.file = file;
+    r.message = "NAV";
+    r.signal = signal;
+    return r;
+}
+
+void TestDashboard::testLabelWidget()
+{
+    DashWidgetConfig cfg;
+    cfg.type = "label";
+    std::unique_ptr<DashWidget> w(DashWidget::create(cfg, nullptr));
+    auto *label = qobject_cast<LabelWidget *>(w.get());
+    QVERIFY(label);
+    QCOMPARE(label->frameShape(), QFrame::NoFrame);
+    QVERIFY(label->shownText().contains("Double-click")); //nothing written yet
+    QVERIFY(label->alignment() & Qt::AlignHCenter);
+
+    cfg.setLabelText("Pack status");
+    w->setConfig(cfg);
+    QCOMPARE(label->shownText(), QString("Pack status"));
+    const int big = label->pixelSizeFor(QRect(0, 0, 600, 60));
+    QVERIFY(big > 20 && big <= 60);
+    QVERIFY(label->pixelSizeFor(QRect(0, 0, 60, 60)) < big); //narrower: smaller
+    cfg.setLabelText("A long note that has to wrap onto several lines to fit the widget at all");
+    w->setConfig(cfg);
+    QVERIFY(label->pixelSizeFor(QRect(0, 0, 200, 80)) < 40);
+    cfg.setTextSize(18);
+    cfg.setTextAlign("left");
+    w->setConfig(cfg);
+    QCOMPARE(label->pixelSizeFor(QRect(0, 0, 600, 60)), 18);
+    QVERIFY(label->alignment() & Qt::AlignLeft);
+    for (QSize size : {QSize(400, 40), QSize(80, 200), QSize(20, 10), QSize(1, 1)})
+    {
+        w->resize(size);
+        QVERIFY(!w->grab().isNull());
+    }
+
+    //on a page: no signal in the hub, and it comes back as it was
+    DashboardWindow window(&frames, dbc, 1);
+    DashWidget *added = window.addWidgetOfType("label");
+    QVERIFY(qobject_cast<LabelWidget *>(added));
+    QCOMPARE(added->config().rect(), QRect(0, 0, 4, 1));
+    DashWidgetConfig heading = added->config();
+    heading.setLabelText("Drive unit\nbench test");
+    heading.setTextAlign("right");
+    heading.setLabelColour(QColor(0x12, 0x34, 0x56));
+    heading.setTextSize(24);
+    window.applyConfig(added, heading);
+    QVERIFY(window.signalHub()->signalRefs().isEmpty());
+    const QString path = dir.filePath("label.sdash");
+    QString error;
+    QVERIFY(window.saveFile(path, &error));
+    DashboardWindow reopened(&frames, dbc, 1);
+    QCOMPARE(reopened.canvas()->dashWidgets().count(), 1);
+    const DashWidgetConfig back = reopened.canvas()->dashWidgets().first()->config();
+    QCOMPARE(back.type, QString("label"));
+    QCOMPARE(back.labelText(), QString("Drive unit\nbench test"));
+    QCOMPARE(back.textAlign(), QString("right"));
+    QCOMPARE(back.labelColour(), QColor(0x12, 0x34, 0x56));
+    QCOMPARE(back.textSize(), 24);
+    QVERIFY(back.signalRefs.isEmpty());
+
+    //Properties: the text and its look, nothing about signals
+    DashWidgetDialog dialog(back, dbc, nullptr, 1, 12);
+    for (const char *row : {"text", "textSize", "align", "textColour"}) QVERIFY2(dialog.isRowShown(row), row);
+    for (const char *row : {"signal", "signals", "bus", "title", "decimals", "unit", "zones", "stale", "seconds"})
+        QVERIFY2(!dialog.isRowShown(row), row);
+    QVERIFY(dialog.errorText().isEmpty());
+    dialog.setLabelText("Changed");
+    DashWidgetConfig out = dialog.config();
+    QCOMPARE(out.labelText(), QString("Changed"));
+    QCOMPARE(out.textAlign(), QString("right"));
+    QCOMPARE(out.labelColour(), QColor(0x12, 0x34, 0x56));
+    QVERIFY(out.signalRefs.isEmpty());
+    //a value turned into a label drops its signal
+    DashWidgetConfig value;
+    value.type = "value";
+    value.signalRefs = {ref("ENGINE", "RPM")};
+    DashWidgetDialog toLabel(value, dbc, nullptr, 1, 12);
+    toLabel.setType("label");
+    QVERIFY(toLabel.config().signalRefs.isEmpty());
+}
+
+void TestDashboard::testCompassWidget()
+{
+    QCOMPARE(CompassWidget::wrap360(-90), 270.0);
+    QCOMPARE(CompassWidget::wrap360(720), 0.0);
+    QCOMPARE(CompassWidget::wrap360(359.5), 359.5);
+    QCOMPARE(CompassWidget::wrap360(std::nan("")), 0.0);
+    QCOMPARE(CompassWidget::pointName(0), QString("N"));
+    QCOMPARE(CompassWidget::pointName(44), QString("NE"));
+    QCOMPARE(CompassWidget::pointName(350), QString("N"));
+    QCOMPARE(CompassWidget::pointName(180), QString("S"));
+    QCOMPARE(CompassWidget::pointName(-45), QString("NW"));
+
+    const QString nav = loadNavDbc(dbc, dir);
+    SignalHub hub(dbc);
+    DashWidgetConfig cfg;
+    cfg.type = "compass";
+    cfg.signalRefs = {navRef(nav, "Heading")};
+    std::unique_ptr<DashWidget> w(DashWidget::create(cfg, &hub));
+    auto *compass = qobject_cast<CompassWidget *>(w.get());
+    QVERIFY(compass);
+    QVERIFY(!compass->hasNeedle());
+    frames << navFrame(350, 0, 0, 0, 0);
+    hub.framesUpdated(frames, 1);
+    QVERIFY(compass->hasNeedle());
+    QCOMPARE(compass->heading(), 350.0);
+
+    //350 to 10: the short way, across north
+    frames << navFrame(10, 0, 0, 0, 100000);
+    hub.framesUpdated(frames, 1);
+    QVERIFY(compass->advanceAnimation(45));
+    const double between = compass->heading();
+    QVERIFY2(between > 350.0 || between < 10.0, qPrintable(QString::number(between)));
+    compass->advanceAnimation(2000);
+    QVERIFY(std::fabs(compass->heading() - 10.0) < 1e-6);
+    frames << navFrame(0, 0, 0, 0, 200000); //10 to 0 (360): back a little, not a turn
+    hub.framesUpdated(frames, 1);
+    compass->advanceAnimation(45);
+    QVERIFY(compass->heading() < 10.0);
+    compass->advanceAnimation(2000);
+    QVERIFY(std::fabs(compass->heading()) < 1e-6 || std::fabs(compass->heading() - 360.0) < 1e-6);
+    QVERIFY(!compass->advanceAnimation(30)); //arrived
+
+    //a steering angle past a turn wraps; without motion the needle jumps
+    cfg.signalRefs = {navRef(nav, "Steering")};
+    cfg.setSmooth(false);
+    cfg.setCompassPoints(false);
+    w->setConfig(cfg);
+    frames << navFrame(0, -450, 0, 0, 300000);
+    hub.framesUpdated(frames, 1);
+    QCOMPARE(compass->heading(), 270.0);
+    cfg.setZones({{350, 370, QColor(Qt::red)}});
+    w->setConfig(cfg);
+    for (QSize size : {QSize(300, 300), QSize(120, 300), QSize(300, 80), QSize(30, 30), QSize(1, 1)})
+    {
+        w->resize(size);
+        QVERIFY(!w->grab().isNull());
+    }
+
+    //Properties: motion, the scale and zones; no range or sweep
+    DashWidgetDialog dialog(cfg, dbc, &hub, 1, 12);
+    for (const char *row : {"signal", "smooth", "compassPoints", "zones", "decimals", "unit"}) QVERIFY2(dialog.isRowShown(row), row);
+    for (const char *row : {"range", "sweep", "needles", "sparkline"}) QVERIFY2(!dialog.isRowShown(row), row);
+    DashWidgetConfig out = dialog.config();
+    QVERIFY(!out.compassPoints());
+    QVERIFY(!out.smooth());
+    QCOMPARE(out.zones().size(), 1);
+}
+
+void TestDashboard::testGaugeNeedles()
+{
+    const QString nav = loadNavDbc(dbc, dir);
+    SignalHub hub(dbc);
+    DashWidgetConfig cfg;
+    cfg.type = "gauge";
+    cfg.signalRefs = {navRef(nav, "Speed"), navRef(nav, "TargetSpeed"), navRef(nav, "Nope"), navRef(nav, "Heading")};
+    std::unique_ptr<DashWidget> w(DashWidget::create(cfg, &hub));
+    auto *gauge = qobject_cast<GaugeWidget *>(w.get());
+    QVERIFY(gauge);
+    QCOMPARE(gauge->needleCount(), 3); //the fourth is past the most
+    frames << navFrame(0, 0, 50, 80, 0);
+    hub.framesUpdated(frames, 1);
+    QCOMPARE(gauge->needleValue(0), 50.0);
+    QCOMPARE(gauge->needleValue(1), 80.0);
+    QVERIFY(gauge->hasNeedle(1));
+    QVERIFY(!gauge->hasNeedle(2)); //not in the DBC
+    QVERIFY(!gauge->hasNeedle(3));
+    QCOMPARE(gauge->needleColour(1), GaugeWidget::extraNeedleColour(1));
+    QVERIFY(GaugeWidget::extraNeedleColour(1) != GaugeWidget::extraNeedleColour(2));
+
+    //each eases on its own
+    frames << navFrame(0, 0, 60, 120, 100000);
+    hub.framesUpdated(frames, 1);
+    QVERIFY(gauge->advanceAnimation(45));
+    QVERIFY(gauge->needleValue(1) > 80.0 && gauge->needleValue(1) < 120.0);
+    QVERIFY(gauge->needleValue(0) > 50.0 && gauge->needleValue(0) < 60.0);
+    gauge->advanceAnimation(2000);
+    QCOMPARE(gauge->needleValue(1), 120.0);
+    QVERIFY(!gauge->advanceAnimation(30));
+    for (QSize size : {QSize(300, 300), QSize(300, 120), QSize(120, 300), QSize(30, 30), QSize(1, 1)})
+    {
+        w->resize(size);
+        QVERIFY(!w->grab().isNull());
+    }
+    //one signal: as before
+    cfg.signalRefs = {navRef(nav, "Speed")};
+    w->setConfig(cfg);
+    QCOMPARE(gauge->needleCount(), 1);
+    QCOMPARE(gauge->needleValue(0), 60.0);
+
+    //Properties: the second and third needles
+    cfg.signalRefs = {navRef(nav, "Speed"), navRef(nav, "TargetSpeed")};
+    DashWidgetDialog dialog(cfg, dbc, &hub, 1, 12);
+    QVERIFY(dialog.isRowShown("needles"));
+    QVERIFY(dialog.isRowShown("signal"));
+    QCOMPARE(dialog.extraNeedles(), QList<SignalRef>({navRef(nav, "TargetSpeed")}));
+    dialog.setExtraNeedle(1, navRef(nav, "Heading"));
+    QCOMPARE(dialog.config().signalRefs.size(), 3);
+    QCOMPARE(dialog.config().signalRefs[2], navRef(nav, "Heading"));
+    dialog.setExtraNeedle(0, SignalRef());
+    QCOMPARE(dialog.config().signalRefs, QList<SignalRef>({navRef(nav, "Speed"), navRef(nav, "Heading")}));
+    dialog.setType("bar"); //a bar has one signal
+    QVERIFY(!dialog.isRowShown("needles"));
+    QCOMPARE(dialog.config().signalRefs.size(), 1);
+
+    //dropped on a gauge: needles up to three, the rest into free space
+    DashboardWindow window(&frames, dbc, 1);
+    DashWidget *placed = window.addWidgetForSignal("gauge", navRef(nav, "Speed"));
+    window.dropSignalsOn(placed, {navRef(nav, "TargetSpeed"), navRef(nav, "Speed"), navRef(nav, "Heading"), navRef(nav, "Steering")});
+    QCOMPARE(placed->config().signalRefs.size(), 3);
+    QCOMPARE(window.canvas()->dashWidgets().count(), 2);
+    QCOMPARE(window.canvas()->dashWidgets()[1]->config().signalRefs.first(), navRef(nav, "Steering"));
+}
+
+void TestDashboard::testValueSparkline()
+{
+    for (int i = 0; i <= 10; i++) frames << engine(quint16(i * 40), 0, qint64(i) * 1000000); //0..100 rpm over 10 s
+    DashboardWindow window(&frames, dbc, 1);
+    DashWidgetConfig cfg;
+    cfg.type = "value";
+    cfg.signalRefs = {ref("ENGINE", "RPM")};
+    cfg.setSparkline(true);
+    cfg.setWindowSeconds(5);
+    QVERIFY(DashWidget::keepsHistory(cfg));
+    auto *value = qobject_cast<ValueWidget *>(window.addWidget(cfg));
+    QVERIFY(value);
+    QCOMPARE(window.signalHub()->historyMs(ref("ENGINE", "RPM")), 5000);
+    double from, to;
+    value->sparkSpan(&from, &to);
+    QCOMPARE(from, 5.0);
+    QCOMPARE(to, 10.0);
+    QVector<QPointF> points = value->sparkPoints();
+    QCOMPARE(points.size(), 6);
+    QCOMPARE(points.first(), QPointF(5.0, 50.0));
+    QCOMPARE(points.last(), QPointF(10.0, 100.0));
+
+    window.reviewAt(3.0); //around the moment
+    value->sparkSpan(&from, &to);
+    QCOMPARE(from, 0.5);
+    QCOMPARE(to, 5.5);
+    QCOMPARE(value->sparkPoints().size(), 5);
+    window.endReview();
+    for (QSize size : {QSize(300, 160), QSize(300, 40), QSize(80, 300), QSize(30, 30), QSize(1, 1)})
+    {
+        value->resize(size);
+        QVERIFY(!value->grab().isNull());
+    }
+
+    //Properties: the sparkline and its time
+    DashWidgetDialog dialog(value->config(), dbc, window.signalHub(), 1, 12);
+    QVERIFY(dialog.isRowShown("sparkline"));
+    QVERIFY(dialog.isRowShown("seconds"));
+    QVERIFY(!dialog.isRowShown("needles"));
+    DashWidgetConfig out = dialog.config();
+    QVERIFY(out.sparkline());
+    QCOMPARE(out.windowSeconds(), 5);
+
+    //off again: the hub lets the history go
+    cfg = value->config();
+    cfg.setSparkline(false);
+    value = qobject_cast<ValueWidget *>(window.applyConfig(value, cfg));
+    QVERIFY(value->sparkPoints().isEmpty());
+    QCOMPARE(window.signalHub()->historyMs(ref("ENGINE", "RPM")), 0);
+    QVERIFY(!DashWidget::keepsHistory(value->config()));
+    QVERIFY(!value->config().extra.contains("sparkline"));
+    DashWidgetConfig plain;
+    plain.type = "value";
+    plain.signalRefs = {ref("ENGINE", "RPM")};
+    DashWidgetDialog plainDialog(plain, dbc, nullptr, 1, 12);
+    QVERIFY(!plainDialog.config().extra.contains("seconds")); //nothing written for a value without a sparkline
+}
+
+void TestDashboard::testPolishSettings()
+{
+    for (const QString &type : {"label", "compass"})
+    {
+        QVERIFY(DashWidget::types().contains(type));
+        QVERIFY(DashWidget::typeName(type) != type);
+    }
+    QCOMPARE(DashWidget::defaultSize("label"), QSize(4, 1));
+    QCOMPARE(DashWidget::defaultSize("compass"), QSize(3, 3));
+    DashWidgetConfig cfg;
+    QCOMPARE(cfg.textAlign(), QString("center"));
+    QVERIFY(!cfg.labelColour().isValid());
+    QCOMPARE(cfg.textSize(), 0);
+    QVERIFY(!cfg.sparkline());
+    QVERIFY(cfg.compassPoints());
+    cfg.setTextAlign("middle"); //unknown: centred
+    QVERIFY(!cfg.extra.contains("align"));
+    cfg.setTextSize(0);
+    cfg.setLabelColour(QColor());
+    QVERIFY(!cfg.extra.contains("textSize") && !cfg.extra.contains("textColour"));
+    cfg.setTextSize(9999);
+    QCOMPARE(cfg.textSize(), 400);
+    cfg.setSparkline(true);
+    cfg.setCompassPoints(false);
+    const DashWidgetConfig back = DashWidgetConfig::fromJson(cfg.toJson());
+    QVERIFY(back.sparkline());
+    QVERIFY(!back.compassPoints());
+    QCOMPARE(back.textSize(), 400);
+}
+
+void TestDashboard::testScreenshotPolish()
+{
+    const QString nav = loadNavDbc(dbc, dir);
+    DashboardWindow window(&frames, dbc, 1);
+    window.resize(1100, 520);
+    window.renamePage(0, "Bench");
+    DashWidgetConfig heading;
+    heading.type = "label";
+    heading.setLabelText("Drive unit: bench test 14");
+    heading.setTextAlign("left");
+    heading.setRect(QRect(0, 0, 8, 1));
+    window.addWidget(heading);
+    DashWidgetConfig note = heading;
+    note.setLabelText("Keep speed under 120 km/h");
+    note.setTextAlign("right");
+    note.setTextSize(14);
+    note.setLabelColour(QColor(0xd0, 0x40, 0x40));
+    note.setRect(QRect(8, 0, 4, 1));
+    window.addWidget(note);
+    DashWidgetConfig rpm;
+    rpm.type = "value";
+    rpm.signalRefs = {ref("ENGINE", "RPM")};
+    rpm.setSparkline(true);
+    rpm.setRect(QRect(0, 1, 3, 2));
+    window.addWidget(rpm);
+    DashWidgetConfig speed;
+    speed.type = "value";
+    speed.signalRefs = {navRef(nav, "Speed")};
+    speed.setSparkline(true);
+    speed.setWindowSeconds(10);
+    speed.setRect(QRect(0, 3, 3, 2));
+    window.addWidget(speed);
+    DashWidgetConfig gauge;
+    gauge.type = "gauge";
+    gauge.title = "Speed and target";
+    gauge.signalRefs = {navRef(nav, "Speed"), navRef(nav, "TargetSpeed")};
+    gauge.setZones({{120, 200, QColor(0xd0, 0x40, 0x40)}});
+    gauge.setRect(QRect(3, 1, 3, 4));
+    window.addWidget(gauge);
+    DashWidgetConfig compass;
+    compass.type = "compass";
+    compass.signalRefs = {navRef(nav, "Heading")};
+    compass.setRect(QRect(6, 1, 3, 4));
+    window.addWidget(compass);
+    DashWidgetConfig wheel = compass;
+    wheel.signalRefs = {navRef(nav, "Steering")};
+    wheel.setCompassPoints(false);
+    wheel.title = "Steering wheel";
+    wheel.setRect(QRect(9, 1, 3, 4));
+    window.addWidget(wheel);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    for (int i = 0; i < 200; i++)
+    {
+        const double t = i * 0.05;
+        frames << engine(quint16(4 * (2500 + 1500 * std::sin(t * 0.9))), 3, qint64(i) * 50000);
+        frames << navFrame(std::fmod(300 + t * 9, 360), -200 + 30 * t, 60 + 50 * std::sin(t * 0.5), 100, qint64(i) * 50000 + 10);
+        window.updatedFrames(2);
+    }
+    QTest::qWait(300); //needles arrive
+    const QString shots = qEnvironmentVariable("SAVVYCAN_SCREENSHOTS");
+    if (!shots.isEmpty()) window.grab().save(shots + "/dashboard-polish.png");
 }
 
 QTEST_MAIN(TestDashboard)

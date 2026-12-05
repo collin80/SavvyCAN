@@ -115,6 +115,22 @@ struct DashWidgetConfig
     void setActiveLow(bool on) { extra["activeLow"] = on; }
     int flagColumns() const { return std::clamp(extra.value("columns").toInt(0), 0, 32); }
     void setFlagColumns(int n) { extra["columns"] = std::clamp(n, 0, 32); }
+    //label: its text, size in pixels (0: as large as fits), alignment ("left", "center", "right") and colour
+    //(invalid: the theme's text colour)
+    QString labelText() const { return extra.value("text").toString(); }
+    void setLabelText(const QString &text) { extra["text"] = text; }
+    int textSize() const { return std::clamp(extra.value("textSize").toInt(0), 0, 400); }
+    void setTextSize(int px) { if (px > 0) extra["textSize"] = std::clamp(px, 1, 400); else extra.remove("textSize"); }
+    QString textAlign() const;
+    void setTextAlign(const QString &align);
+    QColor labelColour() const;
+    void setLabelColour(const QColor &colour);
+    //value widget: a small line of the last windowSeconds() under the number
+    bool sparkline() const { return extra.value("sparkline").toBool(false); }
+    void setSparkline(bool on) { if (on) extra["sparkline"] = true; else extra.remove("sparkline"); }
+    //compass: N, E, S, W round the ring (else degrees)
+    bool compassPoints() const { return extra.value("compassPoints").toBool(true); }
+    void setCompassPoints(bool on) { extra["compassPoints"] = on; }
 
     QJsonObject toJson() const;
     static DashWidgetConfig fromJson(const QJsonObject &obj);

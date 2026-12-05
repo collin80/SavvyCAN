@@ -3,23 +3,28 @@
 
 #include "dashwidget.h"
 
-//A round dial with ticks, colour zones on the track, a needle and the value underneath
+//A round dial with ticks, colour zones on the track, a needle and the value underneath. Up to two more signals
+//get needles of their own colours on the same dial (actual and target, say), named in a legend.
 class GaugeWidget : public DashWidget
 {
     Q_OBJECT
 public:
     using DashWidget::DashWidget;
+    static constexpr int MaxNeedles = 3;
     bool advanceAnimation(qint64 ms) override;
-    double needleValue() const; //where the needle points now (it eases towards the value)
-    bool hasNeedle() const;
+    int needleCount() const; //one per signal, up to MaxNeedles
+    double needleValue(int needle = 0) const; //where a needle points now (it eases towards the value)
+    bool hasNeedle(int needle = 0) const;
+    QColor needleColour(int needle) const; //the first: its zone colour; the others: their own
+    static QColor extraNeedleColour(int needle);
 
 protected:
     void paintEvent(QPaintEvent *event) override;
-    void configChanged() override { anim.reset(); }
+    void configChanged() override { anims.clear(); }
 
 private:
     void syncTarget() const;
-    mutable AnimatedValue anim;
+    mutable QVector<AnimatedValue> anims;
 };
 
 //A horizontal or vertical bar filled to the value, with the range ends and the value written beside it

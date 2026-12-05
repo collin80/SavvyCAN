@@ -48,6 +48,8 @@ Adding Widgets
    - **XY Plot**: one signal against another, as a trail that fades with age. It asks for the X signal, then the Y.
    - **State Timeline**: signals with states (gear, contactor, BMS state) as coloured bands over time.
    - **Histogram**: how often a signal had each value over the last 60 seconds.
+   - **Label**: text with no signal, for a heading or a note on the page. Properties opens so you can write it.
+   - **Compass**: a dial that goes all the way round, for a heading or a steering angle.
 2. Find the signal (for a Raw Message or Message Rate, the message: see below). The search box matches signal names, message names and comments, so typing part of a name is
    usually enough. Double-click the signal, or select it and click OK.
 3. The widget goes into the first free space on the page.
@@ -57,6 +59,7 @@ hides it). Select several with Ctrl or Shift to drag them together:
 
 - dropped on an empty part of the page, each becomes a value there, side by side;
 - dropped on a graph or a table, they're added to it as more lines or rows;
+- dropped on a gauge, they become its second and third needles (any more go into free space);
 - dropped on any other widget, they go into the first free space.
 
 Double-clicking a signal in the panel adds it as a value. The panel keeps up when DBC files are loaded or removed.
@@ -150,6 +153,8 @@ range first, then amber below it, then green below that; change the numbers and 
 - **Gauge**: zones are coloured bands on the dial, and the needle and number take the colour of the zone the value
   is in.
 - **Bar**: zones are shown faintly along the bar, and the bar fills in the colour of the zone the value is in.
+- **Compass**: zones are bands on the ring, in degrees clockwise from the top (350 to 370 crosses 0), and the needle
+  takes the colour of the zone the value is in.
 - **Indicator**: without zones, the lamp lights in its lit colour whenever the value isn't 0. With zones, it lights
   in the colour of the zone the value is in, and stays dark outside every zone. For one value of a value table,
   make From and To the same: for example 3 to 3 in green for `Drive`, and 1 to 1 in amber for `Reverse`.
@@ -376,6 +381,42 @@ gets one bar per gear), or set **Bin width**. Zones colour the bars.
 
 When reviewing a log, the XY plot shows the trail up to the moment reviewed, and the timeline and histogram show
 the time around it.
+
+
+Labels, Sparklines, Needles and Compass
+=======================================
+
+Label
+-----
+
+Text on the page with no signal behind it: a heading over a group of widgets, or a note such as "Keep speed under
+120 km/h". In Properties write the **Text** (several lines if you like), and pick the **Text size** (Fit the widget
+makes it as large as fits), **Alignment** and **Text colour** (Theme's follows the light or dark theme). A label has
+no frame, so it reads as part of the page; Edit Layout outlines it like any other widget.
+
+Sparkline
+---------
+
+Tick **Sparkline** in a Value's Properties for a small line of the last 30 seconds (**Sparkline over**) under the
+number, to see at a glance whether it's rising, falling or steady. The line spans the lowest to the highest value
+in that time. When reviewing a log, it shows the time around the moment reviewed.
+
+Several Needles on a Gauge
+--------------------------
+
+A gauge can show up to three signals on one dial, such as speed and target speed, or two temperatures. In
+Properties, **More needles** has a Choose... button for the second (orange) and third (blue) needle, or drop
+signals from the Signals panel onto the gauge. The first signal's needle takes its zone colour and its value is the
+number under the dial; a legend under it names every needle with its value. All the needles share the dial's
+range, which comes from the first signal (or the Range you set).
+
+Compass
+-------
+
+A dial that goes all the way round: 0 at the top, clockwise, wrapping at 360. For a heading, a wind direction or a
+steering angle: a steering angle of 450° points the same way as 90°, while the number underneath shows 450. With
+Motion on, the needle takes the short way round, so going from 350 to 10 turns 20° through the top rather than
+340° back. **Scale** shows N, E, S and W round the ring, or the degrees every 30.
 
 
 Derived Signals

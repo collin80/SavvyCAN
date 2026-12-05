@@ -64,6 +64,10 @@ public:
     void setSeenMessages(const QList<MessageRef> &list) { seenMessages = list; }
     //cell grid: fill the signal list with every signal matching a pattern; how many matched
     int applyPattern(const QString &pattern);
+    //gauge: the signals of the second and third needles (an invalid ref: none)
+    void setExtraNeedle(int index, const SignalRef &ref);
+    QList<SignalRef> extraNeedles() const; //the ones chosen, in order
+    void setLabelText(const QString &text); //label
 
 public slots:
     void accept() override;
@@ -90,6 +94,8 @@ private:
     QList<QRect> occupied;
     int pageColumns;
     QColor lit;
+    QColor labelCol; //invalid: the theme's
+    SignalRef needleRefs[2];
 
     QFormLayout *form;
     QHash<QString, QWidget *> rows; //setting -> the field whose row is shown or hidden
@@ -109,6 +115,13 @@ private:
     QCheckBox *xRangeAuto;
     QDoubleSpinBox *xMinSpin, *xMaxSpin;
     QDoubleSpinBox *binSpin;
+    QPlainTextEdit *labelTextEdit;
+    QSpinBox *textSizeSpin;
+    QComboBox *alignBox;
+    QPushButton *labelColourButton;
+    QCheckBox *sparklineCheck;
+    QCheckBox *compassPointsCheck;
+    QLabel *needleLabels[2];
     QListWidget *signalList;
     QSpinBox *secondsSpin;
     QComboBox *busBox;

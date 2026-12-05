@@ -1,5 +1,6 @@
 #include "dashwidgetdialog.h"
 #include "dashwidget.h"
+#include "dashgauges.h"
 #include "signalhub.h"
 #include "messagepickerdialog.h"
 #include "signalpickerdialog.h"
@@ -148,7 +149,7 @@ void DashZoneEditor::removeSelected()
 DashWidgetDialog::DashWidgetDialog(const DashWidgetConfig &config, DBCHandler *handler, SignalHub *hub, int numBuses,
                                    int columns, QWidget *parent)
     : QDialog(parent), original(config), message(config.messageRef()), numBuses(numBuses), dbcHandler(handler), hub(hub),
-      pageColumns(std::max(1, columns)), lit(config.litColour())
+      pageColumns(std::max(1, columns)), lit(config.litColour()), labelCol(config.labelColour())
 {
     setWindowTitle(tr("Widget Properties"));
     auto *layout = new QVBoxLayout(this);
@@ -245,6 +246,97 @@ DashWidgetDialog::DashWidgetDialog(const DashWidgetConfig &config, DBCHandler *h
 
     titleEdit = new QLineEdit(config.title, this);
     form->addRow(tr("Title:"), titleEdit);
+    rows["title"] = titleEdit;
+
+    //a gauge's second and third needles
+    auto *needlesBox = new QWidget(this);
+    auto *needlesLayout = new QVBoxLayout(needlesBox);
+    needlesLayout->setContentsMargins(0, 0, 0, 0);
+    for (int i = 0; i < 2; i++)
+    {
+        if (config.type == "gauge" && config.signalRefs.size() > i + 1)
+        {
+            needleRefs[i] = config.signalRefs[i + 1];
+            needleRefs[i].bus = -1; //the bus box sets it
+        }
+        auto *line = new QWidget(needlesBox);
+        auto *lineLayout = new QHBoxLayout(line);
+        lineLayout->setContentsMargins(0, 0, 0, 0);
+        auto *swatch = new QLabel(line);
+        swatch->setFixedSize(12, 12);
+        swatch->setStyleSheet(QString("background: %1;").arg(GaugeWidget::extraNeedleColour(i + 1).name()));
+        needleLabels[i] = new QLabel(line);
+        auto *choose = new QPushButton(tr("Choose..."), line);
+        auto *clear = new QPushButton(tr("Clear"), line);
+        lineLayout->addWidget(swatch);
+        lineLayout->addWidget(needleLabels[i], 1);
+        lineLayout->addWidget(choose);
+        lineLayout->addWidget(clear);
+        needlesLayout->addWidget(line);
+        connect(choose, &QPushButton::clicked, this, [this, i]() {
+            SignalPickerDialog picker(dbcHandler, this);
+            picker.setDerivedSignals(derivedList);
+            picker.setWindowTitle(tr("Choose a Signal for Needle %1").arg(i + 2));
+            if (needleRefs[i].isValid()) picker.setCurrent(needleRefs[i]);
+            if (picker.exec() == QDialog::Accepted && picker.selected().isValid()) setExtraNeedle(i, picker.selected());
+        });
+        connect(clear, &QPushButton::clicked, this, [this, i]() { setExtraNeedle(i, SignalRef()); });
+    }
+    form->addRow(tr("More needles:"), needlesBox);
+    rows["needles"] = needlesBox;
+
+    //a label's text and how it looks
+    labelTextEdit = new QPlainTextEdit(this);
+    labelTextEdit->setPlaceholderText(tr("A heading, or a note for whoever reads the page"));
+    labelTextEdit->setPlainText(config.labelText());
+    labelTextEdit->setMaximumHeight(90);
+    form->addRow(tr("Text:"), labelTextEdit);
+    rows["text"] = labelTextEdit;
+    textSizeSpin = new QSpinBox(this);
+    textSizeSpin->setRange(0, 400);
+    textSizeSpin->setSuffix(tr(" px"));
+    textSizeSpin->setSpecialValueText(tr("Fit the widget"));
+    textSizeSpin->setValue(config.textSize());
+    form->addRow(tr("Text size:"), textSizeSpin);
+    rows["textSize"] = textSizeSpin;
+    alignBox = new QComboBox(this);
+    alignBox->addItem(tr("Left"), "left");
+    alignBox->addItem(tr("Centre"), "center");
+    alignBox->addItem(tr("Right"), "right");
+    alignBox->setCurrentIndex(std::max(0, alignBox->findData(config.textAlign())));
+    form->addRow(tr("Alignment:"), alignBox);
+    rows["align"] = alignBox;
+    auto *colourRow = new QWidget(this);
+    auto *colourLayout = new QHBoxLayout(colourRow);
+    colourLayout->setContentsMargins(0, 0, 0, 0);
+    labelColourButton = new QPushButton(colourRow);
+    auto *themeColour = new QPushButton(tr("Theme's"), colourRow);
+    themeColour->setToolTip(tr("The text colour of the light or dark theme"));
+    colourLayout->addWidget(labelColourButton);
+    colourLayout->addWidget(themeColour);
+    colourLayout->addStretch(1);
+    form->addRow(tr("Text colour:"), colourRow);
+    rows["textColour"] = colourRow;
+    auto showLabelColour = [this]() {
+        if (labelCol.isValid()) paintSwatch(labelColourButton, labelCol);
+        else
+        {
+            labelColourButton->setStyleSheet(QString());
+            labelColourButton->setText(tr("Theme's"));
+        }
+    };
+    showLabelColour();
+    connect(labelColourButton, &QPushButton::clicked, this, [this, showLabelColour]() {
+        const QColor chosen = QColorDialog::getColor(labelCol.isValid() ? labelCol : palette().color(QPalette::Text), this,
+                                                     tr("Text Colour"));
+        if (!chosen.isValid()) return;
+        labelCol = chosen;
+        showLabelColour();
+    });
+    connect(themeColour, &QPushButton::clicked, this, [this, showLabelColour]() {
+        labelCol = QColor();
+        showLabelColour();
+    });
 
     decimalsSpin = new QSpinBox(this);
     decimalsSpin->setRange(-1, 6);
@@ -316,12 +408,25 @@ DashWidgetDialog::DashWidgetDialog(const DashWidgetConfig &config, DBCHandler *h
     minSpin->setEnabled(!rangeAuto->isChecked());
     maxSpin->setEnabled(!rangeAuto->isChecked());
 
+    sparklineCheck = new QCheckBox(tr("A small line of the last seconds under the number"), this);
+    sparklineCheck->setChecked(config.sparkline());
+    form->addRow(tr("Sparkline:"), sparklineCheck);
+    rows["sparkline"] = sparklineCheck;
+
     secondsSpin = new QSpinBox(this);
     secondsSpin->setRange(1, 3600);
     secondsSpin->setSuffix(tr(" s"));
     secondsSpin->setValue(config.windowSeconds());
     form->addRow(tr("Time shown:"), secondsSpin);
     rows["seconds"] = secondsSpin;
+    connect(sparklineCheck, &QCheckBox::toggled, this, [this](bool on) {
+        if (currentType() == "value") secondsSpin->setEnabled(on);
+    });
+
+    compassPointsCheck = new QCheckBox(tr("N, E, S and W round the ring (else degrees)"), this);
+    compassPointsCheck->setChecked(config.compassPoints());
+    form->addRow(tr("Scale:"), compassPointsCheck);
+    rows["compassPoints"] = compassPointsCheck;
 
     sweepSpin = new QSpinBox(this);
     sweepSpin->setRange(90, 330);
@@ -535,8 +640,17 @@ void DashWidgetDialog::updateRows()
         updateSignalList();
     }
     if (!multi && !signal.isValid() && !graphSignals.isEmpty()) signal = graphSignals.first();
-    const bool dtc = type == "dtclist" || type == "eventlog"; //no signal
+    const bool isLabel = type == "label";
+    const bool dtc = type == "dtclist" || type == "eventlog" || isLabel; //no signal
     form->setRowVisible(rows["signal"], !multi && !dtc && !msg);
+    form->setRowVisible(rows["title"], !isLabel);
+    form->setRowVisible(rows["text"], isLabel);
+    form->setRowVisible(rows["textSize"], isLabel);
+    form->setRowVisible(rows["align"], isLabel);
+    form->setRowVisible(rows["textColour"], isLabel);
+    form->setRowVisible(rows["needles"], type == "gauge");
+    form->setRowVisible(rows["sparkline"], type == "value");
+    form->setRowVisible(rows["compassPoints"], type == "compass");
     form->setRowVisible(rows["signals"], multi);
     form->setRowVisible(rows["message"], msg);
     form->setRowVisible(rows["bus"], !dtc);
@@ -544,9 +658,13 @@ void DashWidgetDialog::updateRows()
     form->setRowVisible(rows["pattern"], type == "cells");
     if (type == "cells" && patternEdit->text().isEmpty() && !graphSignals.isEmpty()) //a starting point to edit
         patternEdit->setText(patternFor(graphSignals.first()));
-    form->setRowVisible(rows["seconds"], DashWidget::keepsHistory(type) || type == "msgrate");
-    if (auto *label = qobject_cast<QLabel *>(form->labelForField(rows["seconds"])))
-        label->setText(type == "xy" ? tr("Trail:") : type == "histogram" || type == "stats" || type == "msgrate" ? tr("Over the last:") : tr("Time shown:"));
+    form->setRowVisible(rows["seconds"], DashWidget::keepsHistory(type) || type == "msgrate" || type == "value");
+    secondsSpin->setEnabled(type != "value" || sparklineCheck->isChecked());
+    if (auto *secondsLabel = qobject_cast<QLabel *>(form->labelForField(rows["seconds"])))
+        secondsLabel->setText(type == "xy"      ? tr("Trail:")
+                              : type == "value" ? tr("Sparkline over:")
+                              : type == "histogram" || type == "stats" || type == "msgrate" ? tr("Over the last:")
+                                                                                            : tr("Time shown:"));
     if (!original.extra.contains("seconds")) //each type's default
     {
         DashWidgetConfig defaults;
@@ -578,7 +696,7 @@ void DashWidgetDialog::updateRows()
         label->setText(type == "xy" ? tr("Y range:") : tr("Range:"));
     form->setRowVisible(rows["sweep"], type == "gauge");
     form->setRowVisible(rows["orientation"], type == "bar");
-    form->setRowVisible(rows["smooth"], dial);
+    form->setRowVisible(rows["smooth"], dial || type == "compass");
     form->setRowVisible(rows["lit"], type == "indicator" || type == "flags");
     form->setRowVisible(rows["showValue"], type == "indicator");
     if (type == "indicator")
@@ -593,10 +711,34 @@ void DashWidgetDialog::updateRows()
         zoneHint->setText(tr("A state takes the colour of the zone its value is in; without one, a colour of its own."));
     else if (type == "histogram")
         zoneHint->setText(tr("Each bar takes the colour of the zone its middle is in."));
+    else if (type == "compass")
+        zoneHint->setText(tr("Bands on the ring in degrees, clockwise from the top (350 to 370 crosses 0); the needle "
+                             "takes the colour of the zone the value is in."));
     else
         zoneHint->setText(tr("The value takes the colour of the zone it's in."));
     updateSignal();
     adjustSize();
+}
+
+void DashWidgetDialog::setExtraNeedle(int index, const SignalRef &ref)
+{
+    if (index < 0 || index > 1) return;
+    needleRefs[index] = ref;
+    needleRefs[index].bus = -1;
+    updateSignal();
+}
+
+QList<SignalRef> DashWidgetDialog::extraNeedles() const
+{
+    QList<SignalRef> list;
+    for (const SignalRef &ref : needleRefs)
+        if (ref.isValid()) list.append(ref);
+    return list;
+}
+
+void DashWidgetDialog::setLabelText(const QString &text)
+{
+    labelTextEdit->setPlainText(text);
 }
 
 int DashWidgetDialog::applyPattern(const QString &pattern)
@@ -695,6 +837,8 @@ void DashWidgetDialog::updateSignal()
         signalLabel->setText(plain.fullName().toHtmlEscaped());
     }
     titleEdit->setPlaceholderText(signal.displayName());
+    for (int i = 0; i < 2; i++)
+        needleLabels[i]->setText(needleRefs[i].isValid() ? needleRefs[i].fullName().toHtmlEscaped() : tr("<i>none</i>"));
     const MessageRef msgNow = currentMessage();
     messageLabel->setText(!msgNow.isValid() ? tr("<i>none</i>")
                           : (hub ? hub->messageTitle(msgNow) : msgNow.fullName()).toHtmlEscaped());
@@ -724,7 +868,7 @@ void DashWidgetDialog::updateSignal()
     }
     zoneEdit->setRangeHint(lo, hi);
     const bool multi = DashWidget::takesSignalList(currentType());
-    const bool needsNone = currentType() == "dtclist" || currentType() == "eventlog";
+    const bool needsNone = currentType() == "dtclist" || currentType() == "eventlog" || currentType() == "label";
     bool ok = needsNone || (multi ? !graphSignals.isEmpty() : signal.isValid());
     if (currentType() == "xy") ok = graphSignals.size() == 2;
     if (usesMessage()) ok = message.isValid();
@@ -738,7 +882,14 @@ DashWidgetConfig DashWidgetDialog::config() const
     cfg.type = type;
     const int bus = busBox->currentData().toInt();
     cfg.signalRefs.clear();
-    if (type == "eventlog")
+    if (type == "label")
+    {
+        cfg.setLabelText(labelTextEdit->toPlainText());
+        cfg.setTextSize(textSizeSpin->value());
+        cfg.setTextAlign(alignBox->currentData().toString());
+        cfg.setLabelColour(labelCol);
+    }
+    else if (type == "eventlog")
     {
         cfg.setShowTriggerEvents(triggerEventsCheck->isChecked());
         cfg.setShowDtcEvents(dtcEventsCheck->isChecked());
@@ -776,6 +927,24 @@ DashWidgetConfig DashWidgetDialog::config() const
         SignalRef ref = signal;
         if (!ref.derived) ref.bus = bus;
         if (ref.isValid()) cfg.signalRefs.append(ref);
+        if (type == "gauge" && ref.isValid())
+        {
+            for (SignalRef needle : extraNeedles())
+            {
+                if (!needle.derived) needle.bus = bus;
+                if (!cfg.signalRefs.contains(needle)) cfg.signalRefs.append(needle);
+            }
+        }
+    }
+    if (type == "value")
+    {
+        cfg.setSparkline(sparklineCheck->isChecked());
+        if (sparklineCheck->isChecked()) cfg.setWindowSeconds(secondsSpin->value());
+    }
+    if (type == "compass")
+    {
+        cfg.setSmooth(smoothCheck->isChecked());
+        cfg.setCompassPoints(compassPointsCheck->isChecked());
     }
     if (type == "graph" || type == "cells" || type == "xy")
     {

@@ -88,6 +88,7 @@ public:
     static QString typeName(const QString &type);
     static QSize defaultSize(const QString &type); //in cells
     static bool keepsHistory(const QString &type); //shows values over time: the hub keeps them for it
+    static bool keepsHistory(const DashWidgetConfig &config); //the type's, or a value widget with a sparkline
     static bool takesSignalList(const QString &type); //several signals (graph, table, ...), not one
 
 signals:
@@ -139,15 +140,23 @@ private:
 };
 
 //One signal as a number (or its value-table name) and unit, as large as the widget allows
+//With a sparkline, a small line of the last N seconds under the number.
 class ValueWidget : public DashWidget
 {
     Q_OBJECT
 public:
-    using DashWidget::DashWidget;
+    ValueWidget(const DashWidgetConfig &config, SignalHub *hub, QWidget *parent = nullptr);
     QString displayText() const; //what it shows now, unit included
+    //the sparkline's span in frame time seconds (around the moment when reviewing) and its points in it
+    void sparkSpan(double *from, double *to) const;
+    QVector<QPointF> sparkPoints() const;
 
 protected:
     void paintEvent(QPaintEvent *event) override;
+    void configChanged() override;
+
+private:
+    void paintSparkline(QPainter &p, const QRect &rect, const QColor &colour) const;
 };
 
 #endif // DASHWIDGET_H

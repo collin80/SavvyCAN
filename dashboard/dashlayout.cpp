@@ -92,6 +92,29 @@ void DashWidgetConfig::setMessageRef(const MessageRef &ref)
     else extra.remove("message");
 }
 
+QString DashWidgetConfig::textAlign() const
+{
+    const QString align = extra.value("align").toString();
+    return align == "left" || align == "right" ? align : QStringLiteral("center");
+}
+
+void DashWidgetConfig::setTextAlign(const QString &align)
+{
+    if (align == "left" || align == "right") extra["align"] = align;
+    else extra.remove("align");
+}
+
+QColor DashWidgetConfig::labelColour() const
+{
+    return QColor(extra.value("textColour").toString());
+}
+
+void DashWidgetConfig::setLabelColour(const QColor &colour)
+{
+    if (colour.isValid()) extra["textColour"] = colour.name();
+    else extra.remove("textColour");
+}
+
 void DashWidgetConfig::setSignalPattern(const QString &pattern)
 {
     if (pattern.trimmed().isEmpty()) extra.remove("pattern");

@@ -26,7 +26,8 @@ README notice again (`e56f5a3`); they stay on `fork-ci` only.
 | OBD-II Poller reads trouble codes: Mode 03/07/0A (read-only) once or while polling, in a new DTCs tab; still never clears them | `obd2-dtc-polling`, merged as `43c5a5b` (#31) | not offered yet |
 | OBD-II Poller reads UDS trouble codes: ReadDTCInformation (19 02) from UDS ECUs the user lists, in the DTCs tab (normal addressing) | `obd2-uds-dtcs`, merged as `85e2b7c` (#32) | not offered yet |
 | Signal dashboard, phase 6a: raw message (bit grid with fading changes and the DBC's signals), message rate (with "missing") and bit flags widgets; a "message missing" trigger | `dashboard-phase6a-re`, merged as `3f28a31` (#33) | not offered yet |
-| Signal dashboard, phase 6b: cell grid (signals by pattern, min/max/avg/spread), XY plot with a fading trail, state timeline, histogram | `dashboard-phase6b-analysis` | not offered yet |
+| Signal dashboard, phase 6b: cell grid (signals by pattern, min/max/avg/spread), XY plot with a fading trail, state timeline, histogram | `dashboard-phase6b-analysis`, merged as `2e49396` (#34) | not offered yet |
+| Signal dashboard, phase 6c: label widget, sparkline under a value, up to three needles on a gauge, compass | `dashboard-phase6c-polish` | not offered yet |
 | This file and the README notice | `fork-ci` only | removed upstream (`e56f5a3`) |
 
 **Builds:** every push to `fork-ci` builds a Linux x64 AppImage and a Windows x64 package. Download them from the
@@ -164,6 +165,16 @@ LilyGO T-2CAN-FD hardware.
 ---
 
 ## Change log
+
+### 2026-12-05: Dashboard labels, sparklines, needles and compass (`dashboard-phase6c-polish`, dashboard phase 6c)
+
+- **Label:** text with no signal for headings and notes, with size (or fitted), alignment and colour.
+- **Sparkline:** a Value can draw a small line of the last N seconds under the number.
+- **Several needles:** a gauge shows up to three signals on one dial (actual and target), each needle its own
+  colour, with a legend; drop signals on a gauge to add needles.
+- **Compass:** a dial that wraps at 360° for a heading or steering angle; the needle takes the short way round.
+- **Checked:** `TestDashboard` 125 tests under AddressSanitizer and UBSan, in the `savvycan-test:qt6.10` image.
+  Help page and roadmap updated (6b marked merged). Not yet tried with a live bus.
 
 ### 2026-12-05: Dashboard analysis widgets (`dashboard-phase6b-analysis`, dashboard phase 6b)
 
