@@ -38,7 +38,11 @@ Adding Widgets
    - **Table**: many signals as rows of name and value, for a compact overview.
    - **DTC List**: the diagnostic trouble codes the ECUs report (see Trouble Codes below). It needs no signal.
    - **Event Log**: triggers acting, and DTCs appearing and going (see Triggers and Alerts below). It needs no signal.
-2. Find the signal. The search box matches signal names, message names and comments, so typing part of a name is
+   - **Raw Message**: a message's bytes as a grid of bits or as hex, with changed bits lighting up (see
+     Reverse-Engineering Widgets below). It needs a message, not a signal.
+   - **Message Rate**: how often a message comes, and whether it has gone missing. It needs a message.
+   - **Bit Flags**: one signal's bits, or several signals, as a row of small lamps with labels.
+2. Find the signal (for a Raw Message or Message Rate, the message: see below). The search box matches signal names, message names and comments, so typing part of a name is
    usually enough. Double-click the signal, or select it and click OK.
 3. The widget goes into the first free space on the page.
 
@@ -231,6 +235,10 @@ Triggers... in the main window), then **New**.
 - **A formula is true**: written like a derived signal's, and true whenever it isn't 0, for example
   `Pack_Temp > 55`, or `Contactor == 1 && abs(Pack_I) > 5`. Insert Signal writes a signal in for you, and the line
   under the formula says which signal each name stands for.
+- **A message goes missing**: no frame of a message for a number of its periods while other frames keep coming,
+  for example a dead ECU. Type its ID in hex or click **Choose...**, pick the bus (or any bus), and set how many
+  periods: the period is the average the message came at, or one you type. It acts once each time the message stops,
+  and again only after it has come back.
 - **A DTC appears**: a code turning up in the replies the DTC list reads (see Trouble Codes). **Codes** narrows it
   down, for example `P03*, U0100` (`*` and `?` are wildcards; empty means any code). **Only codes not seen before**
   leaves out codes coming back after being cleared.
@@ -244,8 +252,8 @@ Triggers... in the main window), then **New**.
   time and what set it off. Info is blue, warning amber, alarm red; with several alerts the banner takes the most
   serious one's colour and says how many more there are. Tick **with a sound** for a beep. **Show it** sets how long
   the alert stays; by default it stays until you click **Acknowledge**.
-- **Flash**: the widgets showing the formula's signals (or, for a DTC trigger, the DTC lists and event logs) blink
-  a coloured border for a few seconds.
+- **Flash**: the widgets showing the formula's signals (for a DTC trigger, the DTC lists and event logs; for a
+  missing message, the raw message and message rate widgets showing it) blink a coloured border for a few seconds.
 - **Marker**: a marker in the log notes at that moment (see the Log Notes help).
 - **Show page**: switch to a page, for example a Faults page.
 - **Snapshot to**: add every signal on the dashboard, with its value and the time, to a CSV file: one line per
@@ -266,6 +274,52 @@ Event Log
 
 **Add > Event Log** lists what happened, newest first: triggers acting (with the alert's colour) and DTCs appearing
 and going. Click an entry to show the log at that moment. In Properties you can list only one of the two.
+
+
+Reverse-Engineering Widgets
+===========================
+
+These look at messages rather than DBC signals, so they work on a bus no DBC describes yet. Adding a **Raw
+Message** or **Message Rate** opens a message list: the loaded DBC files' messages and every ID in the frame list,
+with the buses each was seen on. Pick one, or type the ID in hex (such as `1A0` or `18FEF100`), and choose a bus or
+**Any bus**. Properties changes the message later.
+
+Raw Message
+-----------
+
+Shows a message's latest bytes:
+
+- **Bits** (the default): a row per byte, eight bits across, the byte number on the left and its hex value on the
+  right. A set bit is a filled square. Up to 64 bytes, for CAN FD.
+- **Hex bytes**: the bytes as large hex numbers, eight or sixteen to a row.
+
+Every bit that changes lights up amber and fades over **Changes fade over** (1.5 seconds unless you change it), so
+pressing a button in the car and watching which bits light up finds the bits it sets. When a loaded DBC file has
+the message, its signals are drawn over the bits as coloured outlines with their names; multiplexed signals are
+drawn when the latest frame carries them. **Bit order** puts bit 7 (the default) or bit 0 on the left. Point at a
+bit for its number, its value, when it last changed and the signal it belongs to.
+
+When reviewing a log, bits light up by how long before the moment reviewed they changed.
+
+Message Rate
+------------
+
+Frames per second, the average **period**, **jitter** (how much the period varies) and the **longest gap**, over
+the last 10 seconds (or however long you set). It turns **MISSING** in red when no frame has come for **Missing
+after** periods (3 unless you change it) while other frames keep coming. The period it goes by is the average seen,
+or one you type in **Period**. When nothing at all comes in, it greys out instead, like any stale widget. A trigger
+can do the same check and act on it: see Triggers and Alerts.
+
+Bit Flags
+---------
+
+For status and fault words that pack many flags into one signal. Give it one signal of more than one bit and each
+bit gets a lamp, bit 0 first; give it several signals and each gets a lamp that lights when its value isn't 0.
+
+Labels come from the DBC (the value table's name for that bit's value, such as `4 "Door open"`, or the signal's
+name), or type your own in Properties, one per line, bit 0 first; an empty line keeps the DBC's. **Active** lights
+the lamps when the bit is 0 instead, **Lamps per row** fixes the layout (Auto fits it to the widget) and **Lit
+colour** sets the colour.
 
 
 Derived Signals

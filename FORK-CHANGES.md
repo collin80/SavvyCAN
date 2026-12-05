@@ -24,7 +24,8 @@ README notice again (`e56f5a3`); they stay on `fork-ci` only.
 | Signal dashboard, phase 5a: a DTC list of the trouble codes in OBD-II (Mode 03/07/0A) and UDS (19 02) replies, with descriptions from a CSV | `dashboard-phase5a-dtc`, merged as `1a2cfa7` (#29) | not offered yet |
 | Signal dashboard, phase 5b: triggers (a formula or a DTC appearing) that alert, flash, mark the log, switch page, snapshot or start/stop logging; an event log; Find in Log | `dashboard-phase5b-triggers`, merged as `cf8aff3` (#30) | not offered yet |
 | OBD-II Poller reads trouble codes: Mode 03/07/0A (read-only) once or while polling, in a new DTCs tab; still never clears them | `obd2-dtc-polling`, merged as `43c5a5b` (#31) | not offered yet |
-| OBD-II Poller reads UDS trouble codes: ReadDTCInformation (19 02) from UDS ECUs the user lists, in the DTCs tab (normal addressing) | `obd2-uds-dtcs` | not offered yet |
+| OBD-II Poller reads UDS trouble codes: ReadDTCInformation (19 02) from UDS ECUs the user lists, in the DTCs tab (normal addressing) | `obd2-uds-dtcs`, merged as `85e2b7c` (#32) | not offered yet |
+| Signal dashboard, phase 6a: raw message (bit grid with fading changes and the DBC's signals), message rate (with "missing") and bit flags widgets; a "message missing" trigger | `dashboard-phase6a-re` | not offered yet |
 | This file and the README notice | `fork-ci` only | removed upstream (`e56f5a3`) |
 
 **Builds:** every push to `fork-ci` builds a Linux x64 AppImage and a Windows x64 package. Download them from the
@@ -162,6 +163,19 @@ LilyGO T-2CAN-FD hardware.
 ---
 
 ## Change log
+
+### 2026-12-05: Dashboard reverse-engineering widgets (`dashboard-phase6a-re`, dashboard phase 6a)
+
+- **Raw Message:** a message's bytes as a bit grid (up to 64 bytes for CAN FD) or hex. Changed bits light up and
+  fade, and a loaded DBC's signals are drawn over the bits with their names. Works on IDs no DBC has.
+- **Message Rate:** frames per second, period, jitter and longest gap over a window; **MISSING** in red when no
+  frame comes for N periods while the bus carries on.
+- **Bit Flags:** a signal's bits, or several signals, as labelled lamps (value-table names, or typed).
+- A message picker (DBC messages and every ID seen, or a typed ID), Properties rows for each, and a trigger
+  condition **a message goes missing** that flashes the widgets showing it. The hub follows raw messages through
+  live frames, reloads and log review the same way.
+- **Checked:** `TestDashboard` 110 tests under AddressSanitizer and UBSan, in the `savvycan-test:qt6.10` image.
+  Help page and roadmap updated. Not yet tried with a live bus.
 
 ### 2026-12-05: OBD-II Poller reads UDS trouble codes (`obd2-uds-dtcs`, dashboard phase 5d)
 

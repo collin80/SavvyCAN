@@ -40,6 +40,29 @@ struct SignalRef
 
 size_t qHash(const SignalRef &ref, size_t seed = 0);
 
+//A message by ID and bus, for widgets that look at the payload itself (raw message, message rate) whether or not
+//a DBC describes it.
+struct MessageRef
+{
+    quint32 id = 0;
+    int bus = -1;     //-1: any bus
+    bool set = false; //an ID has been chosen (0 is a real ID)
+
+    static MessageRef of(quint32 id, int bus = -1);
+    bool isValid() const { return set; }
+    QString idText() const;   //"0x123", or "0x18FEF100" for 29-bit IDs
+    QString fullName() const; //"0x123", plus the bus when one is set
+    bool matches(quint32 frameId, int frameBus) const { return set && id == frameId && (bus < 0 || bus == frameBus); }
+
+    QJsonObject toJson() const;
+    static MessageRef fromJson(const QJsonObject &obj); //not set without an "id"
+
+    bool operator==(const MessageRef &o) const { return set == o.set && (!set || (id == o.id && bus == o.bus)); }
+    bool operator!=(const MessageRef &o) const { return !(*this == o); }
+};
+
+size_t qHash(const MessageRef &ref, size_t seed = 0);
+
 struct ResolvedSignal
 {
     DBCFile *file = nullptr;

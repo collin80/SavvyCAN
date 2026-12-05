@@ -16,7 +16,7 @@ class QRadioButton;
 class QSpinBox;
 class QWidget;
 
-//The dashboard's triggers: each a condition (a formula, or a DTC appearing), when it acts, and what it does
+//The dashboard's triggers: each a condition (a formula, a DTC appearing, or a message missing), when it acts, and what it does
 //(alert, flash, log marker, show a page, snapshot, start or stop logging). Find in Log runs a trigger over the
 //loaded log and lists every time it would have acted.
 class DashTriggerDialog : public QDialog
@@ -30,6 +30,8 @@ public:
                   QWidget *parent = nullptr);
     void setFindFunction(FindFunction f) { findFunction = std::move(f); }
     void setReviewFunction(ReviewFunction f) { reviewFunction = std::move(f); }
+    //"message missing": the messages Choose... lists as seen in the frames, and how many buses there are
+    void setMessageSources(const QList<MessageRef> &seen, int numBuses);
 
     QList<DashTrigger> triggers() const;
     QString errorText() const; //what stops OK, or empty
@@ -43,6 +45,7 @@ public:
     DashTrigger current() const;
     void setCurrent(const DashTrigger &trigger); //into the editor and the list
     void setFormula(const QString &formula);    //as typed: names are tied to signals
+    void setMissingMessage(const MessageRef &ref, int periods = 3, int expectedMs = 0); //a "message missing" condition
     int findInLog();                             //returns how many times; the list shows them
     QStringList findResults() const;
     void reviewResult(int row);                  //what double-clicking a result does
@@ -57,6 +60,9 @@ private:
     void updateRows();
     void updateStatus();
     void pickSignal();
+    void pickMessage();
+    void fillBusBox(int buses);
+    MessageRef missingMessageFromEditor() const;
     QString uniqueName(const QString &base) const;
 
     QList<DashTrigger> rows;
@@ -66,6 +72,8 @@ private:
     DBCHandler *dbcHandler;
     FindFunction findFunction;
     ReviewFunction reviewFunction;
+    QList<MessageRef> seenMessages;
+    int busCount = 1;
 
     QListWidget *list;
     QWidget *editor;
@@ -73,6 +81,13 @@ private:
     QCheckBox *enabledCheck;
     QRadioButton *formulaRadio;
     QRadioButton *dtcRadio;
+    QRadioButton *missingRadio;
+    QWidget *missingRow;
+    QLineEdit *missingIdEdit;
+    QComboBox *missingBusBox;
+    QWidget *missingTimeRow;
+    QSpinBox *missingPeriodsSpin;
+    QSpinBox *missingExpectedSpin;
     QWidget *formulaRow;
     QLineEdit *formulaEdit;
     QLabel *statusLabel;

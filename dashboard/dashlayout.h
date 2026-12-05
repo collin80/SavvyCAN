@@ -76,9 +76,33 @@ struct DashWidgetConfig
     void setShowDtcEvents(bool on) { extra["dtcEvents"] = on; }
     int windowSeconds() const
     {
-        return std::clamp(extra.value("seconds").toInt(type == "stats" ? 60 : 30), 1, 3600);
+        const int fallback = type == "stats" ? 60 : type == "msgrate" ? 10 : 30;
+        return std::clamp(extra.value("seconds").toInt(fallback), 1, 3600);
     }
     void setWindowSeconds(int s) { extra["seconds"] = std::clamp(s, 1, 3600); }
+
+    //raw message and message rate: the message they look at
+    MessageRef messageRef() const { return MessageRef::fromJson(extra.value("message").toObject()); }
+    void setMessageRef(const MessageRef &ref);
+    //raw message: "bits" (a grid) or "hex"; how long a changed bit stays lit; bit 7 or bit 0 on the left
+    bool hexView() const { return extra.value("view").toString() == "hex"; }
+    void setHexView(bool hex) { extra["view"] = hex ? "hex" : "bits"; }
+    int fadeMs() const { return std::clamp(extra.value("fadeMs").toInt(1500), 0, 10000); }
+    void setFadeMs(int ms) { extra["fadeMs"] = std::clamp(ms, 0, 10000); }
+    bool lsbFirst() const { return extra.value("bitOrder").toString() == "lsb"; }
+    void setLsbFirst(bool lsb) { extra["bitOrder"] = lsb ? "lsb" : "msb"; }
+    //message rate: missing after this many periods without a frame; the period expected (0: the average seen)
+    int missingPeriods() const { return std::clamp(extra.value("missingPeriods").toInt(3), 1, 100); }
+    void setMissingPeriods(int n) { extra["missingPeriods"] = std::clamp(n, 1, 100); }
+    int expectedMs() const { return std::clamp(extra.value("expectedMs").toInt(0), 0, 3600000); }
+    void setExpectedMs(int ms) { extra["expectedMs"] = std::clamp(ms, 0, 3600000); }
+    //bit flags: a label per bit or signal (empty: from the DBC), lit when 0, lamps per row (0: fitted)
+    QStringList bitLabels() const;
+    void setBitLabels(const QStringList &labels);
+    bool activeLow() const { return extra.value("activeLow").toBool(false); }
+    void setActiveLow(bool on) { extra["activeLow"] = on; }
+    int flagColumns() const { return std::clamp(extra.value("columns").toInt(0), 0, 32); }
+    void setFlagColumns(int n) { extra["columns"] = std::clamp(n, 0, 32); }
 
     QJsonObject toJson() const;
     static DashWidgetConfig fromJson(const QJsonObject &obj);
@@ -114,7 +138,7 @@ struct DerivedSignal
 };
 
 //A trigger: when its condition becomes true, it acts. The condition is a formula over DBC signals (true when not 0),
-//or a DTC appearing in the dashboard's DTC list. Saved in the .sdash file ("triggers").
+//a DTC appearing in the dashboard's DTC list, or a message missing. Saved in the .sdash file ("triggers").
 struct DashTrigger
 {
     QString name;
@@ -124,6 +148,10 @@ struct DashTrigger
     QList<DerivedInput> inputs;    //the formula's names tied to signals, as for derived signals
     QString dtcPattern;            //codes to watch: empty for any, or "P03*, U0100" (* and ? wildcards)
     bool dtcNewOnly = false;       //only codes not seen before (otherwise also ones that come back)
+    bool onMissing = false;        //the condition is a message not coming (onDtc false)
+    MessageRef missingMessage;
+    int missingPeriods = 3;        //no frame for this many periods
+    int missingExpectedMs = 0;     //the period; 0: the average it came at
     bool whileTrue = false;        //act on every check while true (at most once a second), not once as it becomes true
     int holdMs = 0;                //true for this long before it acts
     int cooldownMs = 0;            //not again for this long after acting
@@ -142,6 +170,7 @@ struct DashTrigger
     QJsonObject extra;
 
     QString alertText() const { return message.isEmpty() ? name : message; }
+    bool onFormula() const { return !onDtc && !onMissing; }
     QJsonObject toJson() const;
     static DashTrigger fromJson(const QJsonObject &obj);
     bool operator==(const DashTrigger &o) const { return toJson() == o.toJson(); }

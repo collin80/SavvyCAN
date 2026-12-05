@@ -16,6 +16,8 @@
 #include "dashboard/dashdtc.h"
 #include "dashboard/dashevents.h"
 #include "dashboard/dashtriggerdialog.h"
+#include "dashboard/dashre.h"
+#include "dashboard/messagepickerdialog.h"
 #include "bus_protocols/dtc_decode.h"
 #include <QSignalSpy>
 #include <QMimeData>
@@ -159,6 +161,20 @@ private slots:
     void testFindInLogAndDialog();
     void testEventLogWidget();
     void testScreenshotTriggers();
+
+    //phase 6a: reverse-engineering widgets
+    void testMessageRefAndSettings();
+    void testHubRawMessage();
+    void testHubMessageRate();
+    void testHubMessageReloadAndReview();
+    void testHubMessageLayout();
+    void testHubMissingTrigger();
+    void testRawMessageWidget();
+    void testMessageRateWidget();
+    void testBitFlagsWidget();
+    void testDialogsForMessages();
+    void testWindowMessageWidgets();
+    void testScreenshotRe();
 
 private:
     void loadTestDbc(int bus = -1);
@@ -3570,6 +3586,758 @@ void TestDashboard::testScreenshotTriggers()
     QTest::qWait(50);
     const QString shots = qEnvironmentVariable("SAVVYCAN_SCREENSHOTS");
     if (!shots.isEmpty()) window.grab().save(shots + "/dashboard-triggers.png");
+}
+
+// ---------- phase 6a: reverse-engineering widgets ----------
+
+void TestDashboard::testMessageRefAndSettings()
+{
+    MessageRef none;
+    QVERIFY(!none.isValid());
+    QVERIFY(MessageRef::fromJson(QJsonObject()) == none);
+    MessageRef a = MessageRef::of(0x1A0);
+    QCOMPARE(a.idText(), QString("0x1A0"));
+    QCOMPARE(a.fullName(), QString("0x1A0"));
+    QCOMPARE(MessageRef::of(0x18FEF100, 1).idText(), QString("0x18FEF100"));
+    QCOMPARE(MessageRef::of(0x0, 2).fullName(), QString("0x000 (bus 2)"));
+    QVERIFY(MessageRef::of(0).isValid()); //0 is a real ID
+    QVERIFY(MessageRef::of(0x1A0, 1) != a);
+    QVERIFY(MessageRef::fromJson(MessageRef::of(0x18FEF100, 1).toJson()) == MessageRef::of(0x18FEF100, 1));
+    QVERIFY(!MessageRef::fromJson(QJsonObject{{"id", 0x40000000}}).isValid()); //past 29 bits
+    QVERIFY(a.matches(0x1A0, 3));
+    QVERIFY(!MessageRef::of(0x1A0, 1).matches(0x1A0, 0));
+
+    //widget settings survive the file
+    DashWidgetConfig cfg;
+    cfg.type = "rawmessage";
+    QCOMPARE(cfg.fadeMs(), 1500);
+    QVERIFY(!cfg.hexView());
+    QVERIFY(!cfg.lsbFirst());
+    cfg.setMessageRef(MessageRef::of(0x300, 0));
+    cfg.setHexView(true);
+    cfg.setFadeMs(400);
+    cfg.setLsbFirst(true);
+    DashWidgetConfig back = DashWidgetConfig::fromJson(cfg.toJson());
+    QVERIFY(back.messageRef() == MessageRef::of(0x300, 0));
+    QVERIFY(back.hexView());
+    QCOMPARE(back.fadeMs(), 400);
+    QVERIFY(back.lsbFirst());
+
+    DashWidgetConfig rate;
+    rate.type = "msgrate";
+    QCOMPARE(rate.windowSeconds(), 10);
+    QCOMPARE(rate.missingPeriods(), 3);
+    QCOMPARE(rate.expectedMs(), 0);
+    rate.setMissingPeriods(5);
+    rate.setExpectedMs(250);
+    back = DashWidgetConfig::fromJson(rate.toJson());
+    QCOMPARE(back.missingPeriods(), 5);
+    QCOMPARE(back.expectedMs(), 250);
+
+    DashWidgetConfig flags;
+    flags.type = "flags";
+    flags.setBitLabels({"Fault", "", "Warn", "", ""}); //trailing empty labels aren't kept
+    flags.setActiveLow(true);
+    flags.setFlagColumns(4);
+    back = DashWidgetConfig::fromJson(flags.toJson());
+    QCOMPARE(back.bitLabels(), QStringList({"Fault", "", "Warn"}));
+    QVERIFY(back.activeLow());
+    QCOMPARE(back.flagColumns(), 4);
+
+    //the trigger condition
+    DashTrigger t;
+    t.name = "ECU gone";
+    t.onMissing = true;
+    t.missingMessage = MessageRef::of(0x300, 1);
+    t.missingPeriods = 4;
+    t.missingExpectedMs = 100;
+    QVERIFY(!t.onFormula());
+    QCOMPARE(t.toJson().value("condition").toString(), QString("missing"));
+    DashTrigger tb = DashTrigger::fromJson(t.toJson());
+    QVERIFY(tb == t);
+    QVERIFY(tb.onMissing && !tb.onDtc);
+    QVERIFY(tb.missingMessage == MessageRef::of(0x300, 1));
+    QCOMPARE(tb.missingPeriods, 4);
+    QCOMPARE(tb.missingExpectedMs, 100);
+    QVERIFY(tb.extra.isEmpty());
+}
+
+void TestDashboard::testHubRawMessage()
+{
+    SignalHub hub(dbc);
+    hub.setClock([this]() { return clockMs; });
+    const MessageRef any = MessageRef::of(0x300);
+    const MessageRef bus1 = MessageRef::of(0x300, 1);
+    hub.addMessage(any);
+    hub.addMessage(bus1);
+    QCOMPARE(hub.messageRefs().count(), 2);
+    QCOMPARE(hub.messageTitle(any), QString("0x300")); //no DBC has it
+    QVERIFY(hub.messageName(any).isEmpty());
+    QCOMPARE(hub.messageTitle(MessageRef::of(0x100)), QString("ENGINE (0x100)"));
+    QVERIFY(!hub.message(any).hasValue);
+    QCOMPARE(hub.bitAgeMs(any, 0), qint64(-1));
+
+    clockMs = 1000;
+    frames << frame(0x300, "0000", 0);
+    hub.framesUpdated(frames, 1);
+    MessageState m = hub.message(any);
+    QVERIFY(m.hasValue);
+    QCOMPARE(m.payload, QByteArray::fromHex("0000"));
+    QVERIFY(m.previous.isEmpty());
+    QCOMPARE(m.frames, quint64(1));
+    QCOMPARE(m.bus, 0);
+    QCOMPARE(hub.bitAgeMs(any, 0), qint64(-1)); //nothing to compare the first frame with
+    QVERIFY(!hub.message(bus1).hasValue);       //a frame from bus 0
+
+    clockMs = 1100;
+    frames << frame(0x300, "0100", 100000);
+    hub.framesUpdated(frames, 1);
+    clockMs = 1200;
+    frames << frame(0x300, "0180", 200000) << frame(0x300, "AA", 210000, 1); //and one on bus 1
+    hub.framesUpdated(frames, 2);
+    m = hub.message(any);
+    QCOMPARE(m.payload, QByteArray::fromHex("AA"));
+    QCOMPARE(m.previous, QByteArray::fromHex("0180"));
+    QCOMPARE(m.frames, quint64(4));
+    QCOMPARE(m.bus, 1);
+    QCOMPARE(hub.message(bus1).frames, quint64(1));
+
+    //live: by the hub clock since the change
+    clockMs = 1500;
+    MessageRef only0 = MessageRef::of(0x300, 0);
+    hub.addMessage(only0);
+    frames.clear();
+    hub.framesUpdated(frames, -1);
+    QVERIFY(!hub.message(any).hasValue);
+    clockMs = 2000;
+    for (auto [hex, us] : QList<QPair<QByteArray, qint64>>{{"0000", 0}, {"0100", 100000}, {"0180", 200000}})
+    {
+        frames << frame(0x300, hex, us);
+        hub.framesUpdated(frames, 1);
+        clockMs += 100;
+    }
+    clockMs = 2600;
+    QCOMPARE(hub.bitAgeMs(only0, 0), qint64(500));  //byte 0 bit 0 changed with the second frame (clock 2100)
+    QCOMPARE(hub.bitAgeMs(only0, 15), qint64(400)); //byte 1 bit 7 with the third (2200)
+    QCOMPARE(hub.bitAgeMs(only0, 1), qint64(-1));
+    QCOMPARE(hub.bitAgeMs(only0, 99), qint64(-1));
+    //a frame with fewer bytes: the bits that went count as changed if they were set
+    frames << frame(0x300, "01", 300000);
+    hub.framesUpdated(frames, 1);
+    QCOMPARE(hub.bitAgeMs(only0, 15), qint64(0));
+    QCOMPARE(hub.bitAgeMs(only0, 0), qint64(500));
+
+    //counted like signals
+    hub.removeMessage(only0);
+    QVERIFY(!hub.messageRefs().contains(only0));
+    hub.removeMessage(any);
+    QVERIFY(!hub.messageRefs().contains(any));
+    QVERIFY(hub.messageRefs().contains(bus1));
+}
+
+void TestDashboard::testHubMessageRate()
+{
+    SignalHub hub(dbc);
+    hub.setClock([this]() { return clockMs; });
+    const MessageRef ref300 = MessageRef::of(0x300);
+    hub.addMessage(ref300, 10000);
+    QCOMPARE(hub.messageRate(ref300, 10000).frames, 0);
+    for (int i = 0; i <= 10; i++) frames << frame(0x300, "00", i * 100000);
+    hub.framesUpdated(frames, int(frames.count()));
+    MessageRate r = hub.messageRate(ref300, 10000);
+    QCOMPARE(r.frames, 11);
+    QCOMPARE(r.perSecond, 10.0);
+    QCOMPARE(r.periodMs, 100.0);
+    QCOMPARE(r.jitterMs, 0.0);
+    QCOMPARE(r.longestGapMs, 100.0);
+    QCOMPARE(hub.message(ref300).periodUs, 100000.0);
+    QVERIFY(!hub.isMessageMissing(ref300, 3));
+    //half a second: frames 0.5 to 1.0
+    QCOMPARE(hub.messageRate(ref300, 500).frames, 6);
+
+    //the bus carries on without it
+    frames << frame(0x100, "00", 1500000);
+    hub.framesUpdated(frames, 1);
+    r = hub.messageRate(ref300, 10000);
+    QCOMPARE(r.longestGapMs, 500.0); //the time since its last frame
+    QCOMPARE(r.perSecond, 10.0 / 1.5);
+    QCOMPARE(hub.messageGapUs(ref300), qint64(500000));
+    QVERIFY(hub.isMessageMissing(ref300, 3));       //over 3 periods of 100 ms
+    QVERIFY(!hub.isMessageMissing(ref300, 6));
+    QVERIFY(!hub.isMessageMissing(ref300, 3, 200)); //600 ms when it's expected every 200
+    QVERIFY(hub.isMessageMissing(ref300, 2, 200));
+
+    //jitter: gaps of 80 and 120 ms
+    frames.clear();
+    hub.framesUpdated(frames, -1);
+    qint64 us = 0;
+    for (int i = 0; i < 9; i++)
+    {
+        frames << frame(0x300, "00", us);
+        us += i % 2 ? 120000 : 80000;
+    }
+    hub.framesUpdated(frames, int(frames.count()));
+    r = hub.messageRate(ref300, 10000);
+    QCOMPARE(r.frames, 9);
+    QVERIFY(std::abs(r.periodMs - 100.0) < 1e-9);
+    QVERIFY(std::abs(r.jitterMs - 20.0) < 1e-6);
+    QCOMPARE(r.longestGapMs, 120.0);
+
+    //only the time kept: a window shorter than what was asked for is fine, longer is cut to it
+    frames.clear();
+    hub.framesUpdated(frames, -1);
+    for (int i = 0; i <= 200; i++) frames << frame(0x300, "00", i * 100000); //20 s
+    hub.framesUpdated(frames, int(frames.count()));
+    QCOMPARE(hub.messageRate(ref300, 10000).frames, 101);
+    QCOMPARE(hub.messageRate(ref300, 10000).perSecond, 10.1);
+}
+
+void TestDashboard::testHubMessageReloadAndReview()
+{
+    //a capture with a counter in byte 0 and a flag in byte 1 that goes on half way, on two buses
+    QVector<CommFrame> log;
+    for (int i = 0; i < 40; i++)
+    {
+        QByteArray data(2, 0);
+        data[0] = char(i);
+        data[1] = char(i >= 20 ? 0x04 : 0x00);
+        CommFrame f = frame(0x300, data.toHex(), qint64(i) * 50000);
+        log << f;
+        if (i % 4 == 0) log << frame(0x100, "0000", qint64(i) * 50000 + 10, 1);
+    }
+    const MessageRef ref300 = MessageRef::of(0x300);
+
+    SignalHub live(dbc);
+    live.addMessage(ref300);
+    for (int i = 0; i < log.count(); i++)
+    {
+        frames << log[i];
+        live.framesUpdated(frames, 1);
+    }
+    SignalHub loaded(dbc);
+    loaded.addMessage(ref300);
+    loaded.reloadFromFrames(log);
+    const MessageState a = live.message(ref300), b = loaded.message(ref300);
+    QCOMPARE(b.payload, a.payload);
+    QCOMPARE(b.previous, a.previous);
+    QCOMPARE(b.frames, a.frames);
+    QCOMPARE(b.frameTimeUs, a.frameTimeUs);
+    QCOMPARE(b.periodUs, a.periodUs);
+    const MessageRate ra = live.messageRate(ref300, 10000), rb = loaded.messageRate(ref300, 10000);
+    QCOMPARE(rb.frames, ra.frames);
+    QCOMPARE(rb.perSecond, ra.perSecond);
+    QCOMPARE(rb.periodMs, ra.periodMs);
+    QCOMPARE(rb.longestGapMs, ra.longestGapMs);
+    //a loaded log: change times by frame time before the newest frame (1.95 s)
+    QCOMPARE(loaded.bitAgeMs(ref300, 0), qint64(0));    //the counter's low bit changes every frame
+    QCOMPARE(loaded.bitAgeMs(ref300, 10), qint64(950)); //the flag went on at 1.0 s
+    QCOMPARE(loaded.bitAgeMs(ref300, 15), qint64(-1));
+
+    //review: as it was at 0.5 s
+    loaded.reviewFrames(log, 500000);
+    QVERIFY(loaded.isReviewing());
+    const MessageState c = loaded.message(ref300);
+    QCOMPARE(c.payload, QByteArray::fromHex("0a00"));
+    QCOMPARE(c.frames, quint64(11));
+    QCOMPARE(loaded.messageRate(ref300, 10000).frames, 11);
+    QCOMPARE(loaded.bitAgeMs(ref300, 10), qint64(-1)); //not on yet
+    QCOMPARE(loaded.bitAgeMs(ref300, 1), qint64(0));   //9 -> 10 at 0.5 s
+    loaded.reviewFrames(log, 1200000);
+    QCOMPARE(loaded.bitAgeMs(ref300, 10), qint64(200));
+
+    //playback starting again: rate and change times start again, the payload stays
+    SignalHub again(dbc);
+    again.addMessage(ref300);
+    frames.clear();
+    for (const CommFrame &f : log) frames << f;
+    again.framesUpdated(frames, int(frames.count()));
+    frames << frame(0x300, "0000", 0);
+    again.framesUpdated(frames, 1);
+    QCOMPARE(again.messageRate(ref300, 10000).frames, 1);
+    QCOMPARE(again.message(ref300).previous, QByteArray::fromHex("2704"));
+    QCOMPARE(again.bitAgeMs(ref300, 3), qint64(-1)); //changed before the jump (7 -> 8), not at it (0x27 -> 0)
+    //and a reload of that list gives the same
+    SignalHub reloaded(dbc);
+    reloaded.addMessage(ref300);
+    reloaded.reloadFromFrames(frames);
+    QCOMPARE(reloaded.messageRate(ref300, 10000).frames, 1);
+    QCOMPARE(reloaded.message(ref300).previous, QByteArray::fromHex("2704"));
+}
+
+void TestDashboard::testHubMessageLayout()
+{
+    //Intel counts up from the start bit; Motorola down from it, through each byte into the next
+    QCOMPARE(SignalHub::signalBits(0, 4, true), QVector<int>({3, 2, 1, 0}));
+    QCOMPARE(SignalHub::signalBits(7, 16, false),
+             QVector<int>({7, 6, 5, 4, 3, 2, 1, 0, 15, 14, 13, 12, 11, 10, 9, 8}));
+    QCOMPARE(SignalHub::signalBits(3, 6, false), QVector<int>({3, 2, 1, 0, 15, 14}));
+
+    SignalHub hub(dbc);
+    const MessageRef engineMsg = MessageRef::of(0x100);
+    QList<MessageLayoutSignal> layout = hub.messageLayout(engineMsg);
+    QStringList names;
+    for (const MessageLayoutSignal &s : layout) names << s.name;
+    QCOMPARE(names, QStringList({"RPM", "Gear", "Coolant", "Torque"})); //by where they start
+    QCOMPARE(layout[0].bits.size(), 16);
+    QCOMPARE(layout[1].bits, QVector<int>({23, 22, 21, 20, 19, 18, 17, 16}));
+    //the DBC's bus decides: a file on bus 0 doesn't describe bus 1
+    QCOMPARE(hub.messageLayout(MessageRef::of(0x100, 1)).size(), 4); //on any bus so far
+    dbc->getFileByIdx(0)->setAssocBus(0);
+    QVERIFY(hub.messageLayout(MessageRef::of(0x100, 1)).isEmpty());
+    QCOMPARE(hub.messageLayout(MessageRef::of(0x100, 0)).size(), 4);
+    QVERIFY(hub.messageLayout(MessageRef::of(0x300)).isEmpty());
+
+    //multiplexed signals: only those the latest frame carries
+    const MessageRef muxed = MessageRef::of(0x200);
+    hub.addMessage(muxed);
+    names.clear();
+    for (const MessageLayoutSignal &s : hub.messageLayout(muxed)) names << s.name;
+    QCOMPARE(names, QStringList({"Mux"}));
+    frames << frame(0x200, "0207", 0);
+    hub.framesUpdated(frames, 1);
+    names.clear();
+    for (const MessageLayoutSignal &s : hub.messageLayout(muxed)) names << s.name;
+    QCOMPARE(names, QStringList({"Mux", "SigB"}));
+}
+
+void TestDashboard::testHubMissingTrigger()
+{
+    SignalHub hub(dbc);
+    DashTrigger t;
+    t.name = "BMS gone";
+    t.onMissing = true;
+    t.missingPeriods = 3;
+    hub.setTriggers({t});
+    QCOMPARE(hub.triggerProblem(0), QString("no message chosen"));
+    t.missingMessage = MessageRef::of(0x300);
+    hub.setTriggers({t});
+    QVERIFY(hub.triggerProblem(0).isEmpty());
+    QVERIFY(hub.messageRefs().contains(t.missingMessage)); //followed for the trigger
+
+    auto feed = [&](quint32 id, qint64 ms) {
+        frames << frame(id, "00", ms * 1000);
+        hub.framesUpdated(frames, 1);
+    };
+    for (qint64 ms : {0, 100, 200}) feed(0x300, ms);
+    feed(0x100, 250);
+    feed(0x100, 400);
+    QVERIFY(hub.triggerHits().isEmpty()); //200 ms without it: under three periods
+    feed(0x100, 600);
+    QCOMPARE(hitTimes(hub.triggerHits()), QStringList({"0.6"}));
+    QVERIFY(hub.triggerHits().first().detail.contains("0x300"));
+    QVERIFY(hub.triggerHits().first().detail.contains("400 ms"));
+    QVERIFY(hub.triggerHits().first().detail.contains("period 100 ms"));
+    feed(0x100, 700);
+    QCOMPARE(hub.triggerHits().count(), 1); //once while it stays away
+    feed(0x300, 800);                       //back, so the average period is now 267 ms
+    feed(0x100, 1000);
+    QCOMPARE(hub.triggerHits().count(), 1);
+    feed(0x100, 1900);
+    QCOMPARE(hitTimes(hub.triggerHits()), QStringList({"0.6", "1.9"}));
+
+    //an expected period instead of the average seen
+    t.missingExpectedMs = 1000;
+    hub.setTriggers({t});
+    frames.clear();
+    hub.framesUpdated(frames, -1);
+    for (qint64 ms : {0, 100, 200}) feed(0x300, ms);
+    feed(0x100, 2000);
+    QVERIFY(hub.triggerHits().isEmpty());
+    feed(0x100, 3300);
+    QCOMPARE(hitTimes(hub.triggerHits()), QStringList({"3.3"}));
+
+    //nothing on a reload; editing the triggers keeps what the message has seen
+    hub.reloadFromFrames(frames);
+    QCOMPARE(hub.triggerHits().count(), 1);
+    const quint64 seen = hub.message(t.missingMessage).frames;
+    t.missingPeriods = 5;
+    hub.setTriggers({t});
+    QCOMPARE(hub.message(t.missingMessage).frames, seen);
+    hub.setTriggers({});
+    QVERIFY(!hub.messageRefs().contains(t.missingMessage));
+}
+
+void TestDashboard::testRawMessageWidget()
+{
+    SignalHub hub(dbc);
+    hub.setClock([this]() { return clockMs; });
+    DashWidgetConfig cfg;
+    cfg.type = "rawmessage";
+    cfg.setMessageRef(MessageRef::of(0x100));
+    cfg.setFadeMs(1000);
+    std::unique_ptr<DashWidget> w(DashWidget::create(cfg, &hub));
+    auto *raw = qobject_cast<RawMessageWidget *>(w.get());
+    QVERIFY(raw);
+    QVERIFY(raw->usesMessage());
+    QVERIFY(hub.messageRefs().contains(MessageRef::of(0x100)));
+    QCOMPARE(raw->titleText(), QString("ENGINE (0x100)"));
+    QCOMPARE(RawMessageWidget::bitCell(0, false), QPoint(7, 0));
+    QCOMPARE(RawMessageWidget::bitCell(15, false), QPoint(0, 1));
+    QCOMPARE(RawMessageWidget::bitCell(9, true), QPoint(1, 1));
+
+    clockMs = 1000;
+    frames << engine(4000, 3, 0);
+    hub.framesUpdated(frames, 1);
+    clockMs = 1100;
+    frames << engine(4000, 2, 100000); //gear 3 -> 2: bit 16 goes off, bit 17 stays on
+    hub.framesUpdated(frames, 1);
+    clockMs = 1600;
+    QCOMPARE(raw->bitGlow(16), 0.5);
+    QCOMPARE(raw->bitGlow(17), 0.0);
+    QVERIFY(raw->advanceAnimation(33));
+    clockMs = 2200;
+    QCOMPARE(raw->bitGlow(16), 0.0);
+    QVERIFY(raw->advanceAnimation(33));  //one more to paint it dark
+    QVERIFY(!raw->advanceAnimation(33));
+
+    for (bool hex : {false, true})
+    {
+        for (bool lsb : {false, true})
+        {
+            DashWidgetConfig c = cfg;
+            c.setHexView(hex);
+            c.setLsbFirst(lsb);
+            w->setConfig(c);
+            for (QSize size : {QSize(420, 300), QSize(160, 90), QSize(30, 30), QSize(1, 1)})
+            {
+                w->resize(size);
+                QVERIFY(!w->grab().isNull());
+            }
+        }
+    }
+    //bits view: the grid, as painted
+    DashWidgetConfig c = cfg;
+    c.setHexView(false);
+    w->setConfig(c);
+    w->resize(420, 300);
+    w->grab();
+    QCOMPARE(raw->bitAt(QPoint(-5, -5)), -1);
+    int found = 0;
+    for (int y = 0; y < 300; y += 3)
+        for (int x = 0; x < 420; x += 3) found = std::max(found, raw->bitAt(QPoint(x, y)) + 1);
+    QCOMPARE(found, 64); //all eight bytes' bits are somewhere in the grid
+
+    //a CAN FD frame: 64 bytes
+    clockMs = 3000;
+    frames << frame(0x100, QByteArray(128, 'f'), 200000);
+    hub.framesUpdated(frames, 1);
+    w->resize(420, 600);
+    QVERIFY(!w->grab().isNull());
+    QCOMPARE(hub.message(MessageRef::of(0x100)).payload.size(), 64);
+
+    //a message no DBC has, and none chosen
+    DashWidgetConfig unknown;
+    unknown.type = "rawmessage";
+    unknown.setMessageRef(MessageRef::of(0x7DF, 1));
+    std::unique_ptr<DashWidget> u(DashWidget::create(unknown, &hub));
+    QCOMPARE(u->titleText(), QString("0x7DF (bus 1)"));
+    QVERIFY(!u->grab().isNull());
+    DashWidgetConfig empty;
+    empty.type = "rawmessage";
+    std::unique_ptr<DashWidget> e(DashWidget::create(empty, &hub));
+    QCOMPARE(e->titleText(), QString("No message chosen"));
+    QVERIFY(!e->grab().isNull());
+
+    //deleting it takes the message out of the hub
+    w.reset();
+    QVERIFY(!hub.messageRefs().contains(MessageRef::of(0x100)));
+}
+
+void TestDashboard::testMessageRateWidget()
+{
+    SignalHub hub(dbc);
+    hub.setClock([this]() { return clockMs; });
+    DashWidgetConfig cfg;
+    cfg.type = "msgrate";
+    cfg.setMessageRef(MessageRef::of(0x300));
+    cfg.setWindowSeconds(5);
+    std::unique_ptr<DashWidget> w(DashWidget::create(cfg, &hub));
+    auto *rate = qobject_cast<MessageRateWidget *>(w.get());
+    QVERIFY(rate);
+    QCOMPARE(rate->periodText(0), QString("—"));
+    QCOMPARE(rate->periodText(20.24), QString("20.2 ms"));
+    QCOMPARE(rate->periodText(250), QString("250 ms"));
+    QCOMPARE(rate->periodText(1250), QString("1.25 s"));
+    w->resize(240, 220);
+    QVERIFY(!w->grab().isNull()); //no frames yet
+    for (int i = 0; i <= 50; i++) frames << frame(0x300, "00", i * 20000);
+    hub.framesUpdated(frames, int(frames.count()));
+    QCOMPARE(rate->rate().perSecond, 50.0);
+    QCOMPARE(rate->rate().periodMs, 20.0);
+    {
+        //the figure is drawn, not a dash: the widget has a message, not a signal
+        QImage before = w->grab().toImage();
+        frames.clear();
+        hub.framesUpdated(frames, -1);
+        QVERIFY(w->grab().toImage() != before);
+        for (int i = 0; i <= 50; i++) frames << frame(0x300, "00", i * 20000);
+        hub.framesUpdated(frames, int(frames.count()));
+    }
+    QVERIFY(!rate->isMessageMissing());
+    QVERIFY(!w->grab().isNull());
+    frames << frame(0x100, "00", 1100000);
+    hub.framesUpdated(frames, 1);
+    QVERIFY(rate->isMessageMissing());
+    for (QSize size : {QSize(240, 220), QSize(120, 60), QSize(30, 30), QSize(1, 1)})
+    {
+        w->resize(size);
+        QVERIFY(!w->grab().isNull());
+    }
+    //stale by the hub clock when nothing at all comes
+    clockMs = 10000;
+    QVERIFY(w->isStale());
+    QVERIFY(!rate->titleText().isEmpty());
+}
+
+void TestDashboard::testBitFlagsWidget()
+{
+    SignalHub hub(dbc);
+    DashWidgetConfig cfg;
+    cfg.type = "flags";
+    cfg.signalRefs.append(ref("ENGINE", "Gear")); //8 bits, with a value table
+    std::unique_ptr<DashWidget> w(DashWidget::create(cfg, &hub));
+    auto *flags = qobject_cast<BitFlagsWidget *>(w.get());
+    QVERIFY(flags);
+    QVERIFY(flags->showsBits());
+    QList<BitFlagsWidget::Flag> list = flags->flags();
+    QCOMPARE(list.size(), 8);
+    QCOMPARE(list[0].label, QString("Reverse")); //value 1 in the value table
+    QCOMPARE(list[1].label, QString("Neutral")); //value 2
+    QCOMPARE(list[2].label, QString("Bit 2"));
+    QVERIFY(!list[0].known);
+    frames << engine(0, 3, 0);
+    hub.framesUpdated(frames, 1);
+    list = flags->flags();
+    QVERIFY(list[0].known);
+    QVERIFY(list[0].lit && list[1].lit && !list[2].lit);
+
+    //typed labels, active low
+    cfg.setBitLabels({"", "N", "Two"});
+    cfg.setActiveLow(true);
+    w->setConfig(cfg);
+    list = flags->flags();
+    QCOMPARE(list[0].label, QString("Reverse"));
+    QCOMPARE(list[1].label, QString("N"));
+    QCOMPARE(list[2].label, QString("Two"));
+    QVERIFY(!list[0].lit && !list[1].lit && list[2].lit);
+
+    //several signals: one lamp each, lit when not 0
+    cfg.signalRefs = {ref("ENGINE", "Gear"), ref("ENGINE", "RPM"), ref("ENGINE", "Nope")};
+    cfg.setActiveLow(false);
+    cfg.setBitLabels({"In gear"});
+    w->setConfig(cfg);
+    frames << engine(0, 3, 100000); //RPM joined after the last frame
+    hub.framesUpdated(frames, 1);
+    QVERIFY(!flags->showsBits());
+    list = flags->flags();
+    QCOMPARE(list.size(), 3);
+    QCOMPARE(list[0].label, QString("In gear"));
+    QCOMPARE(list[1].label, QString("RPM"));
+    QVERIFY(list[0].lit);
+    QVERIFY(!list[1].lit && list[1].known); //0 rpm
+    QVERIFY(!list[2].known);                //not in the DBC
+
+    //lamps per row: fitted to the shape, or as set
+    QCOMPARE(flags->columnsFor(8, QSize(800, 40)), 8);
+    QCOMPARE(flags->columnsFor(8, QSize(100, 400)), 1);
+    cfg.setFlagColumns(3);
+    w->setConfig(cfg);
+    QCOMPARE(flags->columnsFor(8, QSize(400, 50)), 3);
+    for (QSize size : {QSize(300, 120), QSize(80, 300), QSize(30, 30), QSize(1, 1)})
+    {
+        w->resize(size);
+        QVERIFY(!w->grab().isNull());
+    }
+}
+
+void TestDashboard::testDialogsForMessages()
+{
+    //the message picker: DBC messages and those seen, or a typed ID
+    quint32 id = 0;
+    QVERIFY(MessagePickerDialog::parseId("1a0", &id));
+    QCOMPARE(id, quint32(0x1A0));
+    QVERIFY(MessagePickerDialog::parseId(" 0x18FEF100 ", &id));
+    QCOMPARE(id, quint32(0x18FEF100));
+    QVERIFY(!MessagePickerDialog::parseId("", &id));
+    QVERIFY(!MessagePickerDialog::parseId("xyz", &id));
+    QVERIFY(!MessagePickerDialog::parseId("20000000", &id));
+    MessagePickerDialog picker(dbc, {MessageRef::of(0x300, 1), MessageRef::of(0x100, 0)}, 2);
+    QCOMPARE(picker.count(), 3); //ENGINE and MUXED from the DBC, 0x300 seen
+    picker.setFilterText("eng");
+    QCOMPARE(picker.visibleCount(), 1);
+    picker.setFilterText("300");
+    QCOMPARE(picker.visibleCount(), 1);
+    picker.setFilterText(QString());
+    QVERIFY(!picker.selected().isValid());
+    picker.setCurrent(MessageRef::of(0x300, 1));
+    QVERIFY(picker.selected() == MessageRef::of(0x300, 1));
+    picker.idEdit()->setText("7df");
+    QVERIFY(picker.selected() == MessageRef::of(0x7DF, 1));
+
+    //Properties: a message instead of a signal, and each type's own settings
+    DashWidgetConfig cfg;
+    cfg.type = "rawmessage";
+    cfg.setMessageRef(MessageRef::of(0x300, 1));
+    DashWidgetDialog dialog(cfg, dbc, nullptr, 2, 12);
+    QVERIFY(dialog.isRowShown("message"));
+    QVERIFY(!dialog.isRowShown("signal"));
+    QVERIFY(dialog.isRowShown("view"));
+    QVERIFY(dialog.isRowShown("fade"));
+    QVERIFY(dialog.isRowShown("bitOrder"));
+    QVERIFY(!dialog.isRowShown("zones"));
+    QVERIFY(!dialog.isRowShown("missingPeriods"));
+    QVERIFY(dialog.currentMessage() == MessageRef::of(0x300, 1));
+    DashWidgetConfig out = dialog.config();
+    QVERIFY(out.messageRef() == MessageRef::of(0x300, 1));
+    QVERIFY(out.signalRefs.isEmpty());
+    QCOMPARE(out.fadeMs(), 1500);
+    dialog.setMessage(MessageRef::of(0x7DF));
+    QVERIFY(dialog.config().messageRef() == MessageRef::of(0x7DF, -1));
+
+    dialog.setType("msgrate");
+    QVERIFY(dialog.isRowShown("missingPeriods"));
+    QVERIFY(dialog.isRowShown("expectedMs"));
+    QVERIFY(dialog.isRowShown("seconds"));
+    QVERIFY(!dialog.isRowShown("view"));
+    out = dialog.config();
+    QCOMPARE(out.type, QString("msgrate"));
+    QCOMPARE(out.windowSeconds(), 10);
+    QCOMPARE(out.missingPeriods(), 3);
+
+    DashWidgetConfig fc;
+    fc.type = "flags";
+    fc.signalRefs.append(ref("ENGINE", "Gear"));
+    fc.setBitLabels({"A", "", "C"});
+    fc.setActiveLow(true);
+    DashWidgetDialog flagsDialog(fc, dbc, nullptr, 1, 12);
+    QVERIFY(flagsDialog.isRowShown("signals"));
+    QVERIFY(flagsDialog.isRowShown("labels"));
+    QVERIFY(flagsDialog.isRowShown("activeLow"));
+    QVERIFY(flagsDialog.isRowShown("columns"));
+    QVERIFY(flagsDialog.isRowShown("lit"));
+    QVERIFY(!flagsDialog.isRowShown("message"));
+    out = flagsDialog.config();
+    QCOMPARE(out.signalRefs.size(), 1);
+    QCOMPARE(out.bitLabels(), QStringList({"A", "", "C"}));
+    QVERIFY(out.activeLow());
+
+    //Triggers: the message-missing condition
+    DashTriggerDialog triggers({}, dbc, {});
+    triggers.setMessageSources({MessageRef::of(0x300, 2)}, 1);
+    triggers.addTrigger();
+    triggers.setMissingMessage(MessageRef::of(0x300, 2), 4, 250);
+    DashTrigger t = triggers.current();
+    QVERIFY(t.onMissing);
+    QVERIFY(t.missingMessage == MessageRef::of(0x300, 2));
+    QCOMPARE(t.missingPeriods, 4);
+    QCOMPARE(t.missingExpectedMs, 250);
+    QVERIFY(triggers.errorText().isEmpty());
+    QVERIFY(triggers.statusText().contains("0x300 (bus 2)"));
+    QCOMPARE(triggers.triggers().first().toJson().value("condition").toString(), QString("missing"));
+    triggers.setMissingMessage(MessageRef(), 4, 250);
+    QVERIFY(triggers.errorText().contains("choose the message"));
+    //and it comes back as it was
+    DashTriggerDialog reopened({t}, dbc, {});
+    QVERIFY(reopened.current() == t);
+}
+
+void TestDashboard::testWindowMessageWidgets()
+{
+    DashboardWindow window(&frames, dbc, 1);
+    window.resize(900, 600);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    DashWidget *raw = window.addWidgetForMessage("rawmessage", MessageRef::of(0x300));
+    QVERIFY(qobject_cast<RawMessageWidget *>(raw));
+    QCOMPARE(raw->config().rect(), QRect(0, 0, 6, 4));
+    DashWidget *rate = window.addWidgetForMessage("msgrate", MessageRef::of(0x300));
+    QVERIFY(qobject_cast<MessageRateWidget *>(rate));
+    QCOMPARE(window.signalHub()->messageRefs(), QList<MessageRef>({MessageRef::of(0x300)}));
+
+    for (int i = 0; i < 5; i++)
+    {
+        frames << frame(0x300, QByteArray::number(i, 16).rightJustified(2, '0'), i * 100000);
+        window.updatedFrames(1);
+    }
+    QCOMPARE(window.signalHub()->message(MessageRef::of(0x300)).frames, quint64(5));
+    QCOMPARE(window.seenMessages(), QList<MessageRef>({MessageRef::of(0x300, 0)}));
+
+    //a missing trigger flashes the widgets showing the message
+    DashTrigger t;
+    t.name = "Gone";
+    t.onMissing = true;
+    t.missingMessage = MessageRef::of(0x300, 0);
+    window.setTriggers({t});
+    QVERIFY(!rate->isFlashing());
+    frames << frame(0x100, "00", 1000000);
+    window.updatedFrames(1);
+    QCOMPARE(window.alertCount(), 1);
+    QVERIFY(rate->isFlashing());
+    QVERIFY(raw->isFlashing());
+    QCOMPARE(window.findInLog(t), QList<qint64>({1000000}));
+
+    //saved and reopened
+    QString path = dir.filePath("re.sdash");
+    QString error;
+    QVERIFY(window.saveFile(path, &error));
+    DashboardWindow reopened(&frames, dbc, 1);
+    QCOMPARE(reopened.canvas()->dashWidgets().count(), 2);
+    QVERIFY(reopened.canvas()->dashWidgets()[0]->messageRef() == MessageRef::of(0x300));
+    QVERIFY(qobject_cast<MessageRateWidget *>(reopened.canvas()->dashWidgets()[1]));
+    QCOMPARE(reopened.triggers().first().missingMessage, MessageRef::of(0x300, 0));
+
+    //removing them takes the message out of the hub (the trigger still follows its own)
+    window.setTriggers({});
+    window.removeWidget(raw);
+    window.removeWidget(rate);
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    QVERIFY(window.signalHub()->messageRefs().isEmpty());
+}
+
+void TestDashboard::testScreenshotRe()
+{
+    DashboardWindow window(&frames, dbc, 1);
+    window.resize(1100, 560);
+    window.renamePage(0, "Reverse engineering");
+    DashWidgetConfig bits;
+    bits.type = "rawmessage";
+    bits.setMessageRef(MessageRef::of(0x100));
+    bits.setFadeMs(10000);
+    bits.setRect(QRect(0, 0, 5, 5));
+    window.addWidget(bits);
+    DashWidgetConfig hex;
+    hex.type = "rawmessage";
+    hex.setMessageRef(MessageRef::of(0x3A1));
+    hex.setHexView(true);
+    hex.setFadeMs(10000);
+    hex.setRect(QRect(5, 0, 4, 2));
+    window.addWidget(hex);
+    DashWidgetConfig rate;
+    rate.type = "msgrate";
+    rate.setMessageRef(MessageRef::of(0x100));
+    rate.setRect(QRect(9, 0, 3, 3));
+    window.addWidget(rate);
+    DashWidgetConfig missing = rate;
+    missing.setMessageRef(MessageRef::of(0x3A1));
+    missing.setRect(QRect(9, 3, 3, 2));
+    window.addWidget(missing);
+    DashWidgetConfig flags;
+    flags.type = "flags";
+    flags.signalRefs.append(ref("ENGINE", "Gear"));
+    flags.setBitLabels({"", "", "Brake", "Door", "Belt", "ABS", "Lights", "Horn"});
+    flags.setRect(QRect(5, 2, 4, 3));
+    window.addWidget(flags);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    for (int i = 0; i < 100; i++)
+    {
+        frames << engine(quint16(3000 + i * 40), quint8(i < 90 ? 1 : 0x2D), i * 20000);
+        if (i < 40) frames << frame(0x3A1, i < 30 ? "11223344" : "11A23345", i * 20000 + 5);
+        window.updatedFrames(i < 40 ? 2 : 1);
+    }
+    QTest::qWait(50);
+    const QString shots = qEnvironmentVariable("SAVVYCAN_SCREENSHOTS");
+    if (!shots.isEmpty()) window.grab().save(shots + "/dashboard-re.png");
 }
 
 QTEST_MAIN(TestDashboard)

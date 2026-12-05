@@ -63,6 +63,9 @@ public:
     //the signal it shows first (a value widget has only one)
     SignalRef primarySignal() const { return cfg.signalRefs.isEmpty() ? SignalRef() : cfg.signalRefs.first(); }
     SignalValue primaryValue() const;
+    //raw message and message rate widgets: the message they look at (added to the hub like signals)
+    MessageRef messageRef() const { return cfg.messageRef(); }
+    bool usesMessage() const { return cfg.type == "rawmessage" || cfg.type == "msgrate"; }
     QString titleText() const;
     bool isStale() const;
     bool isMissing() const;
@@ -122,6 +125,10 @@ private:
 
     void subscribe();
     void unsubscribe();
+    void subscribeMessage();
+    void unsubscribeMessage(const MessageRef &ref, int windowMs);
+    MessageRef subscribedMessage;
+    int subscribedWindowMs = 0;
 
     bool editing = false;
     QWidget *editOverlay = nullptr;

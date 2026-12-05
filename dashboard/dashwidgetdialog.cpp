@@ -1,6 +1,7 @@
 #include "dashwidgetdialog.h"
 #include "dashwidget.h"
 #include "signalhub.h"
+#include "messagepickerdialog.h"
 #include "signalpickerdialog.h"
 #include <QCheckBox>
 #include <QColorDialog>
@@ -13,6 +14,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
+#include <QPlainTextEdit>
 #include <QPushButton>
 #include <QSpinBox>
 #include <QTableWidget>
@@ -145,8 +147,8 @@ void DashZoneEditor::removeSelected()
 
 DashWidgetDialog::DashWidgetDialog(const DashWidgetConfig &config, DBCHandler *handler, SignalHub *hub, int numBuses,
                                    int columns, QWidget *parent)
-    : QDialog(parent), original(config), dbcHandler(handler), hub(hub), pageColumns(std::max(1, columns)),
-      lit(config.litColour())
+    : QDialog(parent), original(config), message(config.messageRef()), numBuses(numBuses), dbcHandler(handler), hub(hub),
+      pageColumns(std::max(1, columns)), lit(config.litColour())
 {
     setWindowTitle(tr("Widget Properties"));
     auto *layout = new QVBoxLayout(this);
@@ -170,6 +172,19 @@ DashWidgetDialog::DashWidgetDialog(const DashWidgetConfig &config, DBCHandler *h
     signalLayout->addWidget(change);
     form->addRow(tr("Signal:"), signalRow);
     rows["signal"] = signalRow;
+
+    //raw message and message rate: a message by ID instead of a signal
+    auto *messageRow = new QWidget(this);
+    auto *messageLayout = new QHBoxLayout(messageRow);
+    messageLayout->setContentsMargins(0, 0, 0, 0);
+    messageLabel = new QLabel(messageRow);
+    messageLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    auto *changeMessage = new QPushButton(tr("Change..."), messageRow);
+    messageLayout->addWidget(messageLabel, 1);
+    messageLayout->addWidget(changeMessage);
+    form->addRow(tr("Message:"), messageRow);
+    rows["message"] = messageRow;
+    connect(changeMessage, &QPushButton::clicked, this, &DashWidgetDialog::chooseMessage);
 
     //a graph's signals: a list instead of the single signal
     auto *listRow = new QWidget(this);
@@ -206,6 +221,7 @@ DashWidgetDialog::DashWidgetDialog(const DashWidgetConfig &config, DBCHandler *h
     busBox->addItem(tr("Same as its DBC file"), -1);
     int buses = std::max(numBuses, 1);
     if (!config.signalRefs.isEmpty()) buses = std::max(buses, config.signalRefs.first().bus + 1);
+    buses = std::max(buses, message.bus + 1);
     for (int b = 0; b < buses; b++) busBox->addItem(tr("Bus %1 only").arg(b), b);
     form->addRow(tr("Bus:"), busBox);
     rows["bus"] = busBox;
@@ -314,6 +330,61 @@ DashWidgetDialog::DashWidgetDialog(const DashWidgetConfig &config, DBCHandler *h
     form->addRow(QString(), dtcEventsCheck);
     rows["dtcEvents"] = dtcEventsCheck;
 
+    viewBox = new QComboBox(this);
+    viewBox->addItem(tr("Bits (a row per byte)"), false);
+    viewBox->addItem(tr("Hex bytes"), true);
+    viewBox->setCurrentIndex(config.hexView() ? 1 : 0);
+    form->addRow(tr("Show as:"), viewBox);
+    rows["view"] = viewBox;
+    fadeSpin = new QSpinBox(this);
+    fadeSpin->setRange(0, 10000);
+    fadeSpin->setSingleStep(250);
+    fadeSpin->setSuffix(tr(" ms"));
+    fadeSpin->setSpecialValueText(tr("Off"));
+    fadeSpin->setValue(config.fadeMs());
+    fadeSpin->setToolTip(tr("How long a bit that changed stays lit"));
+    form->addRow(tr("Changes fade over:"), fadeSpin);
+    rows["fade"] = fadeSpin;
+    bitOrderBox = new QComboBox(this);
+    bitOrderBox->addItem(tr("Bit 7 on the left"), false);
+    bitOrderBox->addItem(tr("Bit 0 on the left"), true);
+    bitOrderBox->setCurrentIndex(config.lsbFirst() ? 1 : 0);
+    form->addRow(tr("Bit order:"), bitOrderBox);
+    rows["bitOrder"] = bitOrderBox;
+
+    periodsSpin = new QSpinBox(this);
+    periodsSpin->setRange(1, 100);
+    periodsSpin->setSuffix(tr(" periods"));
+    periodsSpin->setValue(config.missingPeriods());
+    form->addRow(tr("Missing after:"), periodsSpin);
+    rows["missingPeriods"] = periodsSpin;
+    expectedSpin = new QSpinBox(this);
+    expectedSpin->setRange(0, 3600000);
+    expectedSpin->setSingleStep(10);
+    expectedSpin->setSuffix(tr(" ms"));
+    expectedSpin->setSpecialValueText(tr("Auto (the average seen)"));
+    expectedSpin->setValue(config.expectedMs());
+    form->addRow(tr("Period:"), expectedSpin);
+    rows["expectedMs"] = expectedSpin;
+
+    labelsEdit = new QPlainTextEdit(this);
+    labelsEdit->setPlaceholderText(tr("One label per line: bit 0 first (or the first signal). "
+                                      "Leave a line empty for the DBC's name."));
+    labelsEdit->setPlainText(config.bitLabels().join("\n"));
+    labelsEdit->setMaximumHeight(110);
+    form->addRow(tr("Labels:"), labelsEdit);
+    rows["labels"] = labelsEdit;
+    activeLowCheck = new QCheckBox(tr("Lit when the bit is 0 (active low)"), this);
+    activeLowCheck->setChecked(config.activeLow());
+    form->addRow(tr("Active:"), activeLowCheck);
+    rows["activeLow"] = activeLowCheck;
+    columnsSpin = new QSpinBox(this);
+    columnsSpin->setRange(0, 32);
+    columnsSpin->setSpecialValueText(tr("Auto"));
+    columnsSpin->setValue(config.flagColumns());
+    form->addRow(tr("Lamps per row:"), columnsSpin);
+    rows["columns"] = columnsSpin;
+
     auto *zoneBox = new QWidget(this);
     auto *zoneLayout = new QVBoxLayout(zoneBox);
     zoneLayout->setContentsMargins(0, 0, 0, 0);
@@ -380,7 +451,7 @@ DashWidgetDialog::DashWidgetDialog(const DashWidgetConfig &config, DBCHandler *h
         if (!graphSignals.contains(ref)) graphSignals.append(ref);
     }
     updateSignalList();
-    busBox->setCurrentIndex(std::max(0, busBox->findData(signal.bus)));
+    busBox->setCurrentIndex(std::max(0, busBox->findData(config.type == "rawmessage" || config.type == "msgrate" ? message.bus : signal.bus)));
     typeBox->setCurrentIndex(std::max(0, typeBox->findData(config.type)));
     updateSignal();
     updateRows();
@@ -408,8 +479,9 @@ void DashWidgetDialog::updateRows()
     const QString type = currentType();
     const bool dial = type == "gauge" || type == "bar";
     const bool graph = type == "graph";
-    const bool multi = graph || type == "table";
-    //a graph or table shows a list of signals; carry the signal across when switching to or from one
+    const bool multi = graph || type == "table" || type == "flags";
+    const bool msg = type == "rawmessage" || type == "msgrate";
+    //a graph, table or bit flags shows a list of signals; carry the signal across when switching to or from one
     if (multi && graphSignals.isEmpty() && signal.isValid())
     {
         SignalRef plain = signal;
@@ -419,14 +491,25 @@ void DashWidgetDialog::updateRows()
     }
     if (!multi && !signal.isValid() && !graphSignals.isEmpty()) signal = graphSignals.first();
     const bool dtc = type == "dtclist" || type == "eventlog"; //no signal
-    form->setRowVisible(rows["signal"], !multi && !dtc);
+    form->setRowVisible(rows["signal"], !multi && !dtc && !msg);
     form->setRowVisible(rows["signals"], multi);
+    form->setRowVisible(rows["message"], msg);
     form->setRowVisible(rows["bus"], !dtc);
-    form->setRowVisible(rows["seconds"], graph || type == "stats");
-    if (!original.extra.contains("seconds")) secondsSpin->setValue(type == "stats" ? 60 : 30); //each type's default
-    form->setRowVisible(rows["decimals"], !dtc);
-    form->setRowVisible(rows["unit"], !graph && !dtc);
-    form->setRowVisible(rows["zones"], !graph && !dtc);
+    busBox->setItemText(0, msg ? tr("Any bus") : tr("Same as its DBC file"));
+    form->setRowVisible(rows["seconds"], graph || type == "stats" || type == "msgrate");
+    if (!original.extra.contains("seconds")) //each type's default
+        secondsSpin->setValue(type == "stats" ? 60 : type == "msgrate" ? 10 : 30);
+    form->setRowVisible(rows["decimals"], !dtc && type != "rawmessage" && type != "flags");
+    form->setRowVisible(rows["unit"], !graph && !dtc && !msg && type != "flags");
+    form->setRowVisible(rows["zones"], !graph && !dtc && !msg && type != "flags");
+    form->setRowVisible(rows["view"], type == "rawmessage");
+    form->setRowVisible(rows["fade"], type == "rawmessage");
+    form->setRowVisible(rows["bitOrder"], type == "rawmessage");
+    form->setRowVisible(rows["missingPeriods"], type == "msgrate");
+    form->setRowVisible(rows["expectedMs"], type == "msgrate");
+    form->setRowVisible(rows["labels"], type == "flags");
+    form->setRowVisible(rows["activeLow"], type == "flags");
+    form->setRowVisible(rows["columns"], type == "flags");
     form->setRowVisible(rows["stale"], !dtc);
     form->setRowVisible(rows["presentOnly"], type == "dtclist");
     form->setRowVisible(rows["dtcSource"], type == "dtclist");
@@ -436,7 +519,7 @@ void DashWidgetDialog::updateRows()
     form->setRowVisible(rows["sweep"], type == "gauge");
     form->setRowVisible(rows["orientation"], type == "bar");
     form->setRowVisible(rows["smooth"], dial);
-    form->setRowVisible(rows["lit"], type == "indicator");
+    form->setRowVisible(rows["lit"], type == "indicator" || type == "flags");
     form->setRowVisible(rows["showValue"], type == "indicator");
     if (type == "indicator")
         zoneHint->setText(tr("Without zones the lamp lights in the lit colour whenever the value isn't 0. With zones "
@@ -487,6 +570,37 @@ void DashWidgetDialog::chooseLitColour()
     paintSwatch(litButton, lit);
 }
 
+bool DashWidgetDialog::usesMessage() const
+{
+    return currentType() == "rawmessage" || currentType() == "msgrate";
+}
+
+void DashWidgetDialog::setMessage(const MessageRef &ref)
+{
+    message = ref;
+    if (ref.isValid() && ref.bus >= 0)
+    {
+        if (busBox->findData(ref.bus) < 0) busBox->addItem(tr("Bus %1 only").arg(ref.bus), ref.bus);
+        busBox->setCurrentIndex(busBox->findData(ref.bus));
+    }
+    else if (ref.isValid()) busBox->setCurrentIndex(0);
+    updateSignal();
+}
+
+MessageRef DashWidgetDialog::currentMessage() const
+{
+    if (!message.isValid()) return MessageRef();
+    return MessageRef::of(message.id, busBox->currentData().toInt());
+}
+
+void DashWidgetDialog::chooseMessage()
+{
+    MessagePickerDialog picker(dbcHandler, seenMessages, numBuses, this);
+    picker.setCurrent(currentMessage());
+    if (picker.exec() != QDialog::Accepted || !picker.selected().isValid()) return;
+    setMessage(picker.selected());
+}
+
 void DashWidgetDialog::updateSignal()
 {
     if (!signal.isValid())
@@ -500,6 +614,10 @@ void DashWidgetDialog::updateSignal()
         signalLabel->setText(plain.fullName().toHtmlEscaped());
     }
     titleEdit->setPlaceholderText(signal.displayName());
+    const MessageRef msgNow = currentMessage();
+    messageLabel->setText(!msgNow.isValid() ? tr("<i>none</i>")
+                          : (hub ? hub->messageTitle(msgNow) : msgNow.fullName()).toHtmlEscaped());
+    if (usesMessage()) titleEdit->setPlaceholderText(hub ? hub->messageTitle(msgNow) : msgNow.fullName());
 
     //the DBC's unit and range, when the hub knows the signal (it does for the widget's own signal)
     SignalInfo info;
@@ -524,9 +642,11 @@ void DashWidgetDialog::updateSignal()
         maxSpin->setValue(hi);
     }
     zoneEdit->setRangeHint(lo, hi);
-    const bool multi = graph || currentType() == "table";
+    const bool multi = graph || currentType() == "table" || currentType() == "flags";
     const bool needsNone = currentType() == "dtclist" || currentType() == "eventlog";
-    buttons->button(QDialogButtonBox::Ok)->setEnabled(needsNone || (multi ? !graphSignals.isEmpty() : signal.isValid()));
+    bool ok = needsNone || (multi ? !graphSignals.isEmpty() : signal.isValid());
+    if (usesMessage()) ok = message.isValid();
+    buttons->button(QDialogButtonBox::Ok)->setEnabled(ok);
 }
 
 DashWidgetConfig DashWidgetDialog::config() const
@@ -546,7 +666,22 @@ DashWidgetConfig DashWidgetDialog::config() const
         cfg.setPresentOnly(presentOnlyCheck->isChecked());
         cfg.setDtcSource(dtcSourceBox->currentData().toString());
     }
-    else if (type == "graph" || type == "table")
+    else if (type == "rawmessage" || type == "msgrate")
+    {
+        cfg.setMessageRef(currentMessage());
+        if (type == "rawmessage")
+        {
+            cfg.setHexView(viewBox->currentData().toBool());
+            cfg.setFadeMs(fadeSpin->value());
+            cfg.setLsbFirst(bitOrderBox->currentData().toBool());
+        }
+        else
+        {
+            cfg.setMissingPeriods(periodsSpin->value());
+            cfg.setExpectedMs(expectedSpin->value());
+        }
+    }
+    else if (type == "graph" || type == "table" || type == "flags")
     {
         for (SignalRef ref : graphSignals)
         {
@@ -565,7 +700,14 @@ DashWidgetConfig DashWidgetDialog::config() const
         if (rangeAuto->isChecked()) cfg.clearRange();
         else cfg.setRange(minSpin->value(), maxSpin->value());
     }
-    if (type == "graph" || type == "stats") cfg.setWindowSeconds(secondsSpin->value());
+    if (type == "graph" || type == "stats" || type == "msgrate") cfg.setWindowSeconds(secondsSpin->value());
+    if (type == "flags")
+    {
+        cfg.setLitColour(lit);
+        cfg.setBitLabels(labelsEdit->toPlainText().split('\n'));
+        cfg.setActiveLow(activeLowCheck->isChecked());
+        cfg.setFlagColumns(columnsSpin->value());
+    }
     cfg.title = titleEdit->text().trimmed();
     cfg.setDecimals(decimalsSpin->value());
     cfg.setShowUnit(unitCheck->isChecked());

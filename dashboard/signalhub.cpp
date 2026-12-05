@@ -125,7 +125,7 @@ void SignalHub::syncInputs()
     for (int t = 0; t < triggers.size(); t++)
     {
         const TriggerState &s = triggers[t];
-        if (!s.def.enabled || s.def.onDtc || !s.error.isEmpty()) continue;
+        if (!s.def.enabled || !s.def.onFormula() || !s.error.isEmpty()) continue;
         QSet<SignalRef> seen;
         for (const SignalRef &in : s.inputs)
         {
@@ -200,6 +200,15 @@ QString SignalHub::problem(const SignalRef &ref) const
     return QString();
 }
 
+QString SignalHub::valueName(const SignalRef &ref, qint64 rawValue) const
+{
+    ResolvedSignal resolved = resolveSignal(ref, dbcHandler);
+    if (!resolved.ok()) return QString();
+    for (const DBC_VAL_ENUM_ENTRY &entry : resolved.signal->valList)
+        if (entry.value == rawValue) return entry.descript;
+    return QString();
+}
+
 void SignalHub::resolve()
 {
     routes.clear();
@@ -227,6 +236,7 @@ void SignalHub::resolve()
         info.isFloat = sig->valType == SP_FLOAT || sig->valType == DP_FLOAT;
         info.isString = sig->valType == STRING;
         info.hasValueTable = !sig->valList.isEmpty();
+        info.bits = sig->signalSize;
         if (sig->valType == UNSIGNED_INT || sig->valType == SIGNED_INT)
         {
             int bits = std::clamp(sig->signalSize, 1, 52);
@@ -545,6 +555,315 @@ QVector<QPointF> SignalHub::history(const SignalRef &ref) const
     return it->history.mid(start);
 }
 
+// ---------- raw messages ----------
+
+void SignalHub::addMessage(const MessageRef &ref, int windowMs)
+{
+    if (!ref.isValid()) return;
+    MessageEntry &e = messages[ref];
+    e.users++;
+    windowMs = std::max(windowMs, 1000);
+    e.windows.append(windowMs);
+    e.windowMs = std::max(e.windowMs, windowMs);
+}
+
+void SignalHub::removeMessage(const MessageRef &ref, int windowMs)
+{
+    auto it = messages.find(ref);
+    if (it == messages.end() || it->users <= 0) return;
+    if (--it->users <= 0)
+    {
+        messages.erase(it);
+        return;
+    }
+    it->windows.removeOne(std::max(windowMs, 1000));
+    it->windowMs = 0;
+    for (int w : it->windows) it->windowMs = std::max(it->windowMs, w);
+}
+
+QList<MessageRef> SignalHub::messageRefs() const
+{
+    return messages.keys();
+}
+
+MessageState SignalHub::message(const MessageRef &ref) const
+{
+    return messages.value(ref).state;
+}
+
+qint64 SignalHub::bitAgeMs(const MessageRef &ref, int bit) const
+{
+    auto it = messages.constFind(ref);
+    if (it == messages.constEnd() || bit < 0 || bit >= it->changedUs.size()) return -1;
+    if (it->changedUs[bit] == NeverUs) return -1;
+    if (live && it->changedMs[bit] > 0) return std::max<qint64>(0, now() - it->changedMs[bit]);
+    return std::max<qint64>(0, (newestFrameUs - it->changedUs[bit]) / 1000);
+}
+
+MessageRate SignalHub::messageRate(const MessageRef &ref, int windowMs) const
+{
+    MessageRate rate;
+    auto it = messages.constFind(ref);
+    if (it == messages.constEnd() || !it->state.hasValue) return rate;
+    const qint64 toUs = newestFrameUs;
+    const qint64 fromUs = toUs - qint64(std::max(windowMs, 1)) * 1000;
+    qint64 last = 0;
+    bool haveLast = false;
+    double sum = 0.0, sumSq = 0.0;
+    int gaps = 0;
+    for (int i = it->timesStart; i < it->times.size(); i++)
+    {
+        const qint64 t = it->times[i];
+        if (t < fromUs || t > toUs) continue;
+        rate.frames++;
+        if (haveLast)
+        {
+            const double gap = double(t - last) / 1000.0;
+            sum += gap;
+            sumSq += gap * gap;
+            gaps++;
+            rate.longestGapMs = std::max(rate.longestGapMs, gap);
+        }
+        last = t;
+        haveLast = true;
+    }
+    //the time since the last frame counts as a gap too, so a message that stops shows it
+    const qint64 lastUs = haveLast ? last : it->state.frameTimeUs;
+    rate.longestGapMs = std::max(rate.longestGapMs, double(std::max<qint64>(0, toUs - lastUs)) / 1000.0);
+    if (gaps > 0)
+    {
+        rate.periodMs = sum / gaps;
+        rate.jitterMs = std::sqrt(std::max(0.0, sumSq / gaps - rate.periodMs * rate.periodMs));
+    }
+    //per second: frames over the whole window once it's full; until then the gaps since the first frame, over the
+    //time since it (so a steady 10 Hz shows 10 from the second frame on, and falls once frames stop)
+    if (it->hasFirst && it->firstUs > fromUs)
+    {
+        const double span = double(toUs - it->firstUs) / 1e6;
+        if (span > 0.0) rate.perSecond = std::max(0, rate.frames - 1) / span;
+    }
+    else rate.perSecond = rate.frames / (double(toUs - fromUs) / 1e6);
+    return rate;
+}
+
+qint64 SignalHub::messageGapUs(const MessageRef &ref) const
+{
+    auto it = messages.constFind(ref);
+    if (it == messages.constEnd() || !it->state.hasValue) return -1;
+    return std::max<qint64>(0, newestFrameUs - it->state.frameTimeUs);
+}
+
+bool SignalHub::isMessageMissing(const MessageRef &ref, int periods, int expectedMs) const
+{
+    auto it = messages.constFind(ref);
+    if (it == messages.constEnd() || !it->state.hasValue) return false;
+    const double periodUs = expectedMs > 0 ? expectedMs * 1000.0 : it->state.periodUs;
+    if (periodUs <= 0.0) return false; //one frame so far: no period to judge by
+    return double(newestFrameUs - it->state.frameTimeUs) > std::max(periods, 1) * periodUs;
+}
+
+bool SignalHub::isMessageStale(const MessageRef &ref, int staleMs) const
+{
+    if (staleMs <= 0) return false;
+    auto it = messages.constFind(ref);
+    if (it == messages.constEnd() || !it->state.hasValue) return false;
+    if (newestFrameUs - it->state.frameTimeUs > qint64(staleMs) * 1000) return true;
+    if (live && now() - it->state.updatedMs > staleMs) return true;
+    return false;
+}
+
+namespace {
+DBC_MESSAGE *findDbcMessage(DBCHandler *handler, const MessageRef &ref, DBCFile **fileOut = nullptr)
+{
+    if (!handler || !ref.isValid()) return nullptr;
+    for (int i = 0; i < handler->getFileCount(); i++)
+    {
+        DBCFile *file = handler->getFileByIdx(i);
+        if (!file || !file->messageHandler) continue;
+        const int fileBus = file->getAssocBus();
+        if (ref.bus >= 0 && fileBus >= 0 && fileBus != ref.bus) continue;
+        DBC_MESSAGE *msg = file->messageHandler->findMsgByID(ref.id);
+        if (!msg) continue;
+        if (fileOut) *fileOut = file;
+        return msg;
+    }
+    return nullptr;
+}
+}
+
+QString SignalHub::messageName(const MessageRef &ref) const
+{
+    DBC_MESSAGE *msg = findDbcMessage(dbcHandler, ref);
+    return msg ? msg->name : QString();
+}
+
+QString SignalHub::messageTitle(const MessageRef &ref) const
+{
+    if (!ref.isValid()) return QString();
+    const QString name = messageName(ref);
+    return name.isEmpty() ? ref.fullName() : QString("%1 (%2)").arg(name, ref.fullName());
+}
+
+QVector<int> SignalHub::signalBits(int startBit, int size, bool intel)
+{
+    QVector<int> bits;
+    if (size <= 0 || startBit < 0) return bits;
+    size = std::min(size, 64);
+    bits.reserve(size);
+    if (intel)
+    {
+        for (int i = size - 1; i >= 0; i--) bits.append(startBit + i);
+        return bits;
+    }
+    int bit = startBit;
+    for (int i = 0; i < size; i++)
+    {
+        bits.append(bit);
+        if (bit % 8 == 0) bit += 15;
+        else bit--;
+    }
+    return bits;
+}
+
+QList<MessageLayoutSignal> SignalHub::messageLayout(const MessageRef &ref) const
+{
+    QList<MessageLayoutSignal> list;
+    DBC_MESSAGE *msg = findDbcMessage(dbcHandler, ref);
+    if (!msg || !msg->sigHandler) return list;
+    auto it = messages.constFind(ref);
+    const bool haveFrame = it != messages.constEnd() && it->state.hasValue;
+    //FlexRay DBC files put the cycle count in front of the payload
+    const int shift = haveFrame && it->lastFrame.isFlexRay() ? 8 : 0;
+    for (DBC_SIGNAL *sig : msg->sigHandler->getSignalsAsList())
+    {
+        if (!sig) continue;
+        if (sig->isMultiplexed && (!haveFrame || !sig->isSignalInMessage(it->lastFrame))) continue;
+        MessageLayoutSignal s;
+        s.name = sig->name;
+        for (int bit : signalBits(sig->startBit, sig->signalSize, sig->intelByteOrder))
+            if (bit - shift >= 0) s.bits.append(bit - shift);
+        if (!s.bits.isEmpty()) list.append(s);
+    }
+    std::sort(list.begin(), list.end(), [](const MessageLayoutSignal &a, const MessageLayoutSignal &b) {
+        return *std::min_element(a.bits.cbegin(), a.bits.cend()) < *std::min_element(b.bits.cbegin(), b.bits.cend());
+    });
+    return list;
+}
+
+bool SignalHub::feedMessages(const CommFrame &frame, qint64 frameUs, qint64 nowUs, bool liveFrame)
+{
+    if (messages.isEmpty() || !frame.isDataFrame()) return false;
+    bool any = false;
+    auto exact = messages.find(MessageRef::of(frame.frameId(), frame.getBus()));
+    if (exact != messages.end())
+    {
+        updateMessage(*exact, frame, frameUs, nowUs, liveFrame);
+        any = true;
+    }
+    auto anyBus = messages.find(MessageRef::of(frame.frameId(), -1));
+    if (anyBus != messages.end())
+    {
+        updateMessage(*anyBus, frame, frameUs, nowUs, liveFrame);
+        any = true;
+    }
+    return any;
+}
+
+void SignalHub::updateMessage(MessageEntry &e, const CommFrame &frame, qint64 frameUs, qint64 nowUs, bool liveFrame)
+{
+    MessageState &m = e.state;
+    const QByteArray payload = frame.payload();
+    const int bits = int(std::max(payload.size(), m.payload.size())) * 8;
+    if (e.changedUs.size() < bits)
+    {
+        e.changedUs.resize(bits, NeverUs);
+        e.changedMs.resize(bits, 0);
+    }
+    if (m.hasValue)
+    {
+        const qint64 ms = liveFrame ? std::max<qint64>(1, now()) : 0;
+        for (int byte = 0; byte * 8 < bits; byte++)
+        {
+            const quint8 was = byte < m.payload.size() ? quint8(m.payload[byte]) : 0;
+            const quint8 is = byte < payload.size() ? quint8(payload[byte]) : 0;
+            quint8 diff = was ^ is;
+            for (int b = 0; diff; b++, diff >>= 1)
+            {
+                if (!(diff & 1)) continue;
+                e.changedUs[byte * 8 + b] = frameUs;
+                e.changedMs[byte * 8 + b] = ms;
+            }
+        }
+        m.previous = m.payload;
+    }
+    m.payload = payload;
+    e.lastFrame = frame;
+    m.hasValue = true;
+    m.bus = frame.getBus();
+    m.extended = frame.hasExtendedFrameFormat();
+    m.frameTimeUs = frameUs;
+    m.updatedMs = now();
+    m.frames++;
+    if (!e.hasFirst)
+    {
+        e.hasFirst = true;
+        e.firstUs = frameUs;
+    }
+
+    e.times.append(frameUs);
+    const qint64 oldest = nowUs - qint64(std::max(e.windowMs, 1000)) * 1000;
+    while (e.timesStart < e.times.size() && e.times[e.timesStart] < oldest) e.timesStart++;
+    if (e.timesStart > 1024 && e.timesStart * 2 > e.times.size())
+    {
+        e.times.remove(0, e.timesStart);
+        e.timesStart = 0;
+    }
+    const int kept = int(e.times.size()) - e.timesStart;
+    if (kept >= 2) m.periodUs = double(e.times.last() - e.times[e.timesStart]) / (kept - 1);
+}
+
+void SignalHub::messagesClockJumped()
+{
+    //a playback started again: frame times and change times start again, the payload stays as it was
+    for (MessageEntry &e : messages)
+    {
+        e.times.clear();
+        e.timesStart = 0;
+        e.hasFirst = false;
+        e.changedUs.fill(NeverUs);
+        e.changedMs.fill(0);
+    }
+}
+
+void SignalHub::replayMessages(const QVector<CommFrame> &frames, int end)
+{
+    if (messages.isEmpty()) return;
+    qint64 clock = 0;
+    end = std::min(end, int(frames.count()));
+    for (int i = 0; i < end; i++)
+    {
+        const CommFrame &frame = frames.at(i);
+        const qint64 us = frameTimeUs(frame);
+        if (advanceClock(clock, us)) messagesClockJumped();
+        feedMessages(frame, us, clock, false);
+    }
+}
+
+void SignalHub::clearMessageValues()
+{
+    for (MessageEntry &e : messages)
+    {
+        e.state = MessageState();
+        e.lastFrame = CommFrame();
+        e.changedUs.clear();
+        e.changedMs.clear();
+        e.times.clear();
+        e.timesStart = 0;
+        e.hasFirst = false;
+        e.firstUs = 0;
+    }
+}
+
 // ---------- frames ----------
 
 void SignalHub::processFrames(const QVector<CommFrame> &frames, int from, int to, qint64 offsetUs)
@@ -565,8 +884,11 @@ void SignalHub::processFrames(const QVector<CommFrame> &frames, int from, int to
         if (advanceClock(newestFrameUs, us))
         {
             clearHistories(); //playback started again: so do the graphs
+            messagesClockJumped();
             resetTriggerStates(); //and the triggers' hold and cooldown times
         }
+        if (feedMessages(frame, us, newestFrameUs, true)) any = true; //raw messages, whatever the DBC files say
+        if (!triggerMessages.isEmpty()) checkMissingTriggers(us);
         if (dtc.isActive() && dtc.feed(frame, us)) //DTC replies, whatever signals there are
         {
             any = true;
@@ -657,6 +979,11 @@ void SignalHub::reloadFromFrames(const QVector<CommFrame> &frames)
 
     //walk back from the newest frame until every signal has its latest value and graphs have their history
     bool any = walkBack(frames, frames.count(), frames.count(), sinceJump);
+    if (!messages.isEmpty()) //raw messages: in order, as they would have come live
+    {
+        replayMessages(frames, frames.count());
+        any = true;
+    }
     if (dtc.isActive()) //DTCs: every reply since the clock last jumped back, in order
     {
         for (int i = sinceJump; i < frames.count(); i++) dtc.feed(frames.at(i), frameTimeUs(frames.at(i)));
@@ -700,6 +1027,7 @@ void SignalHub::reviewFrames(const QVector<CommFrame> &frames, qint64 atUs)
     }
 
     walkBack(frames, end, historyEnd, sinceJump);
+    replayMessages(frames, end);
     if (dtc.isActive()) //DTCs as they stood at the moment
         for (int i = sinceJump; i < end; i++) dtc.feed(frames.at(i), frameTimeUs(frames.at(i)));
     rebuildDerived();
@@ -720,6 +1048,7 @@ void SignalHub::clearValues()
         it->history.clear();
         it->historyStart = 0;
     }
+    clearMessageValues();
     newestFrameUs = 0;
     dtc.clear();
     live = false;
@@ -748,7 +1077,7 @@ void SignalHub::setTriggers(const QList<DashTrigger> &list)
     {
         TriggerState s;
         s.def = def;
-        if (!def.onDtc)
+        if (def.onFormula())
         {
             QString error;
             if (!s.expr.parse(def.expression, &error)) s.error = error;
@@ -780,6 +1109,17 @@ void SignalHub::setTriggers(const QList<DashTrigger> &list)
         if (needsTracker) dtc.addUser();
         else dtc.removeUser();
     }
+    //"message missing" triggers follow their messages like a raw message widget
+    //(the new ones first, so a message kept by both keeps what it has seen)
+    const QList<MessageRef> oldMessages = triggerMessages;
+    triggerMessages.clear();
+    for (const TriggerState &s : triggers)
+    {
+        if (!s.def.enabled || !s.def.onMissing || !s.def.missingMessage.isValid()) continue;
+        addMessage(s.def.missingMessage);
+        triggerMessages.append(s.def.missingMessage);
+    }
+    for (const MessageRef &ref : oldMessages) removeMessage(ref);
     syncInputs();
     resolve();
 }
@@ -796,6 +1136,8 @@ QString SignalHub::triggerProblem(int index) const
     if (index < 0 || index >= triggers.size()) return QString();
     const TriggerState &s = triggers[index];
     if (!s.def.enabled || s.def.onDtc) return QString();
+    if (s.def.onMissing)
+        return s.def.missingMessage.isValid() ? QString() : tr("no message chosen");
     if (!s.error.isEmpty()) return s.error;
     for (int k = 0; k < s.inputs.size(); k++)
     {
@@ -836,7 +1178,7 @@ void SignalHub::evaluateTrigger(int index, qint64 frameUs)
 {
     if (index < 0 || index >= triggers.size()) return;
     TriggerState &s = triggers[index];
-    if (!s.def.enabled || s.def.onDtc || !s.error.isEmpty()) return;
+    if (!s.def.enabled || !s.def.onFormula() || !s.error.isEmpty()) return;
     QVector<double> values;
     values.reserve(s.inputs.size());
     QStringList parts;
@@ -905,5 +1247,25 @@ void SignalHub::checkDtcTriggers(qint64 frameUs)
                                        .arg(event.entry.description.isEmpty() ? QString() : ": " + event.entry.description);
             stepTrigger(t, true, frameUs, detail);
         }
+    }
+}
+
+void SignalHub::checkMissingTriggers(qint64 frameUs)
+{
+    for (int t = 0; t < triggers.size(); t++)
+    {
+        const TriggerState &s = triggers[t];
+        if (!s.def.enabled || !s.def.onMissing || !s.def.missingMessage.isValid()) continue;
+        const MessageRef &ref = s.def.missingMessage;
+        const bool missing = isMessageMissing(ref, s.def.missingPeriods, s.def.missingExpectedMs);
+        QString detail;
+        if (missing)
+        {
+            const MessageState m = message(ref);
+            const double periodMs = s.def.missingExpectedMs > 0 ? s.def.missingExpectedMs : m.periodUs / 1000.0;
+            detail = tr("%1: no frame for %2 ms (period %3 ms)").arg(ref.fullName())
+                         .arg(qRound64(double(messageGapUs(ref)) / 1000.0)).arg(periodMs, 0, 'f', periodMs < 10 ? 1 : 0);
+        }
+        stepTrigger(t, missing, frameUs, detail);
     }
 }

@@ -23,9 +23,10 @@ playback graph fix.
 | 5a: DTC decoding, tracker and DTC list (OBD-II and UDS) | Merged: #29 → `1a2cfa7` (2026-12-04). 91/91; Fork Build CI passed (Linux, Windows, unit tests). Not yet tried with real DTC replies |
 | 5b: triggers, alerts and the event log | Merged: #30 → `cf8aff3` (2026-12-04). 98/98; Fork Build CI passed (Linux, Windows, unit tests). Not yet tried with a live bus |
 | 5c: DTC polling in the OBD-II Poller | Merged: #31 → `43c5a5b` (2026-12-05). Fork Build CI passed (Linux, Windows, unit tests). Not yet tried on a car |
-| 5d: UDS DTC polling (in the OBD-II Poller, normal addressing) | Built on `obd2-uds-dtcs` (2026-12-05, from `fork-ci` `43c5a5b`): `TestObd2Poller` 31/31, `TestObd2Window` 28/28 under ASan/UBSan; not yet tried on a car |
+| 5d: UDS DTC polling (in the OBD-II Poller, normal addressing) | Merged: #32 → `85e2b7c` (2026-12-05). Fork Build CI passed (Linux, Windows, unit tests). Not yet tried on a car |
 | 5e-5f: J1939/KWP2000, clearing | Planned (2026-12-04), section 5 |
-| 6: widget pack (6a raw message, message rate, bit flags; 6b cell grid, XY plot, state timeline, histogram; 6c label, sparkline, several needles, compass) | Planned (2026-12-04), section 5; after phase 5 |
+| 6a: raw message, message rate and bit flags widgets; "message missing" trigger | Built on `dashboard-phase6a-re` (2026-12-05, from `fork-ci` `85e2b7c`): `TestDashboard` 110/110 under ASan/UBSan; not yet tried with a live bus |
+| 6b-6c: cell grid, XY plot, state timeline, histogram; label, sparkline, several needles, compass | Planned (2026-12-04), section 5 |
 | 7: controls that send frames | Not planned: written up in section 5 for a decision after phase 5 (question 10) |
 
 ---
@@ -299,7 +300,7 @@ Planned as optional items depending on section 8; all were built.
   Signal, errors, renames); derived signals saved, reopened, renamed and deleted in the window. A fourth
   screenshot, `dashboard-phase4.png`.
 
-### Phase 5: DTCs and triggers (5a, 5b and 5c merged, 5d built; 5e-5f planned)
+### Phase 5: DTCs and triggers (5a to 5d merged; 5e-5f planned)
 
 Two features that feed each other: the dashboard lists the diagnostic trouble codes (DTCs) it sees, and triggers
 react when a condition becomes true, "a new DTC" being one condition. Each part is its own branch and PR into
@@ -376,7 +377,7 @@ the dashboard picks them up with no link between the two.
   times. Click an entry to review the log at that moment.
 - **Find in log**: in the trigger dialog, run the condition over the loaded log and list every time it fired,
   each a link to review that moment. Good for "when did the contactor open with current flowing?".
-- Conditions added later by other phases: **message missing** (6a).
+- Conditions added later by other phases: **message missing** (6a, built).
 - Triggers only fire on frames as they arrive, never on a reload or review, so loading a log doesn't set off a
   burst of alerts. Find in log is the way to apply them to a log.
 - Tests: edges, hold and cooldown with a test clock; DTC conditions and patterns; each action (marker callback,
@@ -442,7 +443,7 @@ the dashboard picks them up with no link between the two.
   discovery, codes present and cleared, a refused mode named, polling with only DTCs, poll sets old and new, the
   list emptied by Clear List and by another bus.
 
-#### 5d: UDS DTC polling (`obd2-uds-dtcs`, built 2026-12-05)
+#### 5d: UDS DTC polling (`obd2-uds-dtcs`, merged as `85e2b7c`, #32)
 
 - ReadDTCInformation `19 02 <mask>` to a list of ECUs the user enters (request and reply IDs, addressing). This is
   read-only, but it is UDS and goes to manufacturer ECUs, so it is a separate, explicit opt-in. Where it lives (the
@@ -498,7 +499,7 @@ The widgets suggested alongside phase 5, in three parts by how much new plumbing
 Add menu entry, a type in the properties dialog, a `.sdash` type name, help text and tests. Question 5 can add to
 or trim this list.
 
-#### 6a: reverse-engineering widgets (`dashboard-phase6a-re`)
+#### 6a: reverse-engineering widgets (`dashboard-phase6a-re`, built 2026-12-05)
 
 These look at messages rather than DBC signals, so the hub gets **raw message subscriptions**: a message (ID and
 bus) instead of a `SignalRef`. For each, the hub keeps the latest payload, the one before it, when each bit last
@@ -517,6 +518,31 @@ works whether or not any DBC describes it, which matters most on an unknown bus.
   colour, whether a bit is active when 1 or when 0, columns. For fault and status words without 16 indicators.
 - Tests: raw subscriptions (latest bytes, change times, rate figures, a reload giving the same figures as live
   frames, review at the cursor), each widget painted, settings round trip.
+
+**As built (2026-12-05):**
+
+- The hub keeps a `MessageRef` (ID, and a bus or any bus) per raw subscription, counted like signals: the latest
+  payload and the one before, per bit the frame time and hub-clock time it last changed, and frame times over the
+  longest window asked for. Live frames, reloads and log review all go through the same code: a reload or review
+  replays the list's frames for those IDs in order (clock jumps included), so it gives exactly what live frames
+  would have. Change times go by the hub clock for live frames and by frame time otherwise.
+- **Message rate:** frames per second (gaps since the first frame until the window is full), average period,
+  jitter (standard deviation of the gaps), longest gap including the time since the last frame. **Missing** is
+  judged in frame time (no frame for N periods while other frames come); a bus that goes quiet altogether greys
+  the widget as stale instead. The period is the average seen, or one the user types.
+- **Raw message:** bits (default) or hex; the DBC overlay uses the first loaded file on the message's bus, with
+  Motorola bits walked the way `Utility::processIntegerSignal` does, multiplexed signals when the latest frame
+  carries them, and FlexRay DBCs shifted past their cycle byte.
+- **Bit flags:** one signal of several bits (a lamp per bit; labels from the value table's entry for that bit's
+  value), or several signals (a lamp each, lit when not 0); typed labels, active low, lamps per row, lit colour.
+- **Message picker:** DBC messages plus every ID in the frame list with the buses it was seen on, or a typed ID.
+- **Trigger "message missing"** (`"condition": "missing"`): ID, bus, periods, expected period. It flashes the raw
+  message and message rate widgets showing the message. Find in Log works on it.
+- Tests: `TestDashboard` 110 (12 more): `MessageRef` and settings round trips; raw messages (bytes, buses, change
+  times live and from a log); rate figures and jitter; reload equal to live, review at the cursor, a clock jump;
+  DBC bit layout (Intel, Motorola, multiplexed, the file's bus); the missing trigger; each widget's figures and
+  painting at several sizes (64-byte CAN FD too); the picker, Properties rows and the trigger dialog; the window
+  (add, flash, save and reopen, removal). A screenshot, `dashboard-re.png`.
 
 #### 6b: analysis widgets (`dashboard-phase6b-analysis`)
 
@@ -644,10 +670,10 @@ In order:
 
 1. **Try it on hardware and on Windows** (section 7). This is the one thing standing between "built and tested
    in Docker" and done. Anything found becomes a fix PR into `fork-ci`.
-2. **Phase 5:** 5a (DTC list), 5b (triggers) and 5c (DTC polling in the OBD-II Poller) merged; 5d (UDS DTC
-   polling) built. Next, try them on a car: the OBD-II Poller reading codes, with the dashboard's DTC list and a DTC
-   trigger watching. Then 5e (J1939, KWP2000) and 5f (clearing).
-3. **Phase 6**, the widget pack, after phase 5. Questions 5 and 11 trim it and set its order.
+2. **Phase 5:** 5a to 5d merged. Next, try them on a car: the OBD-II Poller reading codes, with the dashboard's
+   DTC list and a DTC trigger watching. Then 5e (J1939, KWP2000) and 5f (clearing).
+3. **Phase 6:** 6a (raw message, message rate, bit flags, "message missing") built; try it on a live bus (press
+   buttons with a Raw Message open, pull an ECU's fuse with a Message Rate open). Then 6b and 6c.
 4. **Decide on phase 7** (question 10). Nothing in it gets built without that decision.
 5. **Tidy up:** delete the merged branches `dashboard-phase1`, `dashboard-phase2-widgets`,
    `dashboard-phase3-layout` and `dashboard-phase4` (GitHub and local), and the dashboard worktree.

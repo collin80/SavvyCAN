@@ -7,6 +7,7 @@
 #include "dashevents.h"
 #include "dashtriggerdialog.h"
 #include "signalhub.h"
+#include "messagepickerdialog.h"
 #include "signalpickerdialog.h"
 #include "dbc/dbchandler.h"
 #include <QFileDialog>
@@ -490,6 +491,26 @@ DashWidget *DashboardWindow::addWidgetForSignal(const QString &type, const Signa
     return addWidget(cfg);
 }
 
+DashWidget *DashboardWindow::addWidgetForMessage(const QString &type, const MessageRef &ref)
+{
+    DashWidgetConfig cfg;
+    cfg.type = type;
+    cfg.setMessageRef(ref);
+    QSize size = DashWidget::defaultSize(type);
+    QPoint spot = DashGrid::findFreeSpot(canvas()->configs(), size.width(), size.height(), canvas()->columns());
+    cfg.setRect(QRect(spot, size));
+    return addWidget(cfg);
+}
+
+QList<MessageRef> DashboardWindow::seenMessages() const
+{
+    QSet<MessageRef> seen;
+    if (modelFrames)
+        for (const CommFrame &frame : *modelFrames)
+            if (frame.isDataFrame()) seen.insert(MessageRef::of(frame.frameId(), frame.getBus()));
+    return seen.values();
+}
+
 void DashboardWindow::dropSignals(DashboardCanvas *page, const QList<SignalRef> &refs, const QPoint &cell)
 {
     if (!page || refs.isEmpty()) return;
@@ -593,6 +614,13 @@ void DashboardWindow::addOfType(const QString &type)
         addWidgetOfType(type); //no signal to pick
         return;
     }
+    if (type == "rawmessage" || type == "msgrate")
+    {
+        MessagePickerDialog picker(dbcHandler, seenMessages(), numBuses, this);
+        picker.setWindowTitle(tr("Choose a Message for the %1").arg(DashWidget::typeName(type)));
+        if (picker.exec() == QDialog::Accepted && picker.selected().isValid()) addWidgetForMessage(type, picker.selected());
+        return;
+    }
     SignalPickerDialog picker(dbcHandler, this);
     picker.setDerivedSignals(layout.derived);
     picker.setWindowTitle(tr("Choose a Signal for the %1").arg(DashWidget::typeName(type)));
@@ -619,6 +647,8 @@ void DashboardWindow::editWidget(DashWidget *widget)
     if (!page) return;
     DashWidgetDialog dialog(widget->config(), dbcHandler, hub, numBuses, page->columns(), this);
     dialog.setDerivedSignals(layout.derived);
+    if (widget->usesMessage() || dialog.config().type == "rawmessage" || dialog.config().type == "msgrate")
+        dialog.setSeenMessages(seenMessages());
     QList<QRect> others;
     for (DashWidget *w : page->dashWidgets())
         if (w != widget) others.append(w->config().rect());
@@ -1019,6 +1049,7 @@ void DashboardWindow::editTriggers()
     QStringList pages;
     for (int i = 0; i < pageCount(); i++) pages << canvasAt(i)->pageName;
     DashTriggerDialog dialog(layout.triggers, dbcHandler, pages, this);
+    dialog.setMessageSources(seenMessages(), numBuses);
     dialog.setFindFunction([this](const DashTrigger &t) { return findInLog(t); });
     dialog.setReviewFunction([this](double seconds) { reviewAt(seconds); });
     if (dialog.exec() != QDialog::Accepted) return;
@@ -1077,6 +1108,12 @@ void DashboardWindow::triggerFired(const TriggerHit &hit)
         {
             bool shows = false;
             if (t.onDtc) shows = w->config().type == "dtclist" || w->config().type == "eventlog";
+            if (t.onMissing && w->usesMessage())
+            {
+                const MessageRef shown = w->messageRef();
+                shows = shown.isValid() && shown.id == t.missingMessage.id
+                        && (shown.bus < 0 || t.missingMessage.bus < 0 || shown.bus == t.missingMessage.bus);
+            }
             for (const SignalRef &ref : w->config().signalRefs)
             {
                 for (const DerivedInput &in : t.inputs)

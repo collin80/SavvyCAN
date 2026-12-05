@@ -66,6 +66,52 @@ size_t qHash(const SignalRef &ref, size_t seed)
     return qHashMulti(seed, ref.file.toLower(), ref.message.toLower(), ref.signal, ref.bus);
 }
 
+MessageRef MessageRef::of(quint32 id, int bus)
+{
+    MessageRef ref;
+    ref.id = id;
+    ref.bus = bus < -1 ? -1 : bus;
+    ref.set = true;
+    return ref;
+}
+
+QString MessageRef::idText() const
+{
+    if (!set) return QString();
+    return "0x" + QString::number(id, 16).toUpper().rightJustified(id > 0x7FF ? 8 : 3, '0');
+}
+
+QString MessageRef::fullName() const
+{
+    if (!set) return QString();
+    if (bus >= 0) return QObject::tr("%1 (bus %2)").arg(idText()).arg(bus);
+    return idText();
+}
+
+QJsonObject MessageRef::toJson() const
+{
+    QJsonObject obj;
+    if (!set) return obj;
+    obj["id"] = qint64(id);
+    obj["bus"] = bus;
+    return obj;
+}
+
+MessageRef MessageRef::fromJson(const QJsonObject &obj)
+{
+    MessageRef ref;
+    if (!obj.contains("id")) return ref;
+    const qint64 id = obj.value("id").toInteger(-1);
+    if (id < 0 || id > 0x1FFFFFFF) return ref;
+    return of(quint32(id), obj.value("bus").toInt(-1));
+}
+
+size_t qHash(const MessageRef &ref, size_t seed)
+{
+    if (!ref.set) return qHash(-2, seed);
+    return qHashMulti(seed, ref.id, ref.bus);
+}
+
 ResolvedSignal resolveSignal(const SignalRef &ref, DBCHandler *handler)
 {
     ResolvedSignal result;

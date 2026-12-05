@@ -4,6 +4,7 @@
 #include "dashdtc.h"
 #include "dashevents.h"
 #include "dashpanels.h"
+#include "dashre.h"
 #include <QContextMenuEvent>
 #include <QHelpEvent>
 #include <QMenu>
@@ -176,12 +177,32 @@ void DashWidget::subscribe()
 {
     if (!hub) return;
     for (const SignalRef &ref : cfg.signalRefs) hub->addSignal(ref);
+    subscribeMessage();
 }
 
 void DashWidget::unsubscribe()
 {
     if (!hub) return;
     for (const SignalRef &ref : cfg.signalRefs) hub->removeSignal(ref);
+    unsubscribeMessage(subscribedMessage, subscribedWindowMs);
+    subscribedMessage = MessageRef();
+}
+
+void DashWidget::subscribeMessage()
+{
+    if (!hub) return;
+    const MessageRef old = subscribedMessage;
+    const int oldWindow = subscribedWindowMs;
+    subscribedMessage = usesMessage() ? cfg.messageRef() : MessageRef();
+    subscribedWindowMs = cfg.type == "msgrate" ? cfg.windowSeconds() * 1000 : SignalHub::DefaultMessageWindowMs;
+    //the new one before the old, so a message kept by both keeps what it has seen
+    if (subscribedMessage.isValid()) hub->addMessage(subscribedMessage, subscribedWindowMs);
+    unsubscribeMessage(old, oldWindow);
+}
+
+void DashWidget::unsubscribeMessage(const MessageRef &ref, int windowMs)
+{
+    if (hub && ref.isValid()) hub->removeMessage(ref, windowMs);
 }
 
 void DashWidget::holdHistory()
@@ -318,9 +339,12 @@ void DashWidget::setConfig(const DashWidgetConfig &config)
     //add the new signals before dropping the old so a signal kept by both stays in the hub with its value
     DashWidgetConfig old = cfg;
     cfg = config;
-    subscribe();
     if (hub)
+    {
+        for (const SignalRef &ref : cfg.signalRefs) hub->addSignal(ref);
+        subscribeMessage(); //drops the old message itself
         for (const SignalRef &ref : old.signalRefs) hub->removeSignal(ref);
+    }
     configChanged();
     update();
 }
@@ -338,11 +362,18 @@ QString DashWidget::titleText() const
     for (const SignalRef &ref : cfg.signalRefs) names << ref.displayName();
     if (names.isEmpty() && cfg.type == "dtclist") return tr("Trouble codes (DTCs)");
     if (names.isEmpty() && cfg.type == "eventlog") return tr("Events");
+    if (names.isEmpty() && usesMessage())
+    {
+        const MessageRef msg = cfg.messageRef();
+        if (!msg.isValid()) return tr("No message chosen");
+        return hub ? hub->messageTitle(msg) : msg.fullName();
+    }
     return names.join(", ");
 }
 
 bool DashWidget::isStale() const
 {
+    if (hub && usesMessage()) return hub->isMessageStale(cfg.messageRef(), cfg.staleMs);
     return hub && !cfg.signalRefs.isEmpty() && hub->isStale(primarySignal(), cfg.staleMs);
 }
 
@@ -353,7 +384,8 @@ bool DashWidget::isMissing() const
 
 QStringList DashWidget::types()
 {
-    return {"value", "gauge", "bar", "indicator", "graph", "stats", "table", "dtclist", "eventlog"};
+    return {"value", "gauge", "bar", "indicator", "graph", "stats", "table", "dtclist", "eventlog",
+            "rawmessage", "msgrate", "flags"};
 }
 
 QString DashWidget::typeName(const QString &type)
@@ -367,6 +399,9 @@ QString DashWidget::typeName(const QString &type)
     if (type == "table") return tr("Table");
     if (type == "dtclist") return tr("DTC List");
     if (type == "eventlog") return tr("Event Log");
+    if (type == "rawmessage") return tr("Raw Message");
+    if (type == "msgrate") return tr("Message Rate");
+    if (type == "flags") return tr("Bit Flags");
     return type;
 }
 
@@ -380,6 +415,9 @@ QSize DashWidget::defaultSize(const QString &type)
     if (type == "table") return QSize(4, 4);
     if (type == "dtclist") return QSize(8, 4);
     if (type == "eventlog") return QSize(6, 4);
+    if (type == "rawmessage") return QSize(6, 4);
+    if (type == "msgrate") return QSize(3, 3);
+    if (type == "flags") return QSize(4, 2);
     return QSize(3, 2);
 }
 
@@ -393,6 +431,9 @@ DashWidget *DashWidget::create(const DashWidgetConfig &config, SignalHub *hub, Q
     if (config.type == "table") return new TableWidget(config, hub, parent);
     if (config.type == "dtclist") return new DtcListWidget(config, hub, parent);
     if (config.type == "eventlog") return new EventLogWidget(config, hub, parent);
+    if (config.type == "rawmessage") return new RawMessageWidget(config, hub, parent);
+    if (config.type == "msgrate") return new MessageRateWidget(config, hub, parent);
+    if (config.type == "flags") return new BitFlagsWidget(config, hub, parent);
     //value, and unknown types (from a newer version) so the file keeps them on save
     return new ValueWidget(config, hub, parent);
 }
@@ -501,7 +542,7 @@ void DashWidget::paintValueText(QPainter &p, const QRect &rect, const SignalValu
                                 double maxPixelSize) const
 {
     if (rect.width() < 6 || rect.height() < 6) return;
-    QString number = cfg.signalRefs.isEmpty() ? QStringLiteral("—") : DashFormat::numberText(v, cfg.decimals());
+    QString number = cfg.signalRefs.isEmpty() && !usesMessage() ? QStringLiteral("—") : DashFormat::numberText(v, cfg.decimals());
     QString unit = DashFormat::unitText(v, cfg.showUnit(), cfg.unitOverride());
 
     int size = std::clamp(int(std::min(rect.height() * 0.7, maxPixelSize)), 8, 400);

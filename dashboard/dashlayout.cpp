@@ -13,6 +13,7 @@ const QStringList pageKeys = {"name", "columns", "widgets"};
 const QStringList layoutKeys = {"format", "version", "dbcFiles", "pages", "derived", "dtc", "triggers"};
 const QStringList derivedKeys = {"name", "expression", "unit", "inputs", "min", "max"};
 const QStringList triggerKeys = {"name", "enabled", "condition", "expression", "inputs", "dtcPattern", "dtcNewOnly",
+                                  "missingMessage", "missingPeriods", "missingExpectedMs",
                                   "when", "holdMs", "cooldownMs", "alert", "severity", "message", "alertSeconds",
                                   "sound", "flash", "marker", "showPage", "snapshotFile", "logging", "logFile"};
 
@@ -83,6 +84,33 @@ QColor DashWidgetConfig::litColour() const
 void DashWidgetConfig::setLitColour(const QColor &colour)
 {
     extra["litColour"] = colour.name();
+}
+
+void DashWidgetConfig::setMessageRef(const MessageRef &ref)
+{
+    if (ref.isValid()) extra["message"] = ref.toJson();
+    else extra.remove("message");
+}
+
+QStringList DashWidgetConfig::bitLabels() const
+{
+    QStringList labels;
+    for (const QJsonValue &v : extra.value("labels").toArray()) labels.append(v.toString());
+    return labels;
+}
+
+void DashWidgetConfig::setBitLabels(const QStringList &labels)
+{
+    QStringList trimmed = labels;
+    while (!trimmed.isEmpty() && trimmed.last().trimmed().isEmpty()) trimmed.removeLast();
+    if (trimmed.isEmpty())
+    {
+        extra.remove("labels");
+        return;
+    }
+    QJsonArray list;
+    for (const QString &label : trimmed) list.append(label.trimmed());
+    extra["labels"] = list;
 }
 
 QJsonObject DashWidgetConfig::toJson() const
@@ -173,11 +201,17 @@ QJsonObject DashTrigger::toJson() const
     QJsonObject obj;
     obj["name"] = name;
     obj["enabled"] = enabled;
-    obj["condition"] = onDtc ? "dtc" : "formula";
+    obj["condition"] = onDtc ? "dtc" : onMissing ? "missing" : "formula";
     if (onDtc)
     {
         obj["dtcPattern"] = dtcPattern;
         obj["dtcNewOnly"] = dtcNewOnly;
+    }
+    else if (onMissing)
+    {
+        obj["missingMessage"] = missingMessage.toJson();
+        obj["missingPeriods"] = missingPeriods;
+        obj["missingExpectedMs"] = missingExpectedMs;
     }
     else
     {
@@ -215,6 +249,10 @@ DashTrigger DashTrigger::fromJson(const QJsonObject &obj)
     t.name = obj.value("name").toString().trimmed();
     t.enabled = obj.value("enabled").toBool(true);
     t.onDtc = obj.value("condition").toString() == "dtc";
+    t.onMissing = obj.value("condition").toString() == "missing";
+    t.missingMessage = MessageRef::fromJson(obj.value("missingMessage").toObject());
+    t.missingPeriods = std::clamp(obj.value("missingPeriods").toInt(3), 1, 100);
+    t.missingExpectedMs = std::clamp(obj.value("missingExpectedMs").toInt(0), 0, 3600000);
     t.expression = obj.value("expression").toString();
     for (const QJsonValue &v : obj.value("inputs").toArray())
     {

@@ -43,6 +43,8 @@ public:
     DashWidget *addWidget(DashWidgetConfig config); //placed in the first free space when it overlaps
     DashWidget *addValueForSignal(const SignalRef &ref);
     DashWidget *addWidgetForSignal(const QString &type, const SignalRef &ref); //default size, first free space
+    DashWidget *addWidgetForMessage(const QString &type, const MessageRef &ref); //raw message, message rate
+    QList<MessageRef> seenMessages() const; //each ID and bus in the frame list, for the message picker
     //widgets on any page
     DashWidget *duplicateWidget(DashWidget *widget);
     //what OK in Properties does; a new type replaces the widget, and the one now in its place is returned

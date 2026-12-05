@@ -1,6 +1,7 @@
 #include "dashtriggerdialog.h"
 #include "dashexpr.h"
 #include "deriveddialog.h"
+#include "messagepickerdialog.h"
 #include "signalpickerdialog.h"
 #include <QCheckBox>
 #include <QComboBox>
@@ -97,8 +98,10 @@ DashTriggerDialog::DashTriggerDialog(const QList<DashTrigger> &triggers, DBCHand
     kindLayout->setContentsMargins(0, 0, 0, 0);
     formulaRadio = new QRadioButton(tr("A formula is true"), kindRow);
     dtcRadio = new QRadioButton(tr("A DTC appears"), kindRow);
+    missingRadio = new QRadioButton(tr("A message goes missing"), kindRow);
     kindLayout->addWidget(formulaRadio);
     kindLayout->addWidget(dtcRadio);
+    kindLayout->addWidget(missingRadio);
     kindLayout->addStretch(1);
     form->addRow(tr("Condition:"), kindRow);
 
@@ -126,6 +129,36 @@ DashTriggerDialog::DashTriggerDialog(const QList<DashTrigger> &triggers, DBCHand
     dtcLayout->addWidget(patternEdit, 1);
     dtcLayout->addWidget(newOnlyCheck);
     form->addRow(tr("Codes:"), dtcRow);
+
+    missingRow = new QWidget(conditionBox);
+    auto *missingLayout = new QHBoxLayout(missingRow);
+    missingLayout->setContentsMargins(0, 0, 0, 0);
+    missingIdEdit = new QLineEdit(missingRow);
+    missingIdEdit->setPlaceholderText(tr("ID in hex, such as 1A0"));
+    missingBusBox = new QComboBox(missingRow);
+    auto *chooseMessage = new QPushButton(tr("Choose..."), missingRow);
+    missingLayout->addWidget(missingIdEdit, 1);
+    missingLayout->addWidget(missingBusBox);
+    missingLayout->addWidget(chooseMessage);
+    form->addRow(tr("Message:"), missingRow);
+    missingTimeRow = new QWidget(conditionBox);
+    auto *missingTimeLayout = new QHBoxLayout(missingTimeRow);
+    missingTimeLayout->setContentsMargins(0, 0, 0, 0);
+    missingPeriodsSpin = new QSpinBox(missingTimeRow);
+    missingPeriodsSpin->setRange(1, 100);
+    missingPeriodsSpin->setSuffix(tr(" periods"));
+    missingExpectedSpin = new QSpinBox(missingTimeRow);
+    missingExpectedSpin->setRange(0, 3600000);
+    missingExpectedSpin->setSingleStep(10);
+    missingExpectedSpin->setSuffix(tr(" ms"));
+    missingExpectedSpin->setSpecialValueText(tr("the average seen"));
+    missingTimeLayout->addWidget(new QLabel(tr("No frame for"), missingTimeRow));
+    missingTimeLayout->addWidget(missingPeriodsSpin);
+    missingTimeLayout->addWidget(new QLabel(tr("of"), missingTimeRow));
+    missingTimeLayout->addWidget(missingExpectedSpin, 1);
+    form->addRow(tr("Missing:"), missingTimeRow);
+    fillBusBox(1);
+    connect(chooseMessage, &QPushButton::clicked, this, &DashTriggerDialog::pickMessage);
 
     whenBox = new QComboBox(conditionBox);
     whenBox->addItem(tr("Once, as it becomes true"), false);
@@ -235,14 +268,14 @@ DashTriggerDialog::DashTriggerDialog(const QList<DashTrigger> &triggers, DBCHand
         store();
         load(row);
     });
-    for (QLineEdit *edit : {nameEdit, formulaEdit, patternEdit, messageEdit, snapshotEdit, logFileEdit})
+    for (QLineEdit *edit : {nameEdit, formulaEdit, patternEdit, missingIdEdit, messageEdit, snapshotEdit, logFileEdit})
         connect(edit, &QLineEdit::textChanged, this, &DashTriggerDialog::edited);
     for (QCheckBox *check : {enabledCheck, newOnlyCheck, alertCheck, soundCheck, flashCheck, markerCheck})
         connect(check, &QCheckBox::toggled, this, &DashTriggerDialog::edited);
-    for (QRadioButton *radio : {formulaRadio, dtcRadio}) connect(radio, &QRadioButton::toggled, this, &DashTriggerDialog::edited);
-    for (QComboBox *box : {whenBox, severityBox, pageBox, loggingBox})
+    for (QRadioButton *radio : {formulaRadio, dtcRadio, missingRadio}) connect(radio, &QRadioButton::toggled, this, &DashTriggerDialog::edited);
+    for (QComboBox *box : {whenBox, severityBox, pageBox, loggingBox, missingBusBox})
         connect(box, &QComboBox::currentIndexChanged, this, &DashTriggerDialog::edited);
-    for (QSpinBox *spin : {holdSpin, cooldownSpin, alertSecondsSpin})
+    for (QSpinBox *spin : {holdSpin, cooldownSpin, alertSecondsSpin, missingPeriodsSpin, missingExpectedSpin})
         connect(spin, &QSpinBox::valueChanged, this, &DashTriggerDialog::edited);
 
     for (const DashTrigger &t : rows) list->addItem(t.name);
@@ -317,6 +350,54 @@ void DashTriggerDialog::setFormula(const QString &formula)
     formulaEdit->setText(formula);
 }
 
+void DashTriggerDialog::setMissingMessage(const MessageRef &ref, int periods, int expectedMs)
+{
+    missingRadio->setChecked(true);
+    if (ref.bus >= 0 && missingBusBox->findData(ref.bus) < 0) fillBusBox(ref.bus + 1);
+    missingBusBox->setCurrentIndex(std::max(0, missingBusBox->findData(ref.bus)));
+    missingPeriodsSpin->setValue(periods);
+    missingExpectedSpin->setValue(expectedMs);
+    missingIdEdit->setText(ref.isValid() ? ref.idText().mid(2) : QString());
+}
+
+void DashTriggerDialog::setMessageSources(const QList<MessageRef> &seen, int numBuses)
+{
+    seenMessages = seen;
+    int buses = std::max(numBuses, 1);
+    for (const MessageRef &ref : seen) buses = std::max(buses, ref.bus + 1);
+    fillBusBox(buses);
+}
+
+void DashTriggerDialog::fillBusBox(int buses)
+{
+    const bool wasLoading = loading;
+    loading = true;
+    const int current = missingBusBox->currentIndex() >= 0 ? missingBusBox->currentData().toInt() : -1;
+    busCount = std::max(buses, busCount);
+    missingBusBox->clear();
+    missingBusBox->addItem(tr("Any bus"), -1);
+    for (int b = 0; b < busCount; b++) missingBusBox->addItem(tr("Bus %1 only").arg(b), b);
+    missingBusBox->setCurrentIndex(std::max(0, missingBusBox->findData(current)));
+    loading = wasLoading;
+}
+
+MessageRef DashTriggerDialog::missingMessageFromEditor() const
+{
+    quint32 id = 0;
+    if (!MessagePickerDialog::parseId(missingIdEdit->text(), &id)) return MessageRef();
+    return MessageRef::of(id, missingBusBox->currentData().toInt());
+}
+
+void DashTriggerDialog::pickMessage()
+{
+    if (currentRow < 0) return;
+    MessagePickerDialog picker(dbcHandler, seenMessages, busCount, this);
+    picker.setWindowTitle(tr("The Message That Goes Missing"));
+    picker.setCurrent(missingMessageFromEditor());
+    if (picker.exec() != QDialog::Accepted || !picker.selected().isValid()) return;
+    setMissingMessage(picker.selected(), missingPeriodsSpin->value(), missingExpectedSpin->value());
+}
+
 void DashTriggerDialog::load(int row)
 {
     currentRow = row >= 0 && row < rows.count() ? row : -1;
@@ -325,7 +406,12 @@ void DashTriggerDialog::load(int row)
     loading = true;
     nameEdit->setText(t.name);
     enabledCheck->setChecked(t.enabled);
-    (t.onDtc ? dtcRadio : formulaRadio)->setChecked(true);
+    (t.onDtc ? dtcRadio : t.onMissing ? missingRadio : formulaRadio)->setChecked(true);
+    if (t.missingMessage.bus >= 0 && missingBusBox->findData(t.missingMessage.bus) < 0) fillBusBox(t.missingMessage.bus + 1);
+    missingIdEdit->setText(t.missingMessage.isValid() ? t.missingMessage.idText().mid(2) : QString());
+    missingBusBox->setCurrentIndex(std::max(0, missingBusBox->findData(t.missingMessage.isValid() ? t.missingMessage.bus : -1)));
+    missingPeriodsSpin->setValue(t.missingPeriods);
+    missingExpectedSpin->setValue(t.missingExpectedMs);
     formulaEdit->setText(t.expression);
     patternEdit->setText(t.dtcPattern);
     newOnlyCheck->setChecked(t.dtcNewOnly);
@@ -363,6 +449,10 @@ void DashTriggerDialog::store()
     t.name = nameEdit->text().trimmed();
     t.enabled = enabledCheck->isChecked();
     t.onDtc = dtcRadio->isChecked();
+    t.onMissing = missingRadio->isChecked();
+    t.missingMessage = missingMessageFromEditor();
+    t.missingPeriods = missingPeriodsSpin->value();
+    t.missingExpectedMs = missingExpectedSpin->value();
     if (t.expression != formulaEdit->text())
     {
         t.expression = formulaEdit->text();
@@ -399,9 +489,12 @@ void DashTriggerDialog::edited()
 void DashTriggerDialog::updateRows()
 {
     const bool dtc = dtcRadio->isChecked();
-    formulaRow->setEnabled(!dtc);
+    const bool missing = missingRadio->isChecked();
+    formulaRow->setEnabled(!dtc && !missing);
     statusLabel->setVisible(!dtc);
     dtcRow->setEnabled(dtc);
+    missingRow->setEnabled(missing);
+    missingTimeRow->setEnabled(missing);
     whenBox->setEnabled(!dtc); //each code appearing is one event
     holdSpin->setEnabled(!dtc);
     const bool alert = alertCheck->isChecked();
@@ -449,6 +542,22 @@ void DashTriggerDialog::updateStatus()
     }
     DashTrigger t = rows[currentRow];
     if (t.onDtc) return;
+    if (t.onMissing)
+    {
+        if (!t.missingMessage.isValid())
+        {
+            statusLabel->setText(tr("Choose the message, or type its ID in hex. It acts when the message stops while "
+                                    "other frames keep coming."));
+            statusLabel->setStyleSheet(missingIdEdit->text().trimmed().isEmpty() ? QString() : "color: #c03c3c;");
+            return;
+        }
+        const QString period = t.missingExpectedMs > 0 ? tr("%1 ms").arg(t.missingExpectedMs)
+                                                       : tr("the average period it came at");
+        statusLabel->setText(tr("Acts when %1 has had no frame for %2 periods of %3.")
+                                 .arg(t.missingMessage.fullName()).arg(t.missingPeriods).arg(period));
+        statusLabel->setStyleSheet(QString());
+        return;
+    }
     if (t.expression.trimmed().isEmpty())
     {
         statusLabel->setText(tr("Write a formula that is true (not 0) when the trigger should act, for example "
@@ -479,7 +588,7 @@ int DashTriggerDialog::findInLog()
     if (currentRow < 0 || !findFunction) return 0;
     DashTrigger t = rows[currentRow];
     QString error;
-    if (!t.onDtc && !bind(t, dbcHandler, &error))
+    if (t.onFormula() && !bind(t, dbcHandler, &error))
     {
         resultsLabel->setText(tr("Fix the formula first: %1").arg(error));
         return 0;
@@ -512,7 +621,7 @@ QList<DashTrigger> DashTriggerDialog::triggers() const
 {
     QList<DashTrigger> out = rows;
     for (DashTrigger &t : out)
-        if (!t.onDtc) bind(t, dbcHandler, nullptr);
+        if (t.onFormula()) bind(t, dbcHandler, nullptr);
     return out;
 }
 
@@ -524,7 +633,9 @@ QString DashTriggerDialog::errorText() const
         if (row.name.isEmpty()) return tr("Every trigger needs a name.");
         if (names.contains(row.name)) return tr("Two triggers are called \"%1\".").arg(row.name);
         names.insert(row.name);
-        if (!row.onDtc)
+        if (row.onMissing && !row.missingMessage.isValid())
+            return tr("%1: choose the message that goes missing (its ID in hex).").arg(row.name);
+        if (row.onFormula())
         {
             DashTrigger check = row;
             QString error;

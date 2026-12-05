@@ -9,6 +9,7 @@
 #include <QSet>
 #include <QVector>
 #include <functional>
+#include <limits>
 #include "can_structs.h"
 #include "dashexpr.h"
 #include "dashlayout.h"
@@ -30,6 +31,7 @@ struct SignalInfo
     bool isFloat = false;       //single or double precision float signal
     bool isString = false;      //a STRING signal: only text
     bool hasValueTable = false; //integer values with names (VAL_)
+    int bits = 0;               //the signal's size in bits (0 for derived signals)
     quint32 messageId = 0;
     int fileBus = -1;           //the bus the DBC file is attached to
     QString formula;            //a derived signal's
@@ -45,6 +47,37 @@ struct SignalValue
     qint64 updatedMs = 0;   //hub clock when it was decoded
     quint64 updates = 0;    //frames it was decoded from since the frames were last cleared or reloaded
     SignalInfo info;
+};
+
+//A message's payload as the hub last saw it (raw message subscriptions)
+struct MessageState
+{
+    bool hasValue = false;  //a frame came since the frames were last cleared
+    QByteArray payload;
+    QByteArray previous;    //the payload before it; empty until a second frame
+    int bus = -1;           //the latest frame's bus
+    bool extended = false;  //29-bit ID
+    qint64 frameTimeUs = 0;
+    qint64 updatedMs = 0;   //hub clock when it came
+    quint64 frames = 0;     //since the frames were last cleared or reloaded
+    double periodUs = 0.0;  //average gap between frames over the time kept, at the latest frame (kept once it stops)
+};
+
+//How often a message comes, over a time window ending at the newest frame (or the moment reviewed)
+struct MessageRate
+{
+    int frames = 0;          //in the window
+    double perSecond = 0.0;
+    double periodMs = 0.0;   //average gap; 0 with fewer than two frames
+    double jitterMs = 0.0;   //standard deviation of the gaps
+    double longestGapMs = 0.0; //including the time since the last frame
+};
+
+//A DBC signal laid over a message's payload, for the raw message widget
+struct MessageLayoutSignal
+{
+    QString name;
+    QVector<int> bits; //payload bits it uses (bit 0 is byte 0's lowest), most significant first
 };
 
 //A trigger acting: what the window shows and does
@@ -89,10 +122,37 @@ public:
     static constexpr int MaxHits = 1000;
     static bool dtcMatches(const QString &patterns, const DtcEntry &entry); //"P03*, U0100": empty matches all
 
+    //raw message subscriptions: a message by ID and bus, whether or not a DBC describes it. Counted like signals;
+    //windowMs is how far back its frame times are kept for messageRate() (the longest asked for wins).
+    void addMessage(const MessageRef &ref, int windowMs = DefaultMessageWindowMs);
+    void removeMessage(const MessageRef &ref, int windowMs = DefaultMessageWindowMs);
+    QList<MessageRef> messageRefs() const;
+    MessageState message(const MessageRef &ref) const;
+    //how long ago a payload bit (bit 0 is byte 0's lowest) last changed: live, by the hub clock; otherwise by frame
+    //time before the newest frame or the moment reviewed. -1 if it hasn't changed since the frames were cleared.
+    qint64 bitAgeMs(const MessageRef &ref, int bit) const;
+    MessageRate messageRate(const MessageRef &ref, int windowMs) const;
+    //no frame for more than periods times its period: expectedMs, or else the average it came at. Measured in
+    //frame time, so it needs other traffic to notice (a quiet bus shows as stale instead).
+    bool isMessageMissing(const MessageRef &ref, int periods, int expectedMs = 0) const;
+    qint64 messageGapUs(const MessageRef &ref) const; //newest frame time since its last frame; -1 if none yet
+    bool isMessageStale(const MessageRef &ref, int staleMs) const; //as isStale() for signals
+    static constexpr int DefaultMessageWindowMs = 10000;
+    //the message's name in the loaded DBC files (the first file that has it on the message's bus); empty if none
+    QString messageName(const MessageRef &ref) const;
+    QString messageTitle(const MessageRef &ref) const; //"Name (0x123)", or the ID alone
+    //its DBC signals over the payload, sorted by where they start; multiplexed ones only when the latest frame
+    //carries them
+    QList<MessageLayoutSignal> messageLayout(const MessageRef &ref) const;
+    //a signal's payload bits as the DBC numbers them (Intel counts up from the start bit, Motorola down from it
+    //through each byte into the next); most significant first
+    static QVector<int> signalBits(int startBit, int size, bool intel);
+
     SignalValue value(const SignalRef &ref) const;
     bool isStale(const SignalRef &ref, int staleMs) const;
     QList<SignalRef> missingSignals() const; //shown by a widget, and not in any loaded DBC file (or a bad formula)
     QString problem(const SignalRef &ref) const; //why it can't have a value (not in the DBC files, bad formula); empty if fine
+    QString valueName(const SignalRef &ref, qint64 rawValue) const; //the DBC value table's name for it; empty if none
 
     //MainWindow::framesUpdated: a count of new frames at the end of the list, -1 all cleared, -2 all replaced
     void framesUpdated(const QVector<CommFrame> &frames, int numFrames);
@@ -144,6 +204,29 @@ private:
         QVector<QPointF> history;     //points before historyStart are old and waiting to be dropped
         int historyStart = 0;
     };
+    struct MessageEntry
+    {
+        int users = 0;
+        QList<int> windows;           //asked for by each user
+        int windowMs = 0;             //the longest
+        MessageState state;
+        QVector<qint64> changedUs;    //per payload bit: frame time it last changed (NeverUs: not since cleared)
+        QVector<qint64> changedMs;    //hub clock then, for frames that came live; 0 otherwise
+        QVector<qint64> times;        //frame times; before timesStart old and waiting to be dropped
+        int timesStart = 0;
+        CommFrame lastFrame;          //for multiplexed signals in messageLayout()
+        bool hasFirst = false;        //firstUs is set
+        qint64 firstUs = 0;           //the first frame since cleared or the clock jumped back
+    };
+    static constexpr qint64 NeverUs = std::numeric_limits<qint64>::min();
+    //raw messages a frame is for; true when any. nowUs: "now" for dropping old frame times.
+    bool feedMessages(const CommFrame &frame, qint64 frameUs, qint64 nowUs, bool liveFrame);
+    void updateMessage(MessageEntry &entry, const CommFrame &frame, qint64 frameUs, qint64 nowUs, bool liveFrame);
+    void messagesClockJumped();
+    //raw messages from frames [0, end) in order, as they would have come live
+    void replayMessages(const QVector<CommFrame> &frames, int end);
+    void clearMessageValues();
+
     struct Route
     {
         SignalRef ref;
@@ -191,6 +274,8 @@ private:
         bool hasActed = false;
         qint64 lastActedUs = 0;
     };
+    void checkMissingTriggers(qint64 frameUs);
+    QList<MessageRef> triggerMessages; //added to the raw messages for "message missing" triggers
     void evaluateTrigger(int index, qint64 frameUs);
     void stepTrigger(int index, bool isTrue, qint64 frameUs, const QString &detail);
     void checkDtcTriggers(qint64 frameUs);
@@ -200,6 +285,7 @@ private:
 
     DBCHandler *dbcHandler;
     QHash<SignalRef, Entry> entries;
+    QHash<MessageRef, MessageEntry> messages;
     QHash<QString, Derived> derived;
     QMultiHash<SignalRef, QString> dependents; //input -> the derived signals shown that use it
     QVector<TriggerState> triggers;

@@ -13,6 +13,7 @@ class QFormLayout;
 class QLabel;
 class QLineEdit;
 class QListWidget;
+class QPlainTextEdit;
 class QPushButton;
 class QSpinBox;
 class QTableWidget;
@@ -57,6 +58,10 @@ public:
     DashZoneEditor *zoneEditor() const { return zoneEdit; }
     QList<SignalRef> graphSignalList() const;
     void setDerivedSignals(const QList<DerivedSignal> &list) { derivedList = list; } //offered by Change... and Add...
+    //raw message and message rate: the message (its bus is the bus box's) and the ones the picker lists as seen
+    void setMessage(const MessageRef &ref);
+    MessageRef currentMessage() const;
+    void setSeenMessages(const QList<MessageRef> &list) { seenMessages = list; }
 
 public slots:
     void accept() override;
@@ -66,6 +71,8 @@ private:
     void updateSignal();
     void updateRows();
     void chooseLitColour();
+    void chooseMessage();
+    bool usesMessage() const;
     void updateSignalList();
     QString currentType() const;
 
@@ -73,6 +80,9 @@ private:
     SignalRef signal;
     QList<SignalRef> graphSignals; //bus -1; the bus box sets it
     QList<DerivedSignal> derivedList;
+    MessageRef message;
+    QList<MessageRef> seenMessages;
+    int numBuses;
     DBCHandler *dbcHandler;
     SignalHub *hub;
     QList<QRect> occupied;
@@ -83,6 +93,15 @@ private:
     QHash<QString, QWidget *> rows; //setting -> the field whose row is shown or hidden
     QComboBox *typeBox;
     QLabel *signalLabel;
+    QLabel *messageLabel;
+    QComboBox *viewBox;
+    QSpinBox *fadeSpin;
+    QComboBox *bitOrderBox;
+    QSpinBox *periodsSpin;
+    QSpinBox *expectedSpin;
+    QPlainTextEdit *labelsEdit;
+    QCheckBox *activeLowCheck;
+    QSpinBox *columnsSpin;
     QListWidget *signalList;
     QSpinBox *secondsSpin;
     QComboBox *busBox;
