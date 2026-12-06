@@ -17,6 +17,17 @@ The Dashboard menu has:
 The dashboard reads the same frames as the main frame list: live capture, a loaded log, and playback all work. When
 "Use filtered frames in sub-windows" is on in the preferences, it reads only the frames the filters let through.
 
+Its clock follows the frames' timestamps, and it stays steady when some of them are wrong:
+- **A single frame far off in time is ignored for timing.** This covers a frame more than a second behind the
+  others or more than 5 seconds ahead, such as the garbled frames an adapter's serial stream can give. Its values
+  still show.
+- **A far-off frame counts only when the next one agrees.** That's a playback starting again (the graphs start
+  again with it) or the adapter's clock jumping ahead.
+- **A clock jump during a capture is taken out.** If the adapter's clock jumps further than the time that really
+  passed, graphs, rates and Message Missing carry on as if it hadn't happened.
+- **Frames SavvyCAN sends never move the clock that far.** They're stamped by this computer, and their timestamps
+  stop matching the adapter's once its clock jumps.
+
 
 Before You Start
 ================

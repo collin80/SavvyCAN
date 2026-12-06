@@ -32,11 +32,12 @@ README notice again (`e56f5a3`); they stay on `fork-ci` only.
 | OBD-II Poller clears trouble codes (dashboard phase 5f): Clear Codes in ECU... sends Mode 04 or UDS 14 FF FF FF to one ECU after a confirmation; the dashboard's DTC list opens it for a code's ECU | `obd2-dtc-clear`, merged as `df1d038` (#37) | not offered yet |
 | DBC signal encoder (dashboard phase 7a): writes signal values into a payload, the inverse of decoding; Intel float signals now decode right in graphs and gauges; signal attribute values (such as `GenSigStartValue`) load | `dbc-signal-encoder`, merged as `a9d26b1` (#39) | not offered yet |
 | DBC editor: deleting a signal or message deletes it (it was released with `free()` although made with `new`) and leaves nothing pointing at it | `dbc-handler-delete-fix`, merged as `105f8fd` (#42) | not offered yet |
-| Send Frames: double-click a row's MsgName to set its data by DBC signal value (multiplexed signals included) | `sender-signal-values` | not offered yet |
+| Send Frames: double-click a row's MsgName to set its data by DBC signal value (multiplexed signals included) | `sender-signal-values`, merged as `0c1ba44` (#44) | not offered yet |
 | Signal dashboard, phase 7b: buttons and toggles that send a DBC signal's value, behind an Arm Controls switch, with confirmations, rate limits and every frame in the event log | `dashboard-phase7b-controls`, merged as `f263cbf` (#40) | not offered yet |
 | Signal dashboard, phase 7c: sliders and number boxes that send a value (once when let go, or while held), and a keep-alive that sends a message every N ms | `dashboard-phase7c-values`, merged as `de68944` (#41) | not offered yet |
-| Dashboard keep-alive rolling counter: a signal's value `counter` goes up one step with each frame sent | `keepalive-counter` | not offered yet |
-| Signal dashboard, phase 8: layouts written by AI: the `.sdash` format written down (spec, JSON Schema, examples), Copy Signal List for AI, and Paste Layout, a forgiving import that repairs and reports before applying | `dashboard-ai-layouts` | not offered yet |
+| Dashboard keep-alive rolling counter: a signal's value `counter` goes up one step with each frame sent | `keepalive-counter`, merged as `2b3fc1b` (#43) | not offered yet |
+| Signal dashboard, phase 8: layouts written by AI: the `.sdash` format written down (spec, JSON Schema, examples), Copy Signal List for AI, and Paste Layout, a forgiving import that repairs and reports before applying | `dashboard-ai-layouts`, merged as `5ef4589` (#45) | not offered yet |
+| Dashboard clock steady against bad timestamps: a lone far-off frame (garbled serial data) doesn't move it, sent frames never jump it, and an adapter clock jump during a capture is taken out instead of blanking graphs and firing Message Missing | `dashboard-clock-fix` | not offered yet |
 | This file and the README notice | `fork-ci` only | removed upstream (`e56f5a3`) |
 
 **Builds:** every push to `fork-ci` builds a Linux x64 AppImage and a Windows x64 package. Download them from the
@@ -174,6 +175,35 @@ LilyGO T-2CAN-FD hardware.
 ---
 
 ## Change log
+
+### 2026-12-06: A dashboard clock that bad timestamps can't break (`dashboard-clock-fix`)
+
+Found in the first car test of the dashboard (a 2011 Astra J on a LilyGO T-2CAN-FD). About a minute in, three
+things went wrong while the gauges stayed right:
+- the graphs went blank;
+- message rates read 0/s or 55/s instead of 20/s and 80/s;
+- Message Missing triggers fired with gaps such as "no frame for 3724547 ms".
+
+There were two causes:
+- **Garbled frames with random timestamps.** Bus 0 was on but not wired, and gave 40 garbled frames with
+  timestamps up to 6,183 s. Each one pushed the dashboard's clock ahead.
+- **The adapter's clock jumped 1,754 s ahead.** The frames SavvyCAN sent kept being stamped by the computer's
+  clock, so each OBD-II request (20 a second) looked like a playback starting again, and cleared the graphs.
+
+The changes:
+- **New `FrameClock` in `dashboard/signalhub.*`.**
+  - A received frame more than 1 s behind the clock, or more than 5 s ahead, moves it only when the next received
+    frame agrees: a playback starting again, or a clock jump. On its own it's a stray. It is held until the next
+    frame decides, then shown with the clock's time.
+  - Sent frames never move the clock that far.
+  - A jump ahead larger than the time that really passed is taken out of frame times from then on. `realTimeUs()`
+    maps hub times back for log review, the frame list, log notes, Find in Log and snapshot files.
+  - Loading, reviewing and replaying a log use the same rules.
+- **Checked:**
+  - `TestDashboard` gains four tests: the clock itself, stray timestamps, an adapter clock jump with sent frames on
+    the old clock, and a real gap in a log kept as a gap. It's 160/160 under AddressSanitizer and UBSan.
+  - Two tests where a playback "started again" with a single frame now give it a second.
+  - The car log, replayed as it was recorded, no longer blanks the graphs or fires false alerts.
 
 ### 2026-12-06: Dashboard layouts written by AI (`dashboard-ai-layouts`, dashboard phase 8)
 

@@ -479,19 +479,47 @@ void SignalHub::appendHistory(Entry &entry, double value, qint64 frameUs)
     }
 }
 
-bool SignalHub::advanceClock(qint64 &now, qint64 frameUs)
+FrameClock::Step FrameClock::step(qint64 us, bool received)
 {
-    if (frameUs > now)
+    if (!started)
     {
-        now = frameUs;
-        return false;
+        started = true;
+        clockUs = us;
+        return Normal;
     }
-    if (frameUs < now - BackJumpUs)
+    if (us >= clockUs - BackUs && us <= clockUs + AheadUs)
     {
-        now = frameUs; //time went backwards: a playback started again, or one was played into a loaded log
-        return true;
+        //on, or a little behind as frames from another bus can be ("now" stays where it is)
+        if (us > clockUs) clockUs = us;
+        if (received) pending = 0;
+        return Normal;
     }
-    return false; //a little behind, as frames from another bus can be: "now" stays where it is
+    if (!received) return Stray; //stamped by this computer, whose clock no longer matches the adapter's
+    if (pending > 0 && us >= pendingUs - BackUs && us <= pendingUs + AgreeAheadUs) pending++;
+    else pending = 1;
+    pendingUs = us;
+    if (pending < AgreeFrames) return Stray;
+    pending = 0;
+    const bool back = us < clockUs;
+    clockUs = us;
+    return back ? JumpedBack : JumpedAhead;
+}
+
+qint64 SignalHub::realTimeUs(qint64 hubUs) const
+{
+    for (int i = int(skews.size()) - 1; i >= 0; i--)
+        if (hubUs >= skews[i].first) return hubUs + skews[i].second;
+    return hubUs;
+}
+
+void SignalHub::resetClock()
+{
+    clock.reset();
+    skewUs = 0;
+    skews.clear();
+    pendingFrames.clear();
+    lastFrameMs = -1;
+    lastRxUs = 0;
 }
 
 void SignalHub::clearHistories()
@@ -838,14 +866,34 @@ void SignalHub::messagesClockJumped()
 void SignalHub::replayMessages(const QVector<CommFrame> &frames, int end)
 {
     if (messages.isEmpty()) return;
-    qint64 clock = 0;
+    FrameClock clock;
+    int held = -1; //a far-off frame, until the next received one says what it was (as processFrames does)
     end = std::min(end, int(frames.count()));
     for (int i = 0; i < end; i++)
     {
         const CommFrame &frame = frames.at(i);
         const qint64 us = frameTimeUs(frame);
-        if (advanceClock(clock, us)) messagesClockJumped();
-        feedMessages(frame, us, clock, false);
+        const bool received = frame.isReceived();
+        const FrameClock::Step step = clock.step(us, received);
+        if (step == FrameClock::Stray && !received)
+        {
+            feedMessages(frame, clock.now(), clock.now(), false);
+            continue;
+        }
+        if (held >= 0 && (step == FrameClock::Normal ? received : step == FrameClock::Stray))
+        {
+            feedMessages(frames.at(held), clock.now(), clock.now(), false); //a stray: taken as now
+            held = -1;
+        }
+        if (step == FrameClock::Stray)
+        {
+            held = i;
+            continue;
+        }
+        if (step == FrameClock::JumpedBack) messagesClockJumped();
+        if (held >= 0) feedMessages(frames.at(held), std::min(frameTimeUs(frames.at(held)), clock.now()), clock.now(), false);
+        held = -1;
+        feedMessages(frame, us, clock.now(), false);
     }
 }
 
@@ -875,18 +923,85 @@ void SignalHub::processFrames(const QVector<CommFrame> &frames, int from, int to
     if (from >= to) return;
 
     bool any = false;
-    QVector<QString> changedDerived;
-    QVector<int> changedTriggers;
     for (int i = from; i < to; i++)
     {
         const CommFrame &frame = frames.at(i);
         const qint64 us = frameTimeUs(frame) - offsetUs;
-        if (advanceClock(newestFrameUs, us))
+        const bool received = frame.isReceived();
+        switch (clock.step(us, received))
         {
-            clearHistories(); //playback started again: so do the graphs
+        case FrameClock::Normal:
+            if (received)
+            {
+                flushStrays(any); //the far-off frame before it was a stray after all
+                lastFrameMs = now();
+                lastRxUs = us;
+            }
+            newestFrameUs = clock.now() - skewUs;
+            processFrame(frame, us - skewUs, any);
+            break;
+        case FrameClock::Stray:
+            if (received)
+            {
+                //held until the next received frame says whether it's a stray or the start of a jump
+                if (clock.pendingFrames() == 1) flushStrays(any);
+                pendingFrames.append(frame);
+            }
+            else processFrame(frame, newestFrameUs, any); //its values count, its time doesn't: it's taken as now
+            break;
+        case FrameClock::JumpedBack:
+            //a playback started again: so do the graphs, raw messages' times and the triggers' hold and cooldown
+            //times, from the frame that began it
+            skewUs = 0;
+            skews.clear();
+            newestFrameUs = clock.now();
+            clearHistories();
             messagesClockJumped();
-            resetTriggerStates(); //and the triggers' hold and cooldown times
+            resetTriggerStates();
+            for (const CommFrame &p : std::as_const(pendingFrames))
+                processFrame(p, std::min(frameTimeUs(p) - offsetUs, newestFrameUs), any);
+            pendingFrames.clear();
+            processFrame(frame, us, any);
+            lastFrameMs = now();
+            lastRxUs = us;
+            break;
+        case FrameClock::JumpedAhead:
+        {
+            //ahead by as much time as really passed (a gap in a log, a quiet bus), or by more: the adapter's clock
+            //jumped, and what's more is taken out of frame times from here on, so graphs, rates and "missing"
+            //carry on instead of seeing a gap that never was
+            //(measured from the last received frame: sent ones may be stamped by another clock)
+            const qint64 jumpUs = us - lastRxUs;
+            const qint64 passedUs = lastFrameMs >= 0 ? std::max<qint64>(0, now() - lastFrameMs) * 1000 : jumpUs;
+            if (jumpUs - passedUs > FrameClock::AheadUs)
+            {
+                skewUs += jumpUs - passedUs;
+                skews.append({clock.now() - skewUs, skewUs});
+            }
+            newestFrameUs = clock.now() - skewUs;
+            for (const CommFrame &p : std::as_const(pendingFrames))
+                processFrame(p, std::min(frameTimeUs(p) - offsetUs - skewUs, newestFrameUs), any);
+            pendingFrames.clear();
+            processFrame(frame, us - skewUs, any);
+            lastFrameMs = now();
+            lastRxUs = us;
+            break;
         }
+        }
+    }
+    live = true;
+    if (any) emit valuesChanged();
+}
+
+void SignalHub::flushStrays(bool &any)
+{
+    for (const CommFrame &p : std::as_const(pendingFrames)) processFrame(p, newestFrameUs, any);
+    pendingFrames.clear();
+}
+
+void SignalHub::processFrame(const CommFrame &frame, qint64 us, bool &any)
+{
+    {
         if (feedMessages(frame, us, newestFrameUs, true)) any = true; //raw messages, whatever the DBC files say
         if (!triggerMessages.isEmpty()) checkMissingTriggers(us);
         if (dtc.isActive() && dtc.feed(frame, us)) //DTC replies, whatever signals there are
@@ -894,9 +1009,9 @@ void SignalHub::processFrames(const QVector<CommFrame> &frames, int from, int to
             any = true;
             if (!dtc.appeared().isEmpty()) checkDtcTriggers(us);
         }
-        if (routes.isEmpty()) continue;
-        changedDerived.clear();
-        changedTriggers.clear();
+        if (routes.isEmpty()) return;
+        QVector<QString> changedDerived;
+        QVector<int> changedTriggers;
         decode(frame, [&](const Route &route, double value, const QString &text) {
             auto it = entries.find(route.ref);
             if (it == entries.end()) return;
@@ -913,8 +1028,6 @@ void SignalHub::processFrames(const QVector<CommFrame> &frames, int from, int to
         for (const QString &name : changedDerived) evaluateDerived(name, us, true);
         for (int t : changedTriggers) evaluateTrigger(t, us);
     }
-    live = true;
-    if (any) emit valuesChanged();
 }
 
 bool SignalHub::walkBack(const QVector<CommFrame> &frames, int end, int historyEnd, int sinceJump)
@@ -974,8 +1087,15 @@ void SignalHub::reloadFromFrames(const QVector<CommFrame> &frames)
     //"now" is where the list ends, followed in list order as if the frames came in live: the last frame's time,
     //and graphs only go back as far as the last time the clock jumped backwards (a playback started again)
     int sinceJump = 0;
+    FrameClock listClock;
     for (int i = 0; i < frames.count(); i++)
-        if (advanceClock(newestFrameUs, frameTimeUs(frames.at(i)))) sinceJump = i;
+    {
+        //a jump back starts with the first of the frames that agreed on it
+        if (listClock.step(frameTimeUs(frames.at(i)), frames.at(i).isReceived()) == FrameClock::JumpedBack)
+            sinceJump = std::max(0, i - FrameClock::AgreeFrames + 1);
+    }
+    newestFrameUs = listClock.now();
+    clock = listClock; //frames that come next carry on from here
 
     //walk back from the newest frame until every signal has its latest value and graphs have their history
     bool any = walkBack(frames, frames.count(), frames.count(), sinceJump);
@@ -1012,17 +1132,20 @@ void SignalHub::reviewFrames(const QVector<CommFrame> &frames, qint64 atUs)
             break;
         }
     }
-    qint64 clock = 0;
+    FrameClock listClock;
     int sinceJump = 0;
     for (int i = 0; i < end; i++)
-        if (advanceClock(clock, frameTimeUs(frames.at(i)))) sinceJump = i;
+    {
+        if (listClock.step(frameTimeUs(frames.at(i)), frames.at(i).isReceived()) == FrameClock::JumpedBack)
+            sinceJump = std::max(0, i - FrameClock::AgreeFrames + 1);
+    }
     //graphs also show what came after the moment, up to half their time, unless the clock jumps back first
     const qint64 toUs = historyToUs(maxHistoryMs());
     int historyEnd = end;
     while (historyEnd < frames.count())
     {
         const qint64 us = frameTimeUs(frames.at(historyEnd));
-        if (us > toUs || advanceClock(clock, us)) break;
+        if (us > toUs || listClock.step(us, frames.at(historyEnd).isReceived()) == FrameClock::JumpedBack) break;
         historyEnd++;
     }
 
@@ -1050,6 +1173,7 @@ void SignalHub::clearValues()
     }
     clearMessageValues();
     newestFrameUs = 0;
+    resetClock();
     dtc.clear();
     live = false;
     reviewing = false;

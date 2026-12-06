@@ -414,7 +414,9 @@ DashWidget *DashboardWindow::createWidget(const DashWidgetConfig &config, Dashbo
     connect(widget, &DashWidget::propertiesRequested, this, &DashboardWindow::editWidget);
     connect(widget, &DashWidget::duplicateRequested, this, &DashboardWindow::duplicateWidget);
     connect(widget, &DashWidget::deleteRequested, this, &DashboardWindow::removeWidget);
-    connect(widget, &DashWidget::timeClicked, this, [this](double seconds, quint32 id) {
+    connect(widget, &DashWidget::timeClicked, this, [this](double hubSeconds, quint32 id) {
+        //widgets show hub time; the frame list and the log are in frame time
+        const double seconds = double(hub->realTimeUs(qint64(std::llround(hubSeconds * 1e6)))) / 1e6;
         reviewAt(seconds);
         emit sendCenterTimeID(id, seconds); //the frame list picks the frame there
     });
@@ -1374,7 +1376,7 @@ QList<qint64> DashboardWindow::findInLog(const DashTrigger &trigger) const
     }
     scan.setTriggers({t});
     scan.processFrames(*modelFrames, 0, int(modelFrames->count()));
-    for (const TriggerHit &hit : scan.triggerHits()) times.append(hit.timeUs);
+    for (const TriggerHit &hit : scan.triggerHits()) times.append(scan.realTimeUs(hit.timeUs));
     return times;
 }
 
@@ -1428,7 +1430,7 @@ void DashboardWindow::triggerFired(const TriggerHit &hit)
             if (shows) w->flash(colour);
         }
     }
-    if (t.marker && markerCallback) markerCallback(hit.timeUs, tr("Trigger: %1").arg(hit.text));
+    if (t.marker && markerCallback) markerCallback(hub->realTimeUs(hit.timeUs), tr("Trigger: %1").arg(hit.text));
     if (!t.showPage.isEmpty())
     {
         for (int i = 0; i < pageCount(); i++)
@@ -1502,7 +1504,7 @@ void DashboardWindow::writeSnapshot(const QString &path, const TriggerHit &hit)
     }
     QTextStream out(&file);
     if (fresh) out << "time_s,trigger,signal,value,text,unit\n";
-    const QString time = QString::number(double(hit.timeUs) / 1e6, 'f', 6);
+    const QString time = QString::number(double(hub->realTimeUs(hit.timeUs)) / 1e6, 'f', 6); //frame time, as the log
     QList<SignalRef> refs = hub->signalRefs();
     std::sort(refs.begin(), refs.end(), [](const SignalRef &a, const SignalRef &b) { return a.fullName() < b.fullName(); });
     for (const SignalRef &ref : refs)

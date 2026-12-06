@@ -16,6 +16,38 @@
 #include "dtctracker.h"
 #include "signalref.h"
 
+//The dashboard's clock: frame times in the order the frames come, kept steady against bad timestamps. A received
+//frame more than BackUs behind the clock or more than AheadUs ahead of it only moves the clock when the next received
+//frame agrees with it: a playback started again, or the adapter's clock jumped. On its own it's a stray, like the
+//garbled frames a misread serial stream gives, and the clock stays where it is. A sent frame never moves the clock
+//that far: frames this computer sends are stamped by it, and stop matching the adapter's clock when that jumps.
+class FrameClock
+{
+public:
+    enum Step
+    {
+        Normal,     //the clock moved on to the frame's time, or stayed put for a frame a little behind
+        Stray,      //far off, and not (yet) agreed on: the clock stayed where it was
+        JumpedBack, //far behind, and the next frame agreed: the clock is there now
+        JumpedAhead //far ahead, and the next frame agreed: the clock is there now
+    };
+    static constexpr qint64 BackUs = 1000000;        //further behind is a jump back or a stray
+    static constexpr qint64 AheadUs = 5000000;       //further ahead is a jump ahead or a stray
+    static constexpr qint64 AgreeAheadUs = 60000000; //a far-off frame agrees with the one before if this close after it
+    static constexpr int AgreeFrames = 2;            //far-off received frames in a row that make a jump
+
+    Step step(qint64 us, bool received);
+    qint64 now() const { return clockUs; }
+    bool isStarted() const { return started; }
+    int pendingFrames() const { return pending; } //far-off received frames in a row so far
+    void reset() { *this = FrameClock(); }
+
+private:
+    qint64 clockUs = 0;
+    bool started = false;
+    int pending = 0;
+    qint64 pendingUs = 0;
+};
 //What a widget needs to know about a signal's definition, copied from the DBC each time the signals are
 //looked up so widgets never hold DBC pointers.
 struct SignalInfo
@@ -192,6 +224,10 @@ public:
     int historyMs(const SignalRef &ref) const;
     //the newest frame's time; when reviewing, the moment reviewed
     qint64 newestFrameTimeUs() const { return newestFrameUs; }
+    //a hub time as the frame time it came from. They differ after the adapter's clock jumped ahead during a capture:
+    //the hub takes the jump out so that graphs, rates and triggers carry on. Use it for times that leave the
+    //dashboard (log review, the frame list, log notes, snapshot files).
+    qint64 realTimeUs(qint64 hubUs) const;
 
     //DTCs seen in diagnostic replies (it works only while a widget uses it: DtcTracker::addUser)
     DtcTracker &dtcTracker() { return dtc; }
@@ -258,10 +294,10 @@ private:
     static bool decodeRoute(const Route &route, const CommFrame &frame, double *value, QString *text);
     void store(Entry &entry, double value, const QString &text, qint64 frameUs);
     void appendHistory(Entry &entry, double value, qint64 frameUs);
-    //moves "now" on to a frame's time; true when time jumped back by more than BackJumpUs
-    static bool advanceClock(qint64 &now, qint64 frameUs);
+    //one frame of a batch at hub time us: raw messages, DTCs, signals, derived signals and triggers
+    void processFrame(const CommFrame &frame, qint64 us, bool &any);
+    void flushStrays(bool &any); //held far-off frames that turned out strays: processed as now
     void clearHistories();
-    static constexpr qint64 BackJumpUs = 1000000;
     int maxHistoryMs() const;
     static void updateHistoryMs(Entry &entry);
     qint64 now() const;
@@ -311,7 +347,14 @@ private:
     QMultiHash<quint32, int> exactRoutes; //frame ID -> route, for files matching IDs exactly
     QVector<int> otherRoutes;             //J1939 and GMLAN files: their own matching decides
 
-    qint64 newestFrameUs = 0;
+    qint64 newestFrameUs = 0; //hub time: frame time less skewUs
+    FrameClock clock;         //frames coming in, in frame time
+    qint64 skewUs = 0;        //how far the adapter's clock has jumped ahead of the time that really passed
+    QVector<QPair<qint64, qint64>> skews; //(hub time from which, skewUs from then on), for realTimeUs()
+    QVector<CommFrame> pendingFrames;     //far-off frames not agreed on yet: taken again if they start a playback
+    qint64 lastFrameMs = -1;              //now() at the last received frame the clock accepted
+    qint64 lastRxUs = 0;                  //and that frame's time
+    void resetClock();
     bool live = false;      //values came in frame by frame (capture or playback), not from a list loaded at once
     bool reviewing = false; //showing a moment in the list (newestFrameUs is that moment)
     QElapsedTimer elapsed;

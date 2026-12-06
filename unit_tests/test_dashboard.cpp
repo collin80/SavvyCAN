@@ -141,6 +141,10 @@ private slots:
     void testScreenshotPages();
 
     void testHubTimeGoesBack();
+    void testFrameClock();
+    void testHubIgnoresStrayTimestamps();
+    void testHubAdapterClockJump();
+    void testHubRealGapIsKept();
     void testPlaybackIntoLoadedLog();
     void testReloadAfterTimeWentBack();
 
@@ -2103,6 +2107,146 @@ void TestDashboard::testHubTimeGoesBack()
     QCOMPARE(hub.history(ref("ENGINE", "RPM")).count(), 3);
 }
 
+void TestDashboard::testFrameClock()
+{
+    FrameClock c;
+    QCOMPARE(c.step(10000000, true), FrameClock::Normal);
+    QCOMPARE(c.now(), qint64(10000000));
+    QCOMPARE(c.step(10500000, true), FrameClock::Normal);
+    QCOMPARE(c.step(10200000, true), FrameClock::Normal); //a little behind: stays put
+    QCOMPARE(c.now(), qint64(10500000));
+    QCOMPARE(c.step(14000000, true), FrameClock::Normal); //3.5 s on: a quiet bus
+    QCOMPARE(c.now(), qint64(14000000));
+
+    //one garbled frame far ahead, then far behind: strays, the clock stays
+    QCOMPARE(c.step(4404000000LL, true), FrameClock::Stray);
+    QCOMPARE(c.step(14010000, true), FrameClock::Normal);
+    QCOMPARE(c.step(364000000, true), FrameClock::Stray);
+    QCOMPARE(c.step(2000000, true), FrameClock::Stray); //far off, but nowhere near the one before
+    QCOMPARE(c.step(14020000, true), FrameClock::Normal);
+    QCOMPARE(c.now(), qint64(14020000));
+
+    //sent frames stamped by a clock that no longer matches never move it, however many there are
+    for (int i = 0; i < 5; i++) QCOMPARE(c.step(1000000 + i * 1000, false), FrameClock::Stray);
+    QCOMPARE(c.now(), qint64(14020000));
+    //and don't break up received frames agreeing on a jump
+    QCOMPARE(c.step(1768000000LL, true), FrameClock::Stray);
+    QCOMPARE(c.pendingFrames(), 1);
+    QCOMPARE(c.step(14030000, false), FrameClock::Normal);
+    QCOMPARE(c.step(1768012500LL, true), FrameClock::JumpedAhead);
+    QCOMPARE(c.now(), qint64(1768012500LL));
+
+    //a playback starting again from 0
+    QCOMPARE(c.step(0, true), FrameClock::Stray);
+    QCOMPARE(c.step(12500, true), FrameClock::JumpedBack);
+    QCOMPARE(c.now(), qint64(12500));
+}
+
+void TestDashboard::testHubIgnoresStrayTimestamps()
+{
+    //a garbled frame on another bus with a timestamp far ahead, then one far behind, as a misread serial stream gives
+    SignalHub hub(dbc);
+    hub.addSignal(ref("ENGINE", "RPM"));
+    hub.requestHistory(ref("ENGINE", "RPM"), 5000);
+    const MessageRef engineMsg = MessageRef::of(256);
+    hub.addMessage(engineMsg, 2000);
+    DashTrigger t;
+    t.name = "Engine gone";
+    t.onMissing = true;
+    t.missingMessage = engineMsg;
+    t.missingPeriods = 3;
+    hub.setTriggers({t});
+
+    qint64 us = 100000000; //100 s
+    auto run = [&](int count) {
+        for (int i = 0; i < count; i++)
+        {
+            frames << engine(quint16(3200 + i), 0, us);
+            us += 100000;
+        }
+        hub.framesUpdated(frames, count);
+    };
+    run(30);
+    frames << frame(0, "", 4404719000LL, 1);
+    run(5);
+    frames << frame(0x400003, "", 1020017000LL, 1) << frame(0, "", 364657000LL, 1);
+    run(5);
+    QCOMPARE(hub.newestFrameTimeUs(), us - 100000); //the engine frames' time, not the garbage's
+    QVERIFY(hub.triggerHits().isEmpty());           //no "missing" from a clock that never moved
+    QCOMPARE(hub.history(ref("ENGINE", "RPM")).count(), 40); //the graph never started again
+    QCOMPARE(hub.message(engineMsg).periodUs, 100000.0);
+}
+
+void TestDashboard::testHubAdapterClockJump()
+{
+    //the adapter's clock jumps 1754 s ahead in the middle of a capture, while this computer keeps stamping the frames
+    //it sends by the old one: graphs, rates and "missing" carry on as if nothing happened
+    SignalHub hub(dbc);
+    qint64 wallMs = 0;
+    hub.setClock([&]() { return wallMs; });
+    hub.addSignal(ref("ENGINE", "RPM"));
+    hub.requestHistory(ref("ENGINE", "RPM"), 5000);
+    const MessageRef engineMsg = MessageRef::of(256);
+    hub.addMessage(engineMsg, 2000);
+    DashTrigger t;
+    t.name = "Engine gone";
+    t.onMissing = true;
+    t.missingMessage = engineMsg;
+    hub.setTriggers({t});
+
+    qint64 rxUs = 700000000, txUs = 700005000; //the adapter's clock, and this computer's
+    auto run = [&](int count) {
+        for (int i = 0; i < count; i++)
+        {
+            frames << engine(quint16(3200 + i), 0, rxUs);
+            CommFrame request = frame(0x7E0, "02010C", txUs);
+            request.setReceived(false);
+            frames << request;
+            rxUs += 100000;
+            txUs += 100000;
+            wallMs += 100;
+            hub.framesUpdated(frames, 2); //a batch every 100 ms, as a capture brings them
+        }
+    };
+    run(30);
+    rxUs += 1754000000LL; //the jump
+    run(30);
+    QVERIFY(hub.triggerHits().isEmpty());
+    const QVector<QPointF> points = hub.history(ref("ENGINE", "RPM"));
+    QVERIFY2(points.count() >= 50 && points.count() <= 52, qPrintable(QString::number(points.count()))); //the last 5 s
+    for (int i = 1; i < points.count(); i++)
+        QVERIFY2(points[i].x() - points[i - 1].x() < 0.15 && points[i].x() >= points[i - 1].x(),
+                 qPrintable(QString("%1 -> %2").arg(points[i - 1].x(), 0, 'f', 3).arg(points[i].x(), 0, 'f', 3)));
+    QVERIFY(std::abs(hub.message(engineMsg).periodUs - 100000.0) < 2000.0);
+    //hub times map back to the frames' own
+    QCOMPARE(hub.realTimeUs(hub.newestFrameTimeUs()), rxUs - 100000);
+    QCOMPARE(hub.realTimeUs(702000000), qint64(702000000)); //before the jump: as they were
+}
+
+void TestDashboard::testHubRealGapIsKept()
+{
+    //a log with a real 60 s gap (logging paused), played back in real time: the gap stays a gap
+    SignalHub hub(dbc);
+    qint64 wallMs = 0;
+    hub.setClock([&]() { return wallMs; });
+    hub.addSignal(ref("ENGINE", "RPM"));
+    for (int i = 0; i < 10; i++)
+    {
+        frames << engine(4000, 0, qint64(i) * 100000);
+        wallMs += 100;
+        hub.framesUpdated(frames, 1);
+    }
+    wallMs += 60000;
+    for (int i = 0; i < 3; i++)
+    {
+        frames << engine(4000, 0, 60900000 + qint64(i) * 100000);
+        wallMs += 100;
+        hub.framesUpdated(frames, 1);
+    }
+    QCOMPARE(hub.newestFrameTimeUs(), qint64(61100000));
+    QCOMPARE(hub.realTimeUs(61100000), qint64(61100000));
+}
+
 void TestDashboard::testPlaybackIntoLoadedLog()
 {
     //a 300 s log is loaded, then played back with no connection open: the frames come in again with their own
@@ -3307,6 +3451,7 @@ void TestDashboard::testHubTriggers()
     feed(4000, 5000000);
     feed(1000, 5100000);
     feed(4000, 100000); //back to the start of the log
+    feed(4000, 200000); //(one frame far behind could be a garbled one: the next one agreeing makes it a restart)
     QCOMPARE(hitTimes(hub.triggerHits()), QStringList({"5.0", "0.1"}));
 
     //what can be wrong
@@ -3918,15 +4063,18 @@ void TestDashboard::testHubMessageReloadAndReview()
     again.framesUpdated(frames, int(frames.count()));
     frames << frame(0x300, "0000", 0);
     again.framesUpdated(frames, 1);
-    QCOMPARE(again.messageRate(ref300, 10000).frames, 1);
-    QCOMPARE(again.message(ref300).previous, QByteArray::fromHex("2704"));
+    QCOMPARE(again.messageRate(ref300, 10000).frames, 40); //the log's: one frame far behind is held until the next says what it is
+    frames << frame(0x300, "0000", 50000); //the next agrees: a playback started again, from the first of the two
+    again.framesUpdated(frames, 1);
+    QCOMPARE(again.messageRate(ref300, 10000).frames, 2);
+    QCOMPARE(again.message(ref300).previous, QByteArray::fromHex("0000"));
     QCOMPARE(again.bitAgeMs(ref300, 3), qint64(-1)); //changed before the jump (7 -> 8), not at it (0x27 -> 0)
     //and a reload of that list gives the same
     SignalHub reloaded(dbc);
     reloaded.addMessage(ref300);
     reloaded.reloadFromFrames(frames);
-    QCOMPARE(reloaded.messageRate(ref300, 10000).frames, 1);
-    QCOMPARE(reloaded.message(ref300).previous, QByteArray::fromHex("2704"));
+    QCOMPARE(reloaded.messageRate(ref300, 10000).frames, 2);
+    QCOMPARE(reloaded.message(ref300).previous, QByteArray::fromHex("0000"));
 }
 
 void TestDashboard::testHubMessageLayout()
