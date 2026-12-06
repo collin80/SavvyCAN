@@ -459,7 +459,11 @@ message on a bus, so use them on a bench, not on a vehicle someone is driving.
 - **Keep-Alive** sends a message every **Every** milliseconds (100 at the least) until you stop it: for an ECU that
   needs a wake-up or network message on the bench. Add the message's signals under **Signals** and give each a
   value under **Values**; a blank value leaves that signal as the base has it (see "What's in the frame" below), so
-  one signal with a blank value sends the message as it is. All the signals have to be in one message. Click it to
+  one signal with a blank value sends the message as it is. Write `counter` as a signal's value for a rolling
+  counter: it goes up by one step (the signal's factor) with each frame sent, from the signal's lowest value to its
+  highest (the DBC's range, else everything its bits hold), then round again; each start counts from the lowest.
+  A frame held back or refused sends the same count again. Checksums aren't worked out: an ECU that checks one
+  won't accept the frames yet. All the signals have to be in one message. Click it to
   start and again to stop; it shows how many frames it has sent. Disarming stops it, and so does a frame the
   connection won't take.
 - **Ask before sending** (on unless you turn it off) asks before each frame. A held button, or a slider or number

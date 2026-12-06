@@ -213,7 +213,13 @@ public:
     int sentCount() const { return count; }
     int heldBackCount() const { return heldBack; }
     int timerInterval() const { return timer.interval(); }
-    ControlSend request() const;   //what each frame asks for
+    //what each frame asks for: a signal whose value is "counter" takes the counter's value for this frame
+    ControlSend request() const;
+    static bool isCounter(const QString &valueText); //"counter", any case
+    //a counter's values for one of its signals: its lowest value to its highest (the DBC's range, else what its
+    //bits hold), in steps of the factor; false if the signal can't count (a float, not found)
+    bool counterRange(int index, double *lo, double *hi, double *step) const;
+    double counterValue(int index) const; //what the counter of signal index sends next
     QString messageText() const;   //"0x500"
     QString valuesText() const;    //"Wake = 1, Node = 5", or where the values come from when none are set
     QString startQuestion() const;
@@ -232,7 +238,9 @@ protected:
 
 private:
     QRect faceRect() const;
+    void advanceCounters();
     QTimer timer;
+    QList<qint64> counterSteps; //per signal: steps from its lowest value, for the next frame
     bool running = false;
     int count = 0;
     int heldBack = 0;

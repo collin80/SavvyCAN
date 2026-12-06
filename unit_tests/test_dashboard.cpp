@@ -222,6 +222,7 @@ private slots:
     void testKeepAliveWidget();
     void testValueControlDialog();
     void testScreenshotValueControls();
+    void testKeepAliveCounter();
 
 private:
     void loadTestDbc(int bus = -1);
@@ -6988,6 +6989,69 @@ void TestDashboard::testScreenshotValueControls()
     const QString shots = qEnvironmentVariable("SAVVYCAN_SCREENSHOTS");
     if (!shots.isEmpty()) window.grab().save(shots + "/dashboard-value-controls.png");
     window.setControlsArmed(false);
+}
+
+void TestDashboard::testKeepAliveCounter()
+{
+    frames.clear();
+    DashboardWindow window(&frames, dbc, 1);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    QList<CommFrame> sent;
+    bool takes = true;
+    window.setSendCallback([&](const CommFrame &f, QString *) {
+        if (takes) sent.append(f);
+        return takes;
+    });
+    window.setBusCheck([](int) { return QString(); });
+    window.setConfirmCallback([](const QString &) { return true; });
+
+    DashWidgetConfig cfg;
+    cfg.type = "periodic";
+    cfg.title = "Alive";
+    cfg.signalRefs = {ref("ENGINE", "Gear", 0), ref("ENGINE", "Coolant", 0)};
+    cfg.setSendValues({"Counter", "20"});
+    cfg.setConfirmSend(false);
+    cfg.setRect(QRect(0, 0, 3, 2));
+    auto *keep = qobject_cast<KeepAliveWidget *>(window.addWidget(cfg));
+    QVERIFY(keep);
+    window.addEventLog();
+    QVERIFY(KeepAliveWidget::isCounter(" counter "));
+    QVERIFY(!KeepAliveWidget::isCounter("count"));
+    double lo = -1, hi = -1, step = 0;
+    QVERIFY(keep->counterRange(0, &lo, &hi, &step));
+    QCOMPARE(lo, 0.0); //Gear: the DBC's [0|5]
+    QCOMPARE(hi, 5.0);
+    QCOMPARE(step, 1.0);
+    QVERIFY(!keep->counterRange(5, &lo, &hi, &step));
+    QVERIFY2(keep->valuesText().contains("Gear counts 0 to 5"), qPrintable(keep->valuesText()));
+
+    //each frame one more, round to the lowest again after the highest
+    QVERIFY(window.setControlsArmed(true));
+    QVERIFY(keep->start());
+    QVERIFY2(window.signalHub()->controlEvents().last().text.contains("Gear = 0, Coolant = 20 degC"),
+             qPrintable(window.signalHub()->controlEvents().last().text));
+    for (int i = 0; i < 6; i++) keep->tick();
+    QCOMPARE(sent.size(), 7);
+    QList<int> gears;
+    for (const CommFrame &f : sent) gears << quint8(f.payload()[2]);
+    QCOMPARE(gears, QList<int>({0, 1, 2, 3, 4, 5, 0}));
+    QCOMPARE(quint8(sent[3].payload()[3]), quint8(60)); //Coolant stays at 20 degC
+
+    //a frame not sent doesn't count: the next one sends the same value
+    takes = false;
+    keep->tick(); //refused: stops it
+    QVERIFY(!keep->isRunning());
+    takes = true;
+    //starting again counts from the lowest
+    sent.clear();
+    QVERIFY(keep->start());
+    QCOMPARE(quint8(sent[0].payload()[2]), quint8(0));
+    keep->stop();
+
+    //Properties takes "counter" for a whole-number signal
+    DashWidgetDialog dialog(keep->config(), dbc, window.signalHub(), 1, 12);
+    QVERIFY2(dialog.errorText().isEmpty(), qPrintable(dialog.errorText()));
 }
 
 QTEST_MAIN(TestDashboard)

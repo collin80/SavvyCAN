@@ -3,6 +3,7 @@
 #include "dashgauges.h"
 #include "signalhub.h"
 #include "dashsender.h"
+#include "dashcontrols.h"
 #include "dbc/dbc_classes.h"
 #include "messagepickerdialog.h"
 #include "signalpickerdialog.h"
@@ -545,7 +546,7 @@ DashWidgetDialog::DashWidgetDialog(const DashWidgetConfig &config, DBCHandler *h
     valuesTable->verticalHeader()->hide();
     valuesTable->setMaximumHeight(130);
     valuesTable->setToolTip(tr("A number or a value name for each signal; leave one blank to keep it as the base has "
-                               "it"));
+                               "it, or write counter for one that goes up by one step each frame"));
     form->addRow(tr("Values:"), valuesTable);
     rows["values"] = valuesTable;
     for (int i = 0; i < config.signalRefs.size(); i++)
@@ -1270,7 +1271,16 @@ QString DashWidgetDialog::errorText() const
         ControlSend request;
         request.ref = cfg.signalRefs.first();
         request.blankKeepsBase = true;
-        const QStringList values = cfg.sendValues();
+        QStringList values = cfg.sendValues();
+        for (int i = 0; i < cfg.signalRefs.size(); i++)
+        {
+            if (!KeepAliveWidget::isCounter(values.value(i))) continue;
+            //a counter: an integer signal, checked at its lowest value
+            const SignalValue v = hub ? hub->value(cfg.signalRefs[i]) : SignalValue();
+            if (v.found && (v.info.isFloat || v.info.isString))
+                return tr("%1 can't be a counter: it isn't a whole-number signal.").arg(cfg.signalRefs[i].signal);
+            values[i].clear(); //the base's value, which is always one the signal can hold
+        }
         request.valueText = values.value(0);
         for (int i = 1; i < cfg.signalRefs.size(); i++) request.more.append({cfg.signalRefs[i].signal, values.value(i)});
         const ControlFrame built = check.build(request);

@@ -885,10 +885,52 @@ ControlSend KeepAliveWidget::request() const
     out.ref = primarySignal();
     out.blankKeepsBase = true;
     out.logEach = false;
-    const QStringList values = cfg.sendValues();
+    QStringList values = cfg.sendValues();
+    for (int i = 0; i < cfg.signalRefs.size(); i++)
+        if (isCounter(values.value(i))) values[i] = ValueControlWidget::numberText(counterValue(i));
     out.valueText = values.value(0);
     for (int i = 1; i < cfg.signalRefs.size(); i++) out.more.append({cfg.signalRefs[i].signal, values.value(i)});
     return out;
+}
+
+bool KeepAliveWidget::isCounter(const QString &valueText)
+{
+    return valueText.trimmed().compare("counter", Qt::CaseInsensitive) == 0;
+}
+
+bool KeepAliveWidget::counterRange(int index, double *lo, double *hi, double *step) const
+{
+    if (!hub || index < 0 || index >= cfg.signalRefs.size()) return false;
+    const SignalValue v = hub->value(cfg.signalRefs[index]);
+    if (!v.found || v.info.isFloat || v.info.isString || v.info.bits <= 0) return false;
+    *step = v.info.factor != 0.0 ? std::abs(v.info.factor) : 1.0;
+    if (v.info.max > v.info.min)
+    {
+        *lo = std::max(v.info.min, std::min(v.info.bitsMin, v.info.bitsMax));
+        *hi = std::min(v.info.max, std::max(v.info.bitsMin, v.info.bitsMax));
+    }
+    else
+    {
+        *lo = std::min(v.info.bitsMin, v.info.bitsMax);
+        *hi = std::max(v.info.bitsMin, v.info.bitsMax);
+    }
+    return *hi >= *lo;
+}
+
+double KeepAliveWidget::counterValue(int index) const
+{
+    double lo = 0.0, hi = 0.0, step = 1.0;
+    if (!counterRange(index, &lo, &hi, &step)) return 0.0;
+    const qint64 count = qint64(std::floor((hi - lo) / step + 1e-9)) + 1; //values it goes through
+    const qint64 steps = index < counterSteps.size() ? counterSteps[index] : 0;
+    return lo + double(steps % std::max<qint64>(1, count)) * step;
+}
+
+void KeepAliveWidget::advanceCounters()
+{
+    while (counterSteps.size() < cfg.signalRefs.size()) counterSteps.append(0);
+    for (int i = 0; i < cfg.signalRefs.size(); i++)
+        if (isCounter(cfg.sendValues().value(i))) counterSteps[i]++;
 }
 
 QString KeepAliveWidget::messageText() const
@@ -902,8 +944,19 @@ QString KeepAliveWidget::valuesText() const
 {
     const ControlFrame preview = sender() ? sender()->build(request()) : ControlFrame();
     if (!preview.ok) return preview.error;
-    return preview.assignments.isEmpty() ? tr("every signal as in %1").arg(preview.base)
-                                         : tr("%1; the others as in %2").arg(preview.assignments, preview.base);
+    QString text = preview.assignments.isEmpty() ? tr("every signal as in %1").arg(preview.base)
+                                                 : tr("%1; the others as in %2").arg(preview.assignments, preview.base);
+    //the counters, which the assignments show at their next value
+    QStringList counters;
+    for (int i = 0; i < cfg.signalRefs.size(); i++)
+    {
+        double lo, hi, step;
+        if (isCounter(cfg.sendValues().value(i)) && counterRange(i, &lo, &hi, &step))
+            counters << tr("%1 counts %2 to %3").arg(cfg.signalRefs[i].signal, ValueControlWidget::numberText(lo),
+                                                     ValueControlWidget::numberText(hi));
+    }
+    if (!counters.isEmpty()) text += "; " + counters.join(", ");
+    return text;
 }
 
 QString KeepAliveWidget::startQuestion() const
@@ -934,6 +987,7 @@ bool KeepAliveWidget::start()
     running = true;
     count = 0;
     heldBack = 0;
+    counterSteps = QList<qint64>(cfg.signalRefs.size(), 0); //each start counts from the lowest value again
     setLastError(QString());
     if (hub)
         hub->addControlEvent(tr("%1: started sending %2 every %3 ms on bus %4 (%5)")
@@ -978,6 +1032,7 @@ void KeepAliveWidget::tick()
     if (result.ok)
     {
         count++;
+        advanceCounters(); //a frame held back or refused sends the same count again next time
         setLastError(QString());
     }
     else if (result.heldBack)

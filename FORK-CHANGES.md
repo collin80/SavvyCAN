@@ -33,7 +33,8 @@ README notice again (`e56f5a3`); they stay on `fork-ci` only.
 | DBC signal encoder (dashboard phase 7a): writes signal values into a payload, the inverse of decoding; Intel float signals now decode right in graphs and gauges; signal attribute values (such as `GenSigStartValue`) load | `dbc-signal-encoder`, merged as `a9d26b1` (#39) | not offered yet |
 | DBC editor: deleting a signal or message deletes it (it was released with `free()` although made with `new`) and leaves nothing pointing at it | `dbc-handler-delete-fix` | not offered yet |
 | Signal dashboard, phase 7b: buttons and toggles that send a DBC signal's value, behind an Arm Controls switch, with confirmations, rate limits and every frame in the event log | `dashboard-phase7b-controls`, merged as `f263cbf` (#40) | not offered yet |
-| Signal dashboard, phase 7c: sliders and number boxes that send a value (once when let go, or while held), and a keep-alive that sends a message every N ms | `dashboard-phase7c-values` | not offered yet |
+| Signal dashboard, phase 7c: sliders and number boxes that send a value (once when let go, or while held), and a keep-alive that sends a message every N ms | `dashboard-phase7c-values`, merged as `de68944` (#41) | not offered yet |
+| Dashboard keep-alive rolling counter: a signal's value `counter` goes up one step with each frame sent | `keepalive-counter` | not offered yet |
 | This file and the README notice | `fork-ci` only | removed upstream (`e56f5a3`) |
 
 **Builds:** every push to `fork-ci` builds a Linux x64 AppImage and a Windows x64 package. Download them from the
@@ -171,6 +172,14 @@ LilyGO T-2CAN-FD hardware.
 ---
 
 ## Change log
+
+### 2026-12-06: A rolling counter in the dashboard's keep-alive (`keepalive-counter`)
+
+- A keep-alive signal whose value is `counter` goes up by one step (its factor) with each frame sent, from its
+  lowest value to its highest (the DBC's range, else what its bits hold), then round again. Each start counts from
+  the lowest, and a frame held back or refused sends the same count again.
+- Checksums aren't worked out: each ECU has its own algorithm, so they wait for a bench ECU that needs one.
+- **Checked:** `TestDashboard` gains a test (counting, wrapping, restarting, Properties).
 
 ### 2026-12-06: Dashboard sliders, number boxes and keep-alives (`dashboard-phase7c-values`, dashboard phase 7c)
 
