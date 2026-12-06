@@ -28,10 +28,6 @@ GVRetSerial::GVRetSerial(QString portName, bool useTcp) :
     fdReplyFlags = 0;
     fdReplyRate = 0;
 
-    timeBasis = 0;
-    lastSystemTimeBasis = 0;
-    timeAtGVRETSync = 0;
-
     readSettings();
 }
 
@@ -462,6 +458,7 @@ void GVRetSerial::deviceConnected()
     output.append((char)0x09); //comm validation command
 
     continuousTimeSync = true;
+    deviceClock.reset(); //the device may have started again: its time sync reply (or first frame) sets it
 
     sendToSerial(output);
 
@@ -769,12 +766,11 @@ void GVRetSerial::procRXChar(unsigned char c)
         case 3:
             buildTimestamp |= (uint)c << 24;
 
-            buildTimestamp += timeBasis;
             if (useSystemTime)
             {
                 buildFrame.setTimeStamp(CommFrame::TimeStamp::fromMicroSeconds(QDateTime::currentMSecsSinceEpoch() * 1000ul));
             } else {
-                buildFrame.setTimeStamp(CommFrame::TimeStamp(0, buildTimestamp));
+                buildFrame.setTimeStamp(CommFrame::TimeStamp(0, frameTimeUs(quint32(buildTimestamp))));
             }
             break;
         case 4:
@@ -841,12 +837,11 @@ void GVRetSerial::procRXChar(unsigned char c)
         case 3:
             buildTimestamp |= (uint)c << 24;
 
-            buildTimestamp += timeBasis;
             if (useSystemTime)
             {
                 buildFrame.setTimeStamp(CommFrame::TimeStamp::fromMicroSeconds(QDateTime::currentMSecsSinceEpoch() * 1000ul));
             } else {
-                buildFrame.setTimeStamp(CommFrame::TimeStamp(0, buildTimestamp));
+                buildFrame.setTimeStamp(CommFrame::TimeStamp(0, frameTimeUs(quint32(buildTimestamp))));
             }
             break;
         case 4:
@@ -914,9 +909,7 @@ void GVRetSerial::procRXChar(unsigned char c)
         case 3:
             buildTimeBasis += ((uint32_t)c << 24);
             qDebug() << "GVRET firmware reports timestamp of " << buildTimeBasis;
-            timeAtGVRETSync = QDateTime::currentMSecsSinceEpoch() * 1000;
-
-            rebuildLocalTimeBasis();
+            deviceClock.seed(buildTimeBasis, hostTimeUs());
 
             continuousTimeSync = false;
             rx_state = IDLE;
@@ -1197,26 +1190,26 @@ void GVRetSerial::procRXChar(unsigned char c)
     }
 }
 
-void GVRetSerial::rebuildLocalTimeBasis()
+/*
+  Frames this computer sends are stamped with the time since the time basis (CANConManager::getElapsedUs()), and
+  received frames have to be on the same clock. The device stamps them with its own 32-bit microsecond counter, which
+  wraps every 71.6 minutes and on some devices jumps; deviceClock turns it into host time. Host time here is the time
+  basis plus the time since it, which carries on across Reset Timestamps (both move on together).
+*/
+qint64 GVRetSerial::hostTimeUs() const
 {
-    qDebug() << "Rebuilding GVRET time base. GVRET local base = " << buildTimeBasis;
+    CANConManager *manager = CANConManager::getInstance();
+    return qint64(manager->getTimeBasis()) + qint64(manager->getElapsedUs());
+}
 
-    /*
-      our time basis is the value we have to modulate the main system basis by in order
-      to sync the GVRET timestamps to the rest of the system.
-      The rest of the system uses CANConManager::getInstance()->getTimeBasis as the basis.
-      GVRET returns to us the current time since boot up in microseconds.
-      timeAtGVRETSync stores the "system" timestamp when the GVRET timestamp was retrieved.
-    */
-    lastSystemTimeBasis = CANConManager::getInstance()->getTimeBasis();
-    int64_t systemDelta = timeAtGVRETSync - lastSystemTimeBasis;
-    int32_t localDelta = buildTimeBasis - systemDelta;
-    timeBasis = -localDelta;
+qint64 GVRetSerial::frameTimeUs(quint32 deviceUs)
+{
+    const qint64 basisUs = qint64(CANConManager::getInstance()->getTimeBasis());
+    return deviceClock.stamp(deviceUs, hostTimeUs()) - basisUs;
 }
 
 void GVRetSerial::handleTick()
 {
-    if (lastSystemTimeBasis != CANConManager::getInstance()->getTimeBasis()) rebuildLocalTimeBasis();
     //qDebug() << "Tick!";
 
     if( CANCon::CONNECTED == getStatus() )

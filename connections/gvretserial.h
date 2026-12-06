@@ -8,6 +8,7 @@
 #include <QTcpSocket>
 #include <QUdpSocket>
 #include "canconnection.h"
+#include "gvretclock.h"
 
 
 namespace SERIALSTATE {
@@ -72,7 +73,8 @@ private:
     void procRXChar(unsigned char);
     void emitBuiltFrame(CommFrame::FrameType frameType);
     void sendCommValidation();
-    void rebuildLocalTimeBasis();
+    qint64 hostTimeUs() const;                //host time, carrying on across Reset Timestamps
+    qint64 frameTimeUs(quint32 deviceUs);     //a frame's time from the device's timestamp
     void sendToSerial(const QByteArray &bytes);
     void sendDebug(const QString debugText);
 
@@ -103,9 +105,7 @@ protected:
     quint8 fdReplyFlags;
     quint32 fdReplyRate;
     uint32_t buildTimeBasis;
-    int32_t timeBasis;
-    uint64_t lastSystemTimeBasis;
-    uint64_t timeAtGVRETSync;
+    GvretClock deviceClock; //the device's timestamps in host time: wraps, jumps and garbled ones taken care of
 };
 
 #endif // GVRETSERIAL_H

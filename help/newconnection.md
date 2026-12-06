@@ -20,6 +20,12 @@ devices will present as serial ports on the connected PC. To connect to a dongle
 You can also connect to some GVRET devices over the network (A0, EVTV ESP32Due). These devices broadcast their address. Once you've selected "Network Connection (GVRET)" you should see a list of IP addresses that appear to have GVRET devices on them. You can also manually enter the proper IP address but if the device did not automatically register itself it is unlikely to work with a manual entry either.
 
 
+Timestamps: a GVRET device stamps each frame with its own microsecond clock, and SavvyCAN puts that on the same clock as the frames it sends. The device's timing is kept, with three things taken care of:
+* the device's clock wraps every 71.6 minutes, and long captures carry on through it;
+* a frame with a garbled timestamp (as a misread serial stream can give) is stamped with the time it came in;
+* if the device's clock jumps, or the device starts again, SavvyCAN notices within half a second and follows it. Until then, frames are stamped with the time they came in.
+
+
 Connecting to QT SerialBus Compatible Devices
 =============================================
 

@@ -37,7 +37,8 @@ README notice again (`e56f5a3`); they stay on `fork-ci` only.
 | Signal dashboard, phase 7c: sliders and number boxes that send a value (once when let go, or while held), and a keep-alive that sends a message every N ms | `dashboard-phase7c-values`, merged as `de68944` (#41) | not offered yet |
 | Dashboard keep-alive rolling counter: a signal's value `counter` goes up one step with each frame sent | `keepalive-counter`, merged as `2b3fc1b` (#43) | not offered yet |
 | Signal dashboard, phase 8: layouts written by AI: the `.sdash` format written down (spec, JSON Schema, examples), Copy Signal List for AI, and Paste Layout, a forgiving import that repairs and reports before applying | `dashboard-ai-layouts`, merged as `5ef4589` (#45) | not offered yet |
-| Dashboard clock steady against bad timestamps: a lone far-off frame (garbled serial data) doesn't move it, sent frames never jump it, and an adapter clock jump during a capture is taken out instead of blanking graphs and firing Message Missing | `dashboard-clock-fix` | not offered yet |
+| Dashboard clock steady against bad timestamps: a lone far-off frame (garbled serial data) doesn't move it, sent frames never jump it, and an adapter clock jump during a capture is taken out instead of blanking graphs and firing Message Missing | `dashboard-clock-fix`, merged as `61ca3d0` (#47) | not offered yet |
+| GVRET timestamps: the device's 32-bit clock carried on through its 71.6-minute wrap, the time offset in 64 bits (it overflowed when a device had been on for over 36 minutes), garbled timestamps stamped on arrival, and a device clock that jumps or starts again followed within half a second | `gvret-timestamps` | not offered yet |
 | This file and the README notice | `fork-ci` only | removed upstream (`e56f5a3`) |
 
 **Builds:** every push to `fork-ci` builds a Linux x64 AppImage and a Windows x64 package. Download them from the
@@ -175,6 +176,48 @@ LilyGO T-2CAN-FD hardware.
 ---
 
 ## Change log
+
+### 2026-12-06: GVRET timestamps that wrap, jump and get garbled (`gvret-timestamps`)
+
+The dashboard clock fix (#47) made the dashboard put up with bad timestamps. This fixes them where they come from,
+in the GVRET driver, so logs and the frame list get them right too. A GVRET device stamps frames with a 32-bit
+microsecond counter. SavvyCAN added a time offset, worked out once when it connected, to put them on the clock that
+sent frames are stamped by. That went wrong in four ways:
+- **The counter wraps every 71.6 minutes.** Received frames then jumped back 4,295 s, while sent frames carried on.
+- **The offset was a 32-bit number.** It overflowed when the device had been on for more than about 36 minutes
+  before SavvyCAN connected.
+- **Garbled timestamps were taken as they came.** The T-2CAN-FD gives frames with random timestamps when its
+  serial stream is misread.
+- **A jump in the device's clock was never noticed.** On the first Astra car test, the T-2CAN-FD's clock jumped
+  1,754 s ahead, then 20.5 s more. From then on, every OBD-II answer was stamped about 30 minutes after its request.
+
+The changes:
+- **New `GvretClock` (`connections/gvretclock.h`, header only).** It turns each frame's 32-bit timestamp into host
+  time: the time basis plus the time since it, the clock sent frames are stamped by.
+  - The counter's turn nearest host time is taken, so the wrap doesn't show.
+  - A frame up to 100 ms ahead of host time brings the device's time back to it: a fast device clock never stamps
+    frames later than they came in.
+  - A frame behind host time keeps the device's time, up to 30 s: frames that waited in a buffer really are older.
+    If frames stay more than 1 s behind by the same amount for 5 s, the device's clock fell behind, and is taken
+    from host time again.
+  - Any other frame is stamped with the time it came in. If frames stay off by the same amount for half a second
+    (and at least 3 frames), the device's clock jumped or started again, and its time is taken from host time again.
+  - All in 64 bits. The time sync reply sets it when connecting, or the first frame if there's no reply.
+- **`connections/gvretserial.*`** uses it in place of `timeBasis`, `rebuildLocalTimeBasis()` and the check on every
+  tick. Host time carries on across Reset Timestamps, so a reset needs nothing more. The "use system time" option is
+  unchanged.
+- **Tests:** `TestGvretClock`, 10 cases:
+  - steady, and a device on for an hour before connecting;
+  - the counter wrapping;
+  - garbled timestamps;
+  - a jump ahead, and a device starting again;
+  - a backlog read all at once;
+  - a clock that falls behind, and a fast clock over an hour;
+  - the first frame seeding the clock.
+- **Car log:** its received timestamps were replayed as the device's counter, with host time from the
+  computer-stamped requests. Frames more than 1 s from host time went from 768,748 to 0, with one correction at
+  each of the two jumps, and every garbled frame was stamped with host time.
+- **Help:** a paragraph on timestamps in Connecting To GVRET Devices.
 
 ### 2026-12-06: A dashboard clock that bad timestamps can't break (`dashboard-clock-fix`)
 

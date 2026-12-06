@@ -240,6 +240,18 @@ target_link_libraries(TestFlexRaySchedule
     Qt6::SerialBus
 )
 
+###### GVRET timestamps ######
+add_executable(TestGvretClock
+    test_gvret_clock.cpp  # connections/gvretclock.h, header only
+)
+
+target_include_directories(TestGvretClock PRIVATE ${SAVVYCAN_INCLUDE_DIRS})
+
+target_link_libraries(TestGvretClock
+    Qt6::Core
+    Qt6::Test
+)
+
 ###### DBC signal encoder ######
 add_executable(TestDbcEncode
     test_dbc_encode.cpp
@@ -322,4 +334,5 @@ add_test(NAME TestLogNotes COMMAND TestLogNotes)
 add_test(NAME TestLogNotesUi COMMAND TestLogNotesUi)
 add_test(NAME TestDashboard COMMAND TestDashboard)
 add_test(NAME TestFlexRaySchedule COMMAND TestFlexRaySchedule)
+add_test(NAME TestGvretClock COMMAND TestGvretClock)
 add_test(NAME TestDbcEncode COMMAND TestDbcEncode)
