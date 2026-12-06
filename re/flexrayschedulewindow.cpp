@@ -2,11 +2,22 @@
 #include "ui_flexrayschedulewindow.h"
 
 #include <QCheckBox>
+#include <QFileDialog>
+#include <QFileInfo>
 #include <QHeaderView>
 #include <QLabel>
 #include <QLayoutItem>
+#include <QMenu>
+#include <QMessageBox>
+#include <QSaveFile>
 #include <QSettings>
+#include <QTimer>
+#include "mainwindow.h"
 #include "utility.h"
+
+//How often the live view coalesces incoming frames into a repaint (ms). FlexRay is a firehose, so the
+//grid is updated a few times a second, not per frame - the per-frame cost is just an O(1) map update.
+static constexpr int FR_LIVE_REFRESH_MS = 250;
 
 FlexRayScheduleWindow::FlexRayScheduleWindow(const QVector<CommFrame> *frames, QWidget *parent) :
     QDialog(parent),
@@ -30,6 +41,7 @@ FlexRayScheduleWindow::FlexRayScheduleWindow(const QVector<CommFrame> *frames, Q
     ui->tableView->verticalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
     ui->tableView->setSelectionMode(QAbstractItemView::SingleSelection);
     ui->tableView->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    ui->tableView->setContextMenuPolicy(Qt::CustomContextMenu);
 
     connect(ui->btnRefresh, &QAbstractButton::clicked, this, &FlexRayScheduleWindow::rebuild);
     connect(ui->cbChannel, SIGNAL(currentIndexChanged(int)), this, SLOT(channelChanged()));
@@ -37,6 +49,18 @@ FlexRayScheduleWindow::FlexRayScheduleWindow(const QVector<CommFrame> *frames, Q
     connect(ui->chkOnlyMux,    &QCheckBox::toggled, this, &FlexRayScheduleWindow::filtersChanged);
     connect(ui->chkHideNull,   &QCheckBox::toggled, this, &FlexRayScheduleWindow::filtersChanged);
     connect(ui->spinMinCount, SIGNAL(valueChanged(int)), this, SLOT(filtersChanged()));
+
+    //P3 interaction: click -> filter the main list, double-click -> graph, right-click -> menu
+    connect(ui->tableView, &QAbstractItemView::clicked,       this, &FlexRayScheduleWindow::onCellClicked);
+    connect(ui->tableView, &QAbstractItemView::doubleClicked, this, &FlexRayScheduleWindow::onCellDoubleClicked);
+    connect(ui->tableView, &QWidget::customContextMenuRequested, this, &FlexRayScheduleWindow::onContextMenu);
+
+    //P3 live update: coalesce incoming frames into a few-Hz repaint
+    connect(MainWindow::getReference(), SIGNAL(framesUpdated(int)), this, SLOT(onFramesUpdated(int)));
+    liveTimer = new QTimer(this);
+    liveTimer->setInterval(FR_LIVE_REFRESH_MS);
+    connect(liveTimer, &QTimer::timeout, this, &FlexRayScheduleWindow::onLiveTick);
+    liveTimer->start();
 
     buildLegend();
     installEventFilter(this);
@@ -74,12 +98,26 @@ void FlexRayScheduleWindow::rebuild()
 {
     if (!modelFrames) return;
 
-    //remember the channel the user was looking at so a Refresh doesn't jump the selection
+    //full snapshot: re-aggregate the whole list and reset the live cursor to "caught up"
+    schedules = FrScheduleAnalysis::aggregate(*modelFrames);
+    processedCount = modelFrames->count();
+    liveDirty = false;
+
+    syncChannelCombo();
+
+    if (ui->cbChannel->count() > 0)
+        showChannel(static_cast<quint8>(ui->cbChannel->currentData().toUInt()));
+    else
+        showChannel(0);
+}
+
+//Rebuild the channel selector from the observed channels, keeping the user's current selection.
+//Signals are blocked so this never triggers channelChanged(); callers refresh the grid themselves.
+void FlexRayScheduleWindow::syncChannelCombo()
+{
     quint8 prevBus = 0;
     bool hadSelection = (ui->cbChannel->count() > 0);
     if (hadSelection) prevBus = static_cast<quint8>(ui->cbChannel->currentData().toUInt());
-
-    schedules = FrScheduleAnalysis::aggregate(*modelFrames);
 
     ui->cbChannel->blockSignals(true);
     ui->cbChannel->clear();
@@ -92,11 +130,73 @@ void FlexRayScheduleWindow::rebuild()
     }
     ui->cbChannel->setCurrentIndex(restoreIdx);
     ui->cbChannel->blockSignals(false);
+}
 
-    if (ui->cbChannel->count() > 0)
-        showChannel(static_cast<quint8>(ui->cbChannel->currentData().toUInt()));
+quint8 FlexRayScheduleWindow::currentBus(bool *ok) const
+{
+    if (ui->cbChannel->count() == 0)
+    {
+        if (ok) *ok = false;
+        return 0;
+    }
+    if (ok) *ok = true;
+    return static_cast<quint8>(ui->cbChannel->currentData().toUInt());
+}
+
+void FlexRayScheduleWindow::onFramesUpdated(int numFrames)
+{
+    //convention (MainWindow::framesUpdated): -1 = all frames cleared, -2 = a whole new set, else the
+    //count of frames just appended. In every case we only flag "dirty"; the coalescing timer does the
+    //actual folding/repaint so a busy bus can't thrash the UI.
+    if (numFrames == -1 || numFrames == -2)
+    {
+        schedules.clear();
+        processedCount = 0; //re-fold from the start of the (new/empty) list on the next tick
+    }
+    liveDirty = true;
+}
+
+void FlexRayScheduleWindow::onLiveTick()
+{
+    if (!liveDirty) return;
+    if (!ui->chkLive->isChecked()) return; //paused: leave the view frozen (Refresh still snapshots)
+    applyLiveUpdate();
+    liveDirty = false;
+}
+
+void FlexRayScheduleWindow::applyLiveUpdate()
+{
+    if (!modelFrames) return;
+
+    const int count = modelFrames->count();
+    //the list shrank without a clear signal (shouldn't normally happen) -> rebuild from scratch
+    if (count < processedCount)
+    {
+        schedules.clear();
+        processedCount = 0;
+    }
+
+    const int channelsBefore = schedules.size();
+    for (int i = processedCount; i < count; ++i)
+        FrScheduleAnalysis::mergeFrame(schedules, modelFrames->at(i));
+    processedCount = count;
+
+    //a new channel may have appeared in this batch; refresh the selector if so (keeps the selection)
+    if (schedules.size() != channelsBefore)
+        syncChannelCombo();
+
+    bool haveBus = false;
+    const quint8 bus = currentBus(&haveBus);
+    if (haveBus && schedules.contains(bus))
+    {
+        gridModel->updateSchedule(schedules[bus]); //in-place repaint; preserves selection when rows are stable
+        updateStatusLabel(bus);
+    }
     else
-        showChannel(0);
+    {
+        gridModel->clear();
+        ui->lblStatus->setText(tr("No FlexRay frames in the current capture."));
+    }
 }
 
 void FlexRayScheduleWindow::channelChanged()
@@ -144,6 +244,99 @@ void FlexRayScheduleWindow::updateStatusLabel(quint8 bus)
         ui->lblStatus->setText(tr("%1 slot(s) on bus %2").arg(total).arg(bus));
     else
         ui->lblStatus->setText(tr("%1 of %2 slot(s) on bus %3 (filtered)").arg(shown).arg(total).arg(bus));
+}
+
+bool FlexRayScheduleWindow::slotForIndex(const QModelIndex &index, quint32 &slotId) const
+{
+    if (!index.isValid()) return false;
+    return gridModel->slotForRow(index.row(), slotId); //any column maps to the row's slot
+}
+
+void FlexRayScheduleWindow::onCellClicked(const QModelIndex &index)
+{
+    quint32 slotId = 0;
+    if (!slotForIndex(index, slotId)) return;
+    //filter SavvyCAN's main frame list to this slot ID, reusing the main window's own filter plumbing
+    MainWindow::getReference()->filterMainListToID(static_cast<int>(slotId));
+}
+
+void FlexRayScheduleWindow::onCellDoubleClicked(const QModelIndex &index)
+{
+    quint32 slotId = 0;
+    if (!slotForIndex(index, slotId)) return;
+    bool haveBus = false;
+    const quint8 bus = currentBus(&haveBus);
+    //hand the slot's payload to the graphing window (a raw byte-0 graph to start from)
+    MainWindow::getReference()->graphFlexRaySlot(static_cast<int>(slotId), haveBus ? bus : -1);
+}
+
+void FlexRayScheduleWindow::onContextMenu(const QPoint &pos)
+{
+    const QModelIndex index = ui->tableView->indexAt(pos);
+
+    QMenu menu(this);
+    quint32 slotId = 0;
+    const bool haveSlot = slotForIndex(index, slotId);
+
+    if (haveSlot)
+    {
+        bool haveBus = false;
+        const quint8 bus = currentBus(&haveBus);
+        const int busArg = haveBus ? static_cast<int>(bus) : -1;
+        //capture the slot/bus by value (not the QModelIndex): the live timer may reset the model while
+        //this menu's nested event loop is running, which would invalidate the index.
+        const QString slotStr = QStringLiteral("0x") +
+                                QStringLiteral("%1").arg(slotId, 3, 16, QChar('0')).toUpper();
+        QAction *actFilter = menu.addAction(tr("Filter main list to slot %1").arg(slotStr));
+        QAction *actGraph  = menu.addAction(tr("Graph slot %1").arg(slotStr));
+        connect(actFilter, &QAction::triggered, this, [slotId]() {
+            MainWindow::getReference()->filterMainListToID(static_cast<int>(slotId));
+        });
+        connect(actGraph, &QAction::triggered, this, [slotId, busArg]() {
+            MainWindow::getReference()->graphFlexRaySlot(static_cast<int>(slotId), busArg);
+        });
+        // TODO (future / deferred): "Create PiFlex injection rule for this slot" - ties into the PiFlex
+        // inject workflow. Intentionally NOT implemented in this analysis-only phase; no injection here.
+        menu.addSeparator();
+    }
+
+    QAction *actExport = menu.addAction(tr("Export matrix to CSV..."));
+    connect(actExport, &QAction::triggered, this, &FlexRayScheduleWindow::exportCsv);
+
+    menu.exec(ui->tableView->viewport()->mapToGlobal(pos));
+}
+
+void FlexRayScheduleWindow::exportCsv()
+{
+    bool haveBus = false;
+    const quint8 bus = currentBus(&haveBus);
+    if (!haveBus || !schedules.contains(bus))
+    {
+        QMessageBox::information(this, tr("Export matrix to CSV"),
+                                 tr("There is no FlexRay schedule to export yet."));
+        return;
+    }
+
+    const QString suggested = QStringLiteral("flexray_schedule_bus%1.csv").arg(bus);
+    const QString filename = QFileDialog::getSaveFileName(
+        this, tr("Export FlexRay matrix to CSV"), suggested, tr("CSV files (*.csv);;All files (*)"));
+    if (filename.isEmpty()) return;
+
+    //export exactly what the grid shows: the current channel, through the current row filters
+    const QByteArray csv = FrScheduleAnalysis::matrixToCsv(schedules[bus], bus, gridModel->filters()).toUtf8();
+
+    QSaveFile file(filename);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Text) ||
+        file.write(csv) != csv.size() ||
+        !file.commit())
+    {
+        QMessageBox::warning(this, tr("Export matrix to CSV"),
+                             tr("Could not write the file:\n%1").arg(file.errorString()));
+        return;
+    }
+
+    ui->lblStatus->setText(tr("Exported %1 slot(s) to %2")
+                               .arg(gridModel->rowCount()).arg(QFileInfo(filename).fileName()));
 }
 
 void FlexRayScheduleWindow::buildLegend()

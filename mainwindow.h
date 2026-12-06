@@ -82,6 +82,10 @@ public:
 
     void handleDroppedFile(const QString &filename);
 
+    //Used by the FlexRay schedule view (P3 interaction) to drive the existing main-window plumbing.
+    void filterMainListToID(int ID);         //show only this frame/slot ID in the main frame list
+    void graphFlexRaySlot(int ID, int bus);  //open a graph of this slot's payload (raw byte 0)
+
 private slots:
     void handleLoadFile();
     void handleLoadFromGitHub();

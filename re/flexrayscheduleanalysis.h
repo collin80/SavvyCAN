@@ -127,6 +127,11 @@ struct FrScheduleAnalysis
     //is ignored. Keyed by (getBus(), frameId()=slot, flexRayCycle()).
     static QMap<quint8, FrChannelSchedule> aggregate(const QVector<CommFrame> &frames);
 
+    //Fold ONE frame into an existing per-channel schedule (P3 live update). This is the single O(1)
+    //update aggregate() loops over, so merging frames one at a time yields the identical result to
+    //aggregate() over the same frames - it is the live incremental path. Non-FlexRay frames are ignored.
+    static void mergeFrame(QMap<quint8, FrChannelSchedule> &schedules, const CommFrame &frame);
+
     //Classify a single cell for colouring.
     static FrCellState classifyCell(const FrSlotCycleCell &cell);
 
@@ -139,6 +144,17 @@ struct FrScheduleAnalysis
 
     //Does a slot pass the current row filters?
     static bool slotPassesFilters(const FrSlotSummary &summary, const FrFilterSettings &filters);
+
+    //One-letter activity code for a cell state, for CSV export: "s" static, "c" changing, "n" null,
+    //"e" error, "" empty. Mirrors the grid colouring (classifyCell) in a text form.
+    static QString cellStateCode(FrCellState state);
+
+    //Serialise one channel's grid to CSV exactly as the view shows it: one row per slot that passes
+    //`filters` (QMap order => ascending slot ID, matching the grid), 64 cycle columns each carrying
+    //"<state>:<count>" (blank when empty), then the summary columns (total count, active cycles,
+    //repetition text, cycle-multiplex flag). Pure string building, unit-tested headless. Lines are
+    //separated by '\n'; fields are CSV-escaped. `bus` fills the leading Bus column.
+    static QString matrixToCsv(const FrChannelSchedule &sched, quint8 bus, const FrFilterSettings &filters);
 };
 
 #endif // FLEXRAYSCHEDULEANALYSIS_H

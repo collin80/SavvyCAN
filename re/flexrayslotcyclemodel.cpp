@@ -38,6 +38,41 @@ void FlexRaySlotCycleModel::setSchedule(const FrChannelSchedule &data)
     rebuildRows();
 }
 
+void FlexRaySlotCycleModel::updateSchedule(const FrChannelSchedule &data)
+{
+    mData = data;
+
+    //recompute summaries + the filtered row order without disturbing the view yet
+    QMap<quint32, FrSlotSummary> newSummaries;
+    QVector<quint32> newOrder;
+    for (auto it = mData.slotRows.constBegin(); it != mData.slotRows.constEnd(); ++it)
+    {
+        FrSlotSummary summary = FrScheduleAnalysis::summarizeSlot(it.value());
+        newSummaries.insert(it.key(), summary);
+        if (FrScheduleAnalysis::slotPassesFilters(summary, mFilters))
+            newOrder.append(it.key());
+    }
+
+    if (newOrder == mSlotOrder)
+    {
+        //same rows, only the cell contents/summaries changed -> repaint in place, keep selection
+        mSummaries = newSummaries;
+        if (!mSlotOrder.isEmpty())
+        {
+            emit dataChanged(index(0, 0), index(rowCount() - 1, columnCount() - 1));
+            emit headerDataChanged(Qt::Vertical, 0, rowCount() - 1);
+        }
+    }
+    else
+    {
+        //the set of visible slots changed -> a reset is unavoidable
+        beginResetModel();
+        mSummaries = newSummaries;
+        mSlotOrder = newOrder;
+        endResetModel();
+    }
+}
+
 void FlexRaySlotCycleModel::setFilters(const FrFilterSettings &filters)
 {
     mFilters = filters;
