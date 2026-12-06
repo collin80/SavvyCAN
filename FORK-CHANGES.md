@@ -31,6 +31,7 @@ README notice again (`e56f5a3`); they stay on `fork-ci` only.
 | Signal dashboard, phase 5e: J1939 DM1/DM2 and KWP2000 (18) trouble codes in the DTC list, with the J1939 transport protocol and a stale DM1 | `dashboard-phase5e-j1939-kwp`, merged as `036f652` (#36) | not offered yet |
 | OBD-II Poller clears trouble codes (dashboard phase 5f): Clear Codes in ECU... sends Mode 04 or UDS 14 FF FF FF to one ECU after a confirmation; the dashboard's DTC list opens it for a code's ECU | `obd2-dtc-clear`, merged as `df1d038` (#37) | not offered yet |
 | DBC signal encoder (dashboard phase 7a): writes signal values into a payload, the inverse of decoding; Intel float signals now decode right in graphs and gauges; signal attribute values (such as `GenSigStartValue`) load | `dbc-signal-encoder`, merged as `a9d26b1` (#39) | not offered yet |
+| DBC editor: deleting a signal or message deletes it (it was released with `free()` although made with `new`) and leaves nothing pointing at it | `dbc-handler-delete-fix` | not offered yet |
 | Signal dashboard, phase 7b: buttons and toggles that send a DBC signal's value, behind an Arm Controls switch, with confirmations, rate limits and every frame in the event log | `dashboard-phase7b-controls`, merged as `f263cbf` (#40) | not offered yet |
 | Signal dashboard, phase 7c: sliders and number boxes that send a value (once when let go, or while held), and a keep-alive that sends a message every N ms | `dashboard-phase7c-values` | not offered yet |
 | This file and the README notice | `fork-ci` only | removed upstream (`e56f5a3`) |
@@ -197,6 +198,17 @@ LilyGO T-2CAN-FD hardware.
   dashboard; every frame sent, and arming and disarming, goes into the event log.
 - **Checked:** `TestDashboard` 140 tests under AddressSanitizer and UBSan, in the `savvycan-test:qt6.10` image.
   Not yet tried on a bus.
+
+### 2026-12-06: Deleting DBC signals and messages (`dbc-handler-delete-fix`)
+
+- Deleting a signal or a message in the DBC editor released it with `free()` although it was made with `new`, so
+  its destructor never ran (AddressSanitizer: alloc-dealloc-mismatch). They're deleted now; a deleted message takes
+  its signals with it.
+- A deleted signal leaves nothing pointing at it: it leaves its multiplexor's list, the signals it multiplexed
+  become plain signals, and the message forgets it as its multiplexor. Decoding and saving check for a missing
+  multiplexor instead of following a null pointer.
+- **Checked:** `TestDbcEncode` gains a test that fails under AddressSanitizer on the old code. Not fixed here: a
+  graph or search window that uses a signal deleted in the editor still holds a pointer to it.
 
 ### 2026-12-06: DBC signal encoder, and three decoding fixes (`dbc-signal-encoder`, dashboard phase 7a)
 

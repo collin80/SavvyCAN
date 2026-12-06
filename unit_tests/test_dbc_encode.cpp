@@ -37,6 +37,7 @@ private slots:
     void testSignalAttributesLoad();
     void testStartPayload();
     void testRoundTripExampleDbcs();
+    void testRemoveSignalsAndMessages();
 
 private:
     static DBC_SIGNAL makeSignal(int startBit, int size, bool intel, DBC_SIG_VAL_TYPE type = UNSIGNED_INT,
@@ -676,6 +677,77 @@ void TestDbcEncode::testRoundTripExampleDbcs()
     }
     QVERIFY2(checked > 10000, qPrintable(QString::number(checked)));
     QVERIFY(wide > 0); //the Leaf DBC's 64-bit security IDs
+}
+
+// Not the encoder, but the same DBC classes: removing signals and messages deletes them (they were freed with free()
+// although made with new; AddressSanitizer reports that) and leaves nothing pointing at them
+void TestDbcEncode::testRemoveSignalsAndMessages()
+{
+    auto file = load(R"(VERSION ""
+
+BU_: ECU
+
+BO_ 512 MUXED: 8 ECU
+ SG_ Mux M : 0|8@1+ (1,0) [0|255] "" Vector__XXX
+ SG_ SigA m1 : 8|8@1+ (1,0) [0|255] "" Vector__XXX
+ SG_ SigB m2 : 8|8@1+ (1,0) [0|255] "" Vector__XXX
+ SG_ Plain : 16|8@1+ (1,0) [0|255] "" Vector__XXX
+
+BO_ 256 ENGINE: 8 ECU
+ SG_ RPM : 0|16@1+ (0.25,0) [0|16000] "rpm" Vector__XXX
+
+BO_ 768 OTHER: 8 ECU
+ SG_ Speed : 0|8@1+ (1,0) [0|255] "km/h" Vector__XXX
+)");
+    QVERIFY(file);
+    DBCMessageHandler *messages = file->messageHandler;
+    DBC_MESSAGE *muxed = messages->findMsgByID(512);
+    QVERIFY(muxed);
+    DBC_SIGNAL *mux = muxed->sigHandler->findSignalByName("Mux");
+    DBC_SIGNAL *sigA = muxed->sigHandler->findSignalByName("SigA");
+    DBC_SIGNAL *sigB = muxed->sigHandler->findSignalByName("SigB");
+    QVERIFY(mux && sigA && sigB);
+    QCOMPARE(muxed->multiplexorSignal, mux);
+    QCOMPARE(sigA->multiplexParent, mux);
+    QVERIFY(mux->multiplexedChildren.contains(sigA));
+
+    //a multiplexed signal: gone from its multiplexor's children
+    QVERIFY(muxed->sigHandler->removeSignal("SigA"));
+    QCOMPARE(muxed->sigHandler->getCount(), 3);
+    QVERIFY(muxed->sigHandler->findSignalByName("SigA") == nullptr);
+    QVERIFY(!mux->multiplexedChildren.contains(sigA));
+    QVERIFY(!muxed->sigHandler->removeSignal("SigA"));
+
+    //the multiplexor: what it multiplexed becomes a plain signal, and the message has no multiplexor
+    QVERIFY(muxed->sigHandler->removeSignal("Mux"));
+    QVERIFY(muxed->multiplexorSignal == nullptr);
+    QVERIFY(sigB->multiplexParent == nullptr);
+    QVERIFY(!sigB->isMultiplexed);
+    CommFrame frame;
+    frame.setFrameId(512);
+    frame.setPayload(QByteArray::fromHex("0207030000000000"));
+    QVERIFY(sigB->isSignalInMessage(frame));
+    double value = 0;
+    QVERIFY(sigB->processAsDouble(frame, value));
+    QCOMPARE(value, 7.0);
+    //and the file still saves
+    QVERIFY(file->saveFile(dir.filePath("removed.dbc")));
+    QFile saved(dir.filePath("removed.dbc"));
+    QVERIFY(saved.open(QIODevice::ReadOnly));
+    const QString text = QString::fromUtf8(saved.readAll());
+    QVERIFY(text.contains("SigB"));
+    QVERIFY(!text.contains("SG_MUL_VAL_ 512")); //the keyword itself is in the NS_ list
+
+    //messages, with their signals, by ID and by name
+    const int before = messages->getCount();
+    QVERIFY(messages->removeMessage(256u));
+    QVERIFY(messages->findMsgByID(256) == nullptr);
+    QVERIFY(messages->removeMessage(QString("other")));
+    QVERIFY(messages->findMsgByName("OTHER") == nullptr);
+    QCOMPARE(messages->getCount(), before - 2);
+    QVERIFY(!messages->removeMessage(256u));
+    QVERIFY(messages->removeMessage(512u)); //the rest of MUXED: SigB and Plain
+    QCOMPARE(messages->getCount(), before - 3);
 }
 
 QTEST_MAIN(TestDbcEncode)

@@ -53,6 +53,7 @@ public:
     bool filterLabeling();
 
 private:
+    static void deleteMessage(DBC_MESSAGE *msg); //and its signal handler and signals
     QMap<quint32, DBC_MESSAGE*> messages;
     MatchingCriteria_t matchingCriteria;
     bool filterLabelingEnabled;

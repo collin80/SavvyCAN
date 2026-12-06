@@ -60,8 +60,23 @@ bool DBCSignalHandler::removeSignal(QString name)
     if (sigs.count() == 0) return false;
     if (sigs.contains(name))
     {
-        free(sigs.value(name));
+        DBC_SIGNAL *sig = sigs.value(name);
         sigs.remove(name);
+        //nothing left in the message may point at it: its multiplexor's list of children, the signals it
+        //multiplexes (they become plain signals, always in the message) and the message's multiplexor
+        if (sig->multiplexParent) sig->multiplexParent->multiplexedChildren.removeAll(sig);
+        for (DBC_SIGNAL *other : std::as_const(sigs))
+        {
+            other->multiplexedChildren.removeAll(sig);
+            if (other->multiplexParent == sig)
+            {
+                other->multiplexParent = nullptr;
+                other->isMultiplexed = false;
+            }
+        }
+        if (sig->parentMessage && sig->parentMessage->multiplexorSignal == sig)
+            sig->parentMessage->multiplexorSignal = nullptr;
+        delete sig; //made with new (by the loader and the DBC editor), so delete, not free
         return true;
     }
 
@@ -70,11 +85,14 @@ bool DBCSignalHandler::removeSignal(QString name)
 
 void DBCSignalHandler::removeAllSignals()
 {
-    //need to free all pointers then zap the actual hashtable itself
+    //delete all the signals then zap the actual hashtable itself
     QMapIterator<QString, DBC_SIGNAL *> i(sigs);
     while (i.hasNext()) {
         i.next();
-        free(i.value());
+        DBC_SIGNAL *sig = i.value();
+        if (sig->parentMessage && sig->parentMessage->multiplexorSignal == sig)
+            sig->parentMessage->multiplexorSignal = nullptr;
+        delete sig;
     }
     sigs.clear();
 }
@@ -213,8 +231,7 @@ bool DBCMessageHandler::removeMessage(uint32_t ID)
 
     if (messages.contains(ID))
     {
-        free(messages.value(ID)); //clean pointer
-        messages.remove(ID);
+        deleteMessage(messages.take(ID));
         return true;
     }
     return false;
@@ -229,12 +246,24 @@ bool DBCMessageHandler::removeMessage(QString name)
         i.next();
         if (i.value()->name.compare(name, Qt::CaseInsensitive) == 0)
         {
-            free(i.value());
-            messages.remove(i.key());
+            deleteMessage(messages.take(i.key()));
             return true;
         }
     }
     return false;
+}
+
+void DBCMessageHandler::deleteMessage(DBC_MESSAGE *msg)
+{
+    if (!msg) return;
+    //the message owns its signal handler and the signals in it; all were made with new
+    if (msg->sigHandler)
+    {
+        msg->sigHandler->removeAllSignals();
+        delete msg->sigHandler;
+        msg->sigHandler = nullptr;
+    }
+    delete msg;
 }
 
 void DBCMessageHandler::removeAllMessages()
@@ -1911,7 +1940,7 @@ bool DBCFile::saveFile(QString fileName)
             {
                 DBC_SIGNAL *sig = sigs[s];
 
-                if (sig->isMultiplexed)
+                if (sig->isMultiplexed && sig->multiplexParent)
                 {
                     msgOutput.append("SG_MUL_VAL_ " + QString::number(ID) + " ");
                     msgOutput.append(sig->name + " " + sig->multiplexParent->name + " ");

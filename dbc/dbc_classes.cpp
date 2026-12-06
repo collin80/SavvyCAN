@@ -31,7 +31,7 @@ bool DBC_SIGNAL::isSignalInMessage(const CommFrame &frame)
     if (isMultiplexor && !isMultiplexed) return true; //the root multiplexor is always in the message.
     if (isMultiplexed)
     {
-        if (parentMessage->multiplexorSignal != nullptr)
+        if (parentMessage && parentMessage->multiplexorSignal != nullptr && multiplexParent != nullptr)
         {
             if (multiplexParent->isSignalInMessage(frame)) //parent is in message so check if value is correct
             {
