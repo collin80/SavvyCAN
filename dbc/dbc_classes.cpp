@@ -434,10 +434,10 @@ bool DBC_SIGNAL::processAsDouble(const CommFrame &frame, double &outValue)
         endResult = ((double)result * factor) + bias;
         result = (int64_t)endResult;
     }
-    /*TODO: It should be noted that the below floating point has not even been tested. For shame! Test it!*/
+    //Floats are read in the signal's own byte order, as processAsText does (TestDbcEncode checks both)
     else if (valType == SP_FLOAT)
     {
-        if ( frame.flexRayDecodePayload().length() * 8 < (startBit + 32) )
+        if (lastByteOfSignal(startBit, 32, intelByteOrder) >= frame.flexRayDecodePayload().length())
         {
             result = 0;
             return false;
@@ -447,19 +447,19 @@ bool DBC_SIGNAL::processAsDouble(const CommFrame &frame, double &outValue)
         //that the bytes that make up the integer are instead treated as having made up
         //a 32 bit single precision float. That's evil incarnate but it is very fast and small
         //in terms of new code.
-        result = Utility::processIntegerSignal(frame.flexRayDecodePayload(), startBit, 32, false, false);
+        result = Utility::processIntegerSignal(frame.flexRayDecodePayload(), startBit, 32, intelByteOrder, false);
         endResult = (*((float *)(&result)) * factor) + bias;
     }
     else //double precision float
     {
-        if ( frame.flexRayDecodePayload().length() < 8 )
+        if (lastByteOfSignal(startBit, 64, intelByteOrder) >= frame.flexRayDecodePayload().length())
         {
             result = 0;
             return false;
         }
         //like the above, this is rotten and evil and wrong in so many ways. Force
         //calculation of a 64 bit integer and then cast it into a double.
-        result = Utility::processIntegerSignal(frame.flexRayDecodePayload(), startBit, 64, false, false);
+        result = Utility::processIntegerSignal(frame.flexRayDecodePayload(), startBit, 64, intelByteOrder, false);
         endResult = (*((double *)(&result)) * factor) + bias;
     }
     cachedValue = endResult;

@@ -155,6 +155,8 @@ public: //TODO: Clean up this class so that not everything is public. There is o
     bool isSignalInMessage(const CommFrame &frame);
     bool isValueMatchingMultiplex(int val) const;
     int getSimpleMultiplexValue();
+    //The multiplexor values (low, high, both included) that select this signal
+    const QList<QPair<int, int>> &multiplexRanges() const { return multiplexLowAndHighValues; }
 
 
     friend bool operator<(const DBC_SIGNAL& l, const DBC_SIGNAL& r)

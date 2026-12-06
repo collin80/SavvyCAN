@@ -356,7 +356,7 @@ public:
             }
         }
 
-        if (isSigned)
+        if (isSigned && sigSize < 64) //a 64-bit result already has its sign
         {
             uint64_t mask = (1ULL << (sigSize - 1));
             if ((result & mask) == mask) //is the highest bit possible for this signal size set?

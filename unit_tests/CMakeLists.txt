@@ -240,6 +240,24 @@ target_link_libraries(TestFlexRaySchedule
     Qt6::SerialBus
 )
 
+###### DBC signal encoder ######
+add_executable(TestDbcEncode
+    test_dbc_encode.cpp
+    ../dbc/dbc_encode.cpp  # the code under test
+    ../dbc/dbchandler.cpp
+    ../dbc/dbc_classes.cpp
+    ../utility.cpp
+)
+
+target_include_directories(TestDbcEncode PRIVATE ${SAVVYCAN_INCLUDE_DIRS} ${CMAKE_CURRENT_SOURCE_DIR}/../dbc)
+
+target_link_libraries(TestDbcEncode
+    Qt6::Core
+    Qt6::Test
+    Qt6::SerialBus
+    Qt6::Widgets
+)
+
 ###### signal dashboard ######
 set(TEST_SOURCES_DASHBOARD
     test_dashboard.cpp
@@ -298,3 +316,4 @@ add_test(NAME TestLogNotes COMMAND TestLogNotes)
 add_test(NAME TestLogNotesUi COMMAND TestLogNotesUi)
 add_test(NAME TestDashboard COMMAND TestDashboard)
 add_test(NAME TestFlexRaySchedule COMMAND TestFlexRaySchedule)
+add_test(NAME TestDbcEncode COMMAND TestDbcEncode)

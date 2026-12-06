@@ -30,6 +30,7 @@ README notice again (`e56f5a3`); they stay on `fork-ci` only.
 | Signal dashboard, phase 6c: label widget, sparkline under a value, up to three needles on a gauge, compass | `dashboard-phase6c-polish`, merged as `1531618` (#35) | not offered yet |
 | Signal dashboard, phase 5e: J1939 DM1/DM2 and KWP2000 (18) trouble codes in the DTC list, with the J1939 transport protocol and a stale DM1 | `dashboard-phase5e-j1939-kwp`, merged as `036f652` (#36) | not offered yet |
 | OBD-II Poller clears trouble codes (dashboard phase 5f): Clear Codes in ECU... sends Mode 04 or UDS 14 FF FF FF to one ECU after a confirmation; the dashboard's DTC list opens it for a code's ECU | `obd2-dtc-clear`, merged as `df1d038` (#37) | not offered yet |
+| DBC signal encoder (dashboard phase 7a): writes signal values into a payload, the inverse of decoding; Intel float signals now decode right in graphs and gauges; signal attribute values (such as `GenSigStartValue`) load | `dbc-signal-encoder` | not offered yet |
 | This file and the README notice | `fork-ci` only | removed upstream (`e56f5a3`) |
 
 **Builds:** every push to `fork-ci` builds a Linux x64 AppImage and a Windows x64 package. Download them from the
@@ -167,6 +168,19 @@ LilyGO T-2CAN-FD hardware.
 ---
 
 ## Change log
+
+### 2026-12-06: DBC signal encoder, and three decoding fixes (`dbc-signal-encoder`, dashboard phase 7a)
+
+- `dbc/dbc_encode.*` writes a value into a frame's payload for a DBC signal: both byte orders, signed, unsigned
+  and float, factor and offset, value names, multiplexors set to select the signal, other bits left alone. Values
+  the signal can't hold are refused with a reason. Nothing uses it to send yet: it's the base for the dashboard's
+  controls (7b, 7c).
+- **Fixed:** float signals in Intel byte order decoded wrongly in graphs, gauges and the dashboard (the frame
+  details already showed them right).
+- **Fixed:** a negative 64-bit signed signal hit undefined behaviour in the decoder.
+- **Fixed:** signal attribute values in a DBC (`BA_ ... SG_ ...`) loaded as 0, and so were saved back as 0.
+- **Checked:** `TestDbcEncode` 17 tests under AddressSanitizer and UBSan, in the `savvycan-test:qt6.10` image,
+  including a round trip over every signal of the example DBCs.
 
 ### 2026-12-05: OBD-II Poller clears trouble codes, after asking (`obd2-dtc-clear`, dashboard phase 5f)
 

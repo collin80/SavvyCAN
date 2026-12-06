@@ -956,7 +956,8 @@ bool DBCFile::parseAttributeLine(QString line)
         }
     }
 
-    regex.setPattern("^BA\\_ \\\"*([-\\w]+)\\\"* SG\\_ (\\d+) \\\"*([-\\w]+)\\\"* \\\"*([#\\w]+)\\\"*");
+    //the value can be negative or have decimals (a GenSigStartValue of -40, a factor of 0.5)
+    regex.setPattern("^BA\\_ \\\"*([-\\w]+)\\\"* SG\\_ (\\d+) \\\"*([-\\w]+)\\\"* \\\"*([-+.#\\w]+)\\\"*");
     match = regex.match(line);
     //captured 1 is the attribute name
     //captured 2 is the message ID number (frame ID)
@@ -977,12 +978,12 @@ bool DBCFile::parseAttributeLine(QString line)
                 if (foundSig)
                 {
                     DBC_ATTRIBUTE_VALUE *foundAttrVal = foundSig->findAttrValByName(match.captured(1));
-                    if (foundAttrVal) foundAttrVal->value = processAttributeVal(match.captured(3), foundAttr->valType);
+                    if (foundAttrVal) foundAttrVal->value = processAttributeVal(match.captured(4), foundAttr->valType);
                     else
                     {
                         DBC_ATTRIBUTE_VALUE val;
                         val.attrName = match.captured(1);
-                        val.value = processAttributeVal(match.captured(3), foundAttr->valType);
+                        val.value = processAttributeVal(match.captured(4), foundAttr->valType);
                         foundSig->attributes.append(val);
                     }
                 }

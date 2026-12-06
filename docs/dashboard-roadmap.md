@@ -29,7 +29,7 @@ playback graph fix.
 | 6a: raw message, message rate and bit flags widgets; "message missing" trigger | Merged: #33 → `3f28a31` (2026-12-05). 110/110 under ASan/UBSan; Fork Build CI passed (Linux, Windows, unit tests). Not yet tried with a live bus |
 | 6b: cell grid, XY plot, state timeline, histogram | Merged: #34 → `2e49396` (2026-12-05). 119/119 under ASan/UBSan; Fork Build CI passed (Linux, Windows, unit tests). Not yet tried with a live bus |
 | 6c: label, sparkline, several needles, compass | Merged: #35 → `1531618` (2026-12-05). 125/125 under ASan/UBSan; Fork Build CI passed (Linux, Windows, unit tests). Not yet tried with a live bus |
-| 7: controls that send frames | Decided 2026-12-06 (question 10): build it as 7a (DBC signal encoder), 7b (arming, sender, buttons and toggles) and 7c (sliders, number boxes, keep-alive), CAN and CAN FD. Not started |
+| 7: controls that send frames | Decided 2026-12-06 (question 10): build it as 7a (DBC signal encoder), 7b (arming, sender, buttons and toggles) and 7c (sliders, number boxes, keep-alive), CAN and CAN FD. 7a built on `dbc-signal-encoder` (2026-12-06, from `fork-ci` `22def27`): `TestDbcEncode` 17 under ASan/UBSan, with two decoder fixes and a loader fix. 7b and 7c not started |
 
 ---
 
@@ -730,6 +730,35 @@ same (to the signal's resolution).
   frames from the test logs: decode every signal, encode the values into a zeroed payload, and the covered bits
   match the original frame.
 
+**As built (2026-12-06):**
+
+- `dbc/dbc_encode.h/.cpp` (namespace `DbcEncode`): `writeBits` (the decoder's walk, writing; refuses a bit past
+  the end and leaves the payload alone), `lastByte`, `bitsUsed`, `rawForValue` (round, refuse with a reason such as
+  "300 is outside what Fan can hold in 8 bits (0 to 255)", warn outside the DBC's min/max unless that is 0/0),
+  `rawForName` (value table, case ignored), `encodeRaw`, `encode`, `encodeName` and `startPayload`. Nothing in it
+  sends. `DBC_SIGNAL::multiplexRanges()` is new, for the multiplexor values.
+- Multiplexors take the lowest value that selects the signal, up the chain for extended multiplexing; a loop in
+  the DBC (more than 16 levels) and a value the multiplexor can't hold are refused.
+- The payload grows to the message's DBC length and to the signal's last byte (up to 256 bytes), never shrinks.
+- Raw integers over 2^53 can't pass through a double exactly: `encodeRaw` takes the raw bits for those (the Leaf
+  DBC's 64-bit security IDs).
+- **Decoder fixed:** `processAsDouble` (graphs, gauges, the dashboard) read every float signal as Motorola;
+  `processAsText` already used the signal's byte order. Both now agree, so Intel floats show the right value
+  everywhere. Motorola floats decode as before. The float length checks now use the signal's last byte.
+- **Decoder fixed:** `Utility::processIntegerSignal` shifted by 64 for a negative 64-bit signed value (undefined
+  behaviour, caught by UBSan in the new tests).
+- **Loader fixed:** a signal attribute (`BA_ "GenSigStartValue" SG_ 512 Speed 1234;`) was stored as the signal's
+  name read as a value, so numbers loaded as 0 and were saved back as 0. It now takes the value, which may be
+  negative or have decimals.
+- Not done here: `startPayload` takes the file's attribute default as an argument; 7b looks it up in the
+  `DBCFile`.
+- Tests: `TestDbcEncode` 17: layouts worked out by hand; every start bit and size (1 to 64) in both byte orders in
+  8 and 64-byte payloads against the decoder, with no other bit changed; refusals; rounding with factors and
+  offsets (also negative); integer, signed and 64-bit ranges; the min/max warning; floats in both byte orders
+  against the IEEE 754 bytes (and `processAsText`); value names; simple and extended multiplexing; payload length;
+  signal attributes loading; start values; and a round trip over every signal of the three example DBCs
+  (`examples/`) with pseudo-random payloads, since the test logs aren't checked in.
+
 #### 7b: arming, the sender, buttons and toggles (`dashboard-phase7b-controls`)
 
 - `dashboard/dashsender.*`: the one place the dashboard sends from. It holds the armed state, applies the rate
@@ -842,7 +871,7 @@ In order:
    log or a test log made on the CAN bench.
 3. **Phase 6 (merged):** try the widgets on a live bus (press buttons with a Raw Message open, pull an ECU's fuse
    with a Message Rate open, watch a pack's cells on a Cell Grid).
-4. **Phase 7 (decided):** 7a, the DBC signal encoder, then 7b and 7c. Hardware tests can run alongside: 7a sends
+4. **Phase 7 (decided):** 7a, the DBC signal encoder (built), then 7b and 7c. Hardware tests can run alongside: 7a sends
    nothing.
 5. **Tidy up:** delete the merged branches of phases 1 to 6 (`dashboard-phase1` to `dashboard-phase6c-polish`,
    `obd2-dtc-polling`, `obd2-uds-dtcs`, `obd2-dtc-clear`; GitHub and local) and their worktrees.
