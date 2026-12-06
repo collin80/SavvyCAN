@@ -393,7 +393,8 @@ bool DashWidget::isMissing() const
 QStringList DashWidget::types()
 {
     return {"value", "gauge", "bar", "indicator", "graph", "stats", "table", "dtclist", "eventlog",
-            "rawmessage", "msgrate", "flags", "cells", "xy", "timeline", "histogram", "label", "compass", "button", "toggle"};
+            "rawmessage", "msgrate", "flags", "cells", "xy", "timeline", "histogram", "label", "compass", "button", "toggle",
+            "slider", "numberbox", "periodic"};
 }
 
 QString DashWidget::typeName(const QString &type)
@@ -418,6 +419,9 @@ QString DashWidget::typeName(const QString &type)
     if (type == "compass") return tr("Compass");
     if (type == "button") return tr("Button");
     if (type == "toggle") return tr("Toggle");
+    if (type == "slider") return tr("Slider");
+    if (type == "numberbox") return tr("Number Box");
+    if (type == "periodic") return tr("Keep-Alive");
     return type;
 }
 
@@ -442,6 +446,9 @@ QSize DashWidget::defaultSize(const QString &type)
     if (type == "compass") return QSize(3, 3);
     if (type == "button") return QSize(3, 2);
     if (type == "toggle") return QSize(3, 2);
+    if (type == "slider") return QSize(4, 2);
+    if (type == "numberbox") return QSize(3, 2);
+    if (type == "periodic") return QSize(3, 2);
     return QSize(3, 2);
 }
 
@@ -457,7 +464,8 @@ bool DashWidget::keepsHistory(const DashWidgetConfig &config)
 
 bool DashWidget::takesSignalList(const QString &type)
 {
-    return type == "graph" || type == "table" || type == "flags" || type == "cells" || type == "xy" || type == "timeline";
+    return type == "graph" || type == "table" || type == "flags" || type == "cells" || type == "xy" || type == "timeline"
+        || type == "periodic";
 }
 
 DashWidget *DashWidget::create(const DashWidgetConfig &config, SignalHub *hub, QWidget *parent)
@@ -481,6 +489,9 @@ DashWidget *DashWidget::create(const DashWidgetConfig &config, SignalHub *hub, Q
     if (config.type == "compass") return new CompassWidget(config, hub, parent);
     if (config.type == "button") return new ButtonWidget(config, hub, parent);
     if (config.type == "toggle") return new ToggleWidget(config, hub, parent);
+    if (config.type == "slider") return new SliderWidget(config, hub, parent);
+    if (config.type == "numberbox") return new NumberBoxWidget(config, hub, parent);
+    if (config.type == "periodic") return new KeepAliveWidget(config, hub, parent);
     //value, and unknown types (from a newer version) so the file keeps them on save
     return new ValueWidget(config, hub, parent);
 }

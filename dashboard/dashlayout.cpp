@@ -535,3 +535,17 @@ void DashWidgetConfig::setReleaseValue(const QString &v)
     if (v.trimmed().isEmpty()) extra.remove("releaseValue");
     else extra["releaseValue"] = v.trimmed();
 }
+
+QStringList DashWidgetConfig::sendValues() const
+{
+    QStringList values;
+    for (const QJsonValue &v : extra.value("values").toArray()) values.append(v.toString());
+    return values;
+}
+
+void DashWidgetConfig::setSendValues(const QStringList &values)
+{
+    QJsonArray array;
+    for (const QString &v : values) array.append(v.trimmed());
+    extra["values"] = array;
+}

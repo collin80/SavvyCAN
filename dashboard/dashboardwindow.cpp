@@ -89,7 +89,8 @@ DashboardWindow::DashboardWindow(const QVector<CommFrame> *frames, DBCHandler *h
                                      "marker, another page, a snapshot or logging"));
     armAction = toolbar->addAction(tr("Arm Controls"));
     armAction->setCheckable(true);
-    armAction->setToolTip(tr("Let the buttons and toggles send frames. Off every time the window opens; edit mode, "
+    armAction->setToolTip(tr("Let the controls (buttons, toggles, sliders, number boxes, keep-alives) send frames. "
+                             "Off every time the window opens; edit mode, "
                              "log review, pausing and closing the window disarm them."));
     connect(armAction, &QAction::toggled, this, [this](bool on) {
         if (on != controlsArmed()) setControlsArmed(on, tr("Arm Controls turned off"));
@@ -1141,7 +1142,7 @@ bool DashboardWindow::setControlsArmed(bool on, const QString &reason)
     if (editing) armError = tr("leave Edit Layout first.");
     else if (reviewing) armError = tr("go back to the newest values first (Live).");
     else if (paused) armError = tr("unpause first.");
-    else if (controls().isEmpty()) armError = tr("there are no buttons or toggles on this dashboard.");
+    else if (controls().isEmpty()) armError = tr("there are no controls on this dashboard.");
     else if (!sender->hasSendFunction()) armError = tr("sending isn't available here.");
     else armError.clear();
     if (armError.isEmpty()) sender->setArmed(true);
@@ -1171,9 +1172,9 @@ QString DashboardWindow::armedText() const
     std::sort(buses.begin(), buses.end());
     QStringList names;
     for (int bus : buses) names << QString::number(bus);
-    if (names.isEmpty()) return tr("Controls armed: clicking a button or toggle sends a frame.");
-    return names.size() == 1 ? tr("Controls armed: clicking a button or toggle sends a frame on bus %1.").arg(names.first())
-                             : tr("Controls armed: clicking a button or toggle sends a frame on buses %1.").arg(names.join(", "));
+    if (names.isEmpty()) return tr("Controls armed: using a control sends frames.");
+    return names.size() == 1 ? tr("Controls armed: using a control sends frames on bus %1.").arg(names.first())
+                             : tr("Controls armed: using a control sends frames on buses %1.").arg(names.join(", "));
 }
 
 void DashboardWindow::controlsArmedChanged(bool armed)

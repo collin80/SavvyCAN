@@ -31,7 +31,8 @@ README notice again (`e56f5a3`); they stay on `fork-ci` only.
 | Signal dashboard, phase 5e: J1939 DM1/DM2 and KWP2000 (18) trouble codes in the DTC list, with the J1939 transport protocol and a stale DM1 | `dashboard-phase5e-j1939-kwp`, merged as `036f652` (#36) | not offered yet |
 | OBD-II Poller clears trouble codes (dashboard phase 5f): Clear Codes in ECU... sends Mode 04 or UDS 14 FF FF FF to one ECU after a confirmation; the dashboard's DTC list opens it for a code's ECU | `obd2-dtc-clear`, merged as `df1d038` (#37) | not offered yet |
 | DBC signal encoder (dashboard phase 7a): writes signal values into a payload, the inverse of decoding; Intel float signals now decode right in graphs and gauges; signal attribute values (such as `GenSigStartValue`) load | `dbc-signal-encoder`, merged as `a9d26b1` (#39) | not offered yet |
-| Signal dashboard, phase 7b: buttons and toggles that send a DBC signal's value, behind an Arm Controls switch, with confirmations, rate limits and every frame in the event log | `dashboard-phase7b-controls` | not offered yet |
+| Signal dashboard, phase 7b: buttons and toggles that send a DBC signal's value, behind an Arm Controls switch, with confirmations, rate limits and every frame in the event log | `dashboard-phase7b-controls`, merged as `f263cbf` (#40) | not offered yet |
+| Signal dashboard, phase 7c: sliders and number boxes that send a value (once when let go, or while held), and a keep-alive that sends a message every N ms | `dashboard-phase7c-values` | not offered yet |
 | This file and the README notice | `fork-ci` only | removed upstream (`e56f5a3`) |
 
 **Builds:** every push to `fork-ci` builds a Linux x64 AppImage and a Windows x64 package. Download them from the
@@ -169,6 +170,19 @@ LilyGO T-2CAN-FD hardware.
 ---
 
 ## Change log
+
+### 2026-12-06: Dashboard sliders, number boxes and keep-alives (`dashboard-phase7c-values`, dashboard phase 7c)
+
+- **Add > Slider** and **Add > Number Box** send a number for a DBC signal, kept inside a range (the DBC's unless
+  set) and on a step (the DBC's factor unless set). They send once when let go, or 1 to 10 times a second while
+  held. The number box steps with - and +, or takes a typed number.
+- **Add > Keep-Alive** sends a message every 100 ms to 60 s until it's stopped or the controls are disarmed, with
+  a value for each signal chosen (blank keeps the last frame seen, or the DBC's start values). It counts the frames
+  it sends, and writes starting and stopping to the event log rather than every frame.
+- Same rules as the buttons and toggles: nothing sends until Arm Controls, confirmations unless turned off, the rate
+  limits, and a frame the connection won't take stops a keep-alive.
+- **Checked:** `TestDashboard` 147 tests under AddressSanitizer and UBSan, in the `savvycan-test:qt6.10` image.
+  Not yet tried on a bus.
 
 ### 2026-12-06: Dashboard buttons and toggles that send frames (`dashboard-phase7b-controls`, dashboard phase 7b)
 

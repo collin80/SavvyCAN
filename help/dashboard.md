@@ -432,13 +432,13 @@ Motion on, the needle takes the short way round, so going from 350 to 10 turns 2
 340° back. **Scale** shows N, E, S and W round the ring, or the degrees every 30.
 
 
-Controls: Buttons and Toggles
-=============================
+Controls: Buttons, Toggles, Sliders, Number Boxes and Keep-Alives
+=================================================================
 
 These are the only widgets that **send frames**. Each one writes a value into a DBC signal and sends that signal's
 message on a bus, so use them on a bench, not on a vehicle someone is driving.
 
-**Add > Button** or **Add > Toggle**, pick the signal, and Properties opens:
+**Add > Button**, **Toggle**, **Slider**, **Number Box** or **Keep-Alive**, pick the signal, and Properties opens:
 
 - **Sends on bus**: the bus the frame goes out on. It starts as the bus the DBC file is attached to; a control
   needs a bus of its own (not "Same as its DBC file").
@@ -448,8 +448,23 @@ message on a bus, so use them on a bench, not on a vehicle someone is driving.
   its names for 0 and 1.
 - Values are numbers in the signal's unit (`12.5`) or names from its value table (`On`, `Auto`). Properties
   refuses a value the signal can't hold, such as 300 in an 8-bit signal.
-- **Ask before sending** (on unless you turn it off) asks before each frame. A held button asks once each time the
-  controls are armed: the press that asks doesn't send, the next one does.
+- **Slider** and **Number Box** send a number. The **Range** is the DBC's unless you set one, and values snap to a
+  **Step** from the bottom of the range (the DBC's factor unless you set one). Drag the slider; press **-** or **+**
+  on the number box to step it, or click the number to type one (kept inside the range). The value on the bus shows
+  underneath, and the control follows it until you change the value.
+- **Sends: Once, when let go** sends one frame when you let go of the slider or the - / + button, or after typing a
+  number. **Again and again while held** sends the value **While held** times a second (1 to 10) for as long as you
+  hold the slider or the button, stepping the number box each time, and the last value once more when let go if it
+  hadn't gone out yet.
+- **Keep-Alive** sends a message every **Every** milliseconds (100 at the least) until you stop it: for an ECU that
+  needs a wake-up or network message on the bench. Add the message's signals under **Signals** and give each a
+  value under **Values**; a blank value leaves that signal as the base has it (see "What's in the frame" below), so
+  one signal with a blank value sends the message as it is. All the signals have to be in one message. Click it to
+  start and again to stop; it shows how many frames it has sent. Disarming stops it, and so does a frame the
+  connection won't take.
+- **Ask before sending** (on unless you turn it off) asks before each frame. A held button, or a slider or number
+  box sending while held, asks once each time the controls are armed: the press that asks doesn't send, the next
+  one does. A keep-alive asks each time it starts.
 
 **Arm Controls** in the toolbar lets them send. Until then they show why they won't ("Not armed"). While armed a
 red bar across the window says which buses frames go out on, with a **Disarm** button. Arming is off every time
@@ -474,10 +489,13 @@ when its bus has no connection, is listen-only or turned off, or when its signal
   a second old.
 
 **Limits:** one control sends at most 10 frames a second, and the whole dashboard 50. A held button's "let go"
-value always goes out.
+value, and a held slider's or number box's last value, always go out. A keep-alive's frame held back by the
+dashboard's limit is skipped and counted, and it carries on.
 
-Every frame sent goes into the event log: the control, the signal and value, the ID and the bus. Each control also
-shows what it last sent and when, or the reason it didn't. Triggers never send frames.
+Every frame sent goes into the event log: the control, the signal and value, the ID and the bus. A keep-alive
+writes when it starts (with its values) and when it stops (with how many frames it sent and why), not each frame,
+so it doesn't push everything else out of the log. Each control also shows what it last sent and when, or the
+reason it didn't. Triggers never send frames.
 
 
 Derived Signals

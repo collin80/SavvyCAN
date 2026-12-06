@@ -55,6 +55,9 @@ public:
     void setOccupied(const QList<QRect> &cells) { occupied = cells; } //other widgets on the page
     QString errorText() const;
     QString otherSignalsText() const; //controls: where the message's other signals come from
+    //keep-alive: the value for each signal in the list, in its order (blank: as the base has it)
+    QStringList sendValueList() const;
+    void setSendValue(int row, const QString &value);
     bool isRowShown(const QString &setting) const; //for tests: "range", "sweep", "orientation", "lit", ...
     DashZoneEditor *zoneEditor() const { return zoneEdit; }
     QList<SignalRef> graphSignalList() const;
@@ -81,6 +84,7 @@ private:
     void chooseMessage();
     bool usesMessage() const;
     void updateSignalList();
+    void updateValuesTable();
     QString currentType() const;
 
     DashWidgetConfig original;
@@ -143,6 +147,12 @@ private:
     QCheckBox *dtcEventsCheck;
     QCheckBox *controlEventsCheck;
     QLineEdit *pressEdit, *releaseEdit, *onEdit, *offEdit; //button and toggle values
+    QDoubleSpinBox *stepSpin;        //slider and number box
+    QComboBox *sendModeBox;
+    QSpinBox *holdRateSpin;
+    QSpinBox *intervalSpin;          //keep-alive
+    QTableWidget *valuesTable = nullptr;
+    QHash<QString, QString> keptValues; //keep-alive values by signal, kept while the list changes
     QCheckBox *confirmCheck;
     QLabel *otherSignalsLabel;
     DashZoneEditor *zoneEdit;

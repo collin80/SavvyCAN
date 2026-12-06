@@ -215,6 +215,13 @@ private slots:
     void testControlArming();
     void testControlDialog();
     void testScreenshotControls();
+    void testValueControlSettings();
+    void testSenderSeveralSignals();
+    void testSliderWidget();
+    void testNumberBoxWidget();
+    void testKeepAliveWidget();
+    void testValueControlDialog();
+    void testScreenshotValueControls();
 
 private:
     void loadTestDbc(int bus = -1);
@@ -6234,7 +6241,7 @@ void TestDashboard::testControlArming()
     {
         DashboardWindow bare(&frames, dbc, 1);
         QVERIFY(!bare.setControlsArmed(true));
-        QVERIFY2(bare.armProblem().contains("no buttons or toggles"), qPrintable(bare.armProblem()));
+        QVERIFY2(bare.armProblem().contains("no controls"), qPrintable(bare.armProblem()));
         DashWidgetConfig t;
         t.type = "toggle";
         t.signalRefs = {ref("ENGINE", "Gear", 0)};
@@ -6264,7 +6271,7 @@ void TestDashboard::testControlArming()
 
     QVERIFY(window.setControlsArmed(true));
     QVERIFY(window.controlsArmed());
-    QCOMPARE(window.armedText(), QString("Controls armed: clicking a button or toggle sends a frame on bus 0."));
+    QCOMPARE(window.armedText(), QString("Controls armed: using a control sends frames on bus 0."));
     DashWidgetConfig t1 = t;
     t1.signalRefs = {ref("ENGINE", "Gear", 1)};
     t1.setRect(QRect(3, 0, 3, 2));
@@ -6462,6 +6469,525 @@ void TestDashboard::testScreenshotControls()
     QTest::qWait(100);
     const QString shots = qEnvironmentVariable("SAVVYCAN_SCREENSHOTS");
     if (!shots.isEmpty()) window.grab().save(shots + "/dashboard-controls.png");
+}
+
+// ---------- phase 7c: sliders, number boxes and keep-alives ----------
+
+void TestDashboard::testValueControlSettings()
+{
+    DashWidgetConfig cfg;
+    cfg.type = "slider";
+    QVERIFY(cfg.isControl());
+    QCOMPARE(cfg.step(), 0.0);
+    QVERIFY(!cfg.sendWhileHeld());
+    QCOMPARE(cfg.holdRate(), 5);
+    cfg.setStep(0.5);
+    cfg.setSendWhileHeld(true);
+    cfg.setHoldRate(50); //at most a control's limit
+    cfg.setRange(-10, 90);
+    DashWidgetConfig back = DashWidgetConfig::fromJson(cfg.toJson());
+    QCOMPARE(back.step(), 0.5);
+    QVERIFY(back.sendWhileHeld());
+    QCOMPARE(back.holdRate(), 10);
+    QVERIFY(back.hasRange());
+    back.setStep(0);
+    QVERIFY(!back.extra.contains("step"));
+
+    DashWidgetConfig keep;
+    keep.type = "periodic";
+    QVERIFY(keep.isControl());
+    QCOMPARE(keep.intervalMs(), 500);
+    keep.setIntervalMs(20); //at least 100 ms: a control's limit
+    QCOMPARE(keep.intervalMs(), 100);
+    keep.setSendValues({" Drive ", "", "1000"});
+    back = DashWidgetConfig::fromJson(keep.toJson());
+    QCOMPARE(back.sendValues(), QStringList({"Drive", "", "1000"}));
+    QCOMPARE(back.intervalMs(), 100);
+
+    for (const QString &type : {"slider", "numberbox", "periodic"}) QVERIFY(DashWidget::types().contains(type));
+    QCOMPARE(DashWidget::typeName("numberbox"), QString("Number Box"));
+    QCOMPARE(DashWidget::typeName("periodic"), QString("Keep-Alive"));
+    QVERIFY(DashWidget::takesSignalList("periodic"));
+}
+
+void TestDashboard::testSenderSeveralSignals()
+{
+    SignalHub hub(dbc);
+    DashSender sender(&hub, dbc);
+    QList<CommFrame> sent;
+    sender.setSendFunction([&](const CommFrame &f, QString *) { sent.append(f); return true; });
+    sender.setArmed(true);
+
+    ControlSend req;
+    req.control = "keep";
+    req.name = "Wake";
+    req.ref = ref("ENGINE", "Gear", 0);
+    req.valueText = "Drive";
+    req.more = {{"RPM", "1000"}, {"Coolant", ""}};
+    req.blankKeepsBase = true;
+    ControlFrame built = sender.build(req);
+    QVERIFY2(built.ok, qPrintable(built.error));
+    QCOMPARE(built.assignments, QString("Gear = Drive, RPM = 1000 rpm"));
+    QCOMPARE(built.frame.payload().toHex(), QByteArray("a00f030000000000")); //RPM 4000 raw, Gear 3, Coolant kept
+
+    //a blank value: an error, unless blanks keep the base
+    ControlSend blank = req;
+    blank.valueText.clear();
+    blank.more.clear();
+    built = sender.build(blank);
+    QVERIFY(built.ok);
+    QVERIFY(built.assignments.isEmpty());
+    QCOMPARE(built.frame.payload().toHex(), QByteArray("0000000000000000"));
+    blank.blankKeepsBase = false;
+    built = sender.build(blank);
+    QVERIFY(!built.ok);
+    QVERIFY2(built.error.contains("No value to send for Gear"), qPrintable(built.error));
+
+    ControlSend wrong = req;
+    wrong.more = {{"Nope", "1"}};
+    built = sender.build(wrong);
+    QVERIFY(!built.ok);
+    QVERIFY2(built.error.contains("Nope isn't in ENGINE"), qPrintable(built.error));
+    wrong.more = {{"RPM", "lots"}};
+    QVERIFY(sender.build(wrong).error.contains("\"lots\" isn't a number"));
+
+    //the log: several values on one line, the base when none were set, nothing when the caller logs itself
+    QVERIFY(sender.send(req).ok);
+    ControlSend none = req;
+    none.valueText.clear();
+    none.more.clear();
+    none.control = "none";
+    QVERIFY(sender.send(none).ok);
+    ControlSend quiet = req;
+    quiet.control = "quiet";
+    quiet.logEach = false;
+    QVERIFY(sender.send(quiet).ok);
+    const QList<ControlEvent> &events = hub.controlEvents();
+    QCOMPARE(events.size(), 3);
+    QCOMPARE(events[1].text, QString("Wake: sent Gear = Drive, RPM = 1000 rpm in 0x100 on bus 0"));
+    QCOMPARE(events[2].text, QString("Wake: sent 0x100 (zeros) on bus 0"));
+    QCOMPARE(sent.size(), 3);
+
+    //a rate limit says so
+    qint64 ms = 1000;
+    sender.setClock([&]() { return ms; });
+    ControlSend fast = req;
+    fast.control = "fast";
+    for (int i = 0; i < DashSender::ControlRate; i++) QVERIFY(sender.send(fast).ok);
+    ControlFrame refused = sender.send(fast);
+    QVERIFY(!refused.ok);
+    QVERIFY(refused.heldBack);
+    sender.setArmed(false);
+    refused = sender.send(fast);
+    QVERIFY(!refused.heldBack); //refused for not being armed
+}
+
+void TestDashboard::testSliderWidget()
+{
+    frames.clear();
+    DashboardWindow window(&frames, dbc, 1);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    QList<CommFrame> sent;
+    window.setSendCallback([&](const CommFrame &f, QString *) { sent.append(f); return true; });
+    window.setBusCheck([](int) { return QString(); });
+    QStringList asked;
+    bool answer = true;
+    window.setConfirmCallback([&](const QString &q) { asked << q; return answer; });
+    auto rpmOf = [](const CommFrame &f) {
+        return (quint8(f.payload()[0]) | (quint8(f.payload()[1]) << 8)) * 0.25;
+    };
+
+    DashWidgetConfig cfg;
+    cfg.type = "slider";
+    cfg.title = "Target RPM";
+    cfg.signalRefs = {ref("ENGINE", "RPM", 0)};
+    cfg.setConfirmSend(false);
+    cfg.setRect(QRect(0, 0, 6, 2));
+    auto *slider = qobject_cast<SliderWidget *>(window.addWidget(cfg));
+    QVERIFY(slider);
+    double lo = 0, hi = 0;
+    slider->rangeOf(&lo, &hi);
+    QCOMPARE(lo, 0.0);
+    QCOMPARE(hi, 16000.0);
+    QCOMPARE(slider->stepSize(), 0.25); //the DBC's factor
+    QCOMPARE(slider->snapped(100.1), 100.0);
+    QCOMPARE(slider->snapped(-5), 0.0);
+
+    //its own range and step
+    cfg.setRange(0, 1000);
+    cfg.setStep(300);
+    slider->setConfig(cfg);
+    QCOMPARE(slider->snapped(1000), 900.0); //the last step inside the range
+    QCOMPARE(slider->snapped(440), 300.0);
+    QCOMPARE(slider->snapped(460), 600.0);
+    cfg.setStep(100);
+    slider->setConfig(cfg);
+
+    //before it's moved it follows the bus
+    QCOMPARE(slider->value(), 0.0);
+    frames << engine(3200, 0, 1000); //800 rpm
+    window.updatedFrames(1);
+    QCOMPARE(slider->value(), 800.0);
+    QVERIFY(!slider->hasSetValue());
+
+    //disarmed: nothing moves or sends
+    const QRect track = slider->trackRect();
+    const QPoint quarter(track.left() + track.width() * 32 / 100, track.center().y()); //320: 300 on the step
+    QTest::mousePress(slider, Qt::LeftButton, {}, quarter);
+    QTest::mouseRelease(slider, Qt::LeftButton, {}, quarter);
+    QVERIFY(sent.isEmpty());
+    QVERIFY(!slider->hasSetValue());
+
+    //armed, once when let go: drag, then one frame
+    QVERIFY(window.setControlsArmed(true));
+    QTest::mousePress(slider, Qt::LeftButton, {}, quarter);
+    QVERIFY(sent.isEmpty());
+    QCOMPARE(slider->value(), 300.0);
+    const QPoint half(track.left() + track.width() / 2, track.center().y());
+    QTest::mouseMove(slider, half);
+    QCOMPARE(slider->value(), 500.0);
+    QTest::mouseRelease(slider, Qt::LeftButton, {}, half);
+    QCOMPARE(sent.size(), 1);
+    QCOMPARE(rpmOf(sent[0]), 500.0);
+    QCOMPARE(slider->lastSent(), QString("500 rpm"));
+
+    //asking first: refused, it goes back to what it sent
+    cfg.setConfirmSend(true);
+    slider->setConfig(cfg);
+    answer = false;
+    slider->setValue(700);
+    QVERIFY(!slider->sendNow(true));
+    QCOMPARE(sent.size(), 1);
+    QCOMPARE(slider->value(), 500.0);
+    QVERIFY2(asked.last().contains("Send RPM = 700 rpm in 0x100 on bus 0?"), qPrintable(asked.last()));
+    answer = true;
+
+    //sending while held: asks once per arming, the press that asks doesn't send or move it
+    sent.clear();
+    asked.clear();
+    cfg.setSendWhileHeld(true);
+    cfg.setHoldRate(5);
+    slider->setConfig(cfg);
+    QVERIFY(window.setControlsArmed(true));
+    QCOMPARE(slider->holdIntervalMs(), 200);
+    QVERIFY(!slider->beginHoldAt(900));
+    QCOMPARE(asked.size(), 1);
+    QVERIFY2(asked[0].contains("5 times a second while held, with values from 0 to 1000"), qPrintable(asked[0]));
+    QVERIFY(sent.isEmpty());
+    QVERIFY(slider->value() != 900.0);
+    QVERIFY(slider->beginHoldAt(900));
+    QVERIFY(slider->isHolding());
+    QCOMPARE(sent.size(), 1);
+    QCOMPARE(rpmOf(sent[0]), 900.0);
+    slider->holdTick();
+    QCOMPARE(sent.size(), 2);
+    slider->setValue(200);
+    slider->endHold(); //the last value wasn't sent yet: it goes when let go
+    QVERIFY(!slider->isHolding());
+    QCOMPARE(sent.size(), 3);
+    QCOMPARE(rpmOf(sent[2]), 200.0);
+    QCOMPARE(asked.size(), 1);
+
+    //the timer sends while held, and disarming stops it
+    cfg.setHoldRate(10);
+    cfg.setConfirmSend(false);
+    slider->setConfig(cfg);
+    QVERIFY(window.setControlsArmed(true));
+    sent.clear();
+    QVERIFY(slider->beginHold());
+    QTRY_VERIFY_WITH_TIMEOUT(sent.size() >= 4, 3000);
+    window.setControlsArmed(false);
+    QVERIFY(!slider->isHolding());
+    const int afterDisarm = int(sent.size());
+    QTest::qWait(250);
+    QCOMPARE(int(sent.size()), afterDisarm);
+}
+
+void TestDashboard::testNumberBoxWidget()
+{
+    frames.clear();
+    DashboardWindow window(&frames, dbc, 1);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    QList<CommFrame> sent;
+    window.setSendCallback([&](const CommFrame &f, QString *) { sent.append(f); return true; });
+    window.setBusCheck([](int) { return QString(); });
+    window.setConfirmCallback([](const QString &) { return true; });
+
+    DashWidgetConfig cfg;
+    cfg.type = "numberbox";
+    cfg.title = "Coolant";
+    cfg.signalRefs = {ref("ENGINE", "Coolant", 0)};
+    cfg.setConfirmSend(false);
+    cfg.setRect(QRect(0, 0, 3, 2));
+    auto *box = qobject_cast<NumberBoxWidget *>(window.addWidget(cfg));
+    QVERIFY(box);
+    double lo = 0, hi = 0;
+    box->rangeOf(&lo, &hi);
+    QCOMPARE(lo, -40.0);
+    QCOMPARE(hi, 215.0);
+    QCOMPARE(box->value(), 0.0);
+
+    box->pressStep(1);
+    box->releaseStep();
+    QVERIFY(sent.isEmpty()); //not armed
+    QVERIFY(window.setControlsArmed(true));
+
+    //each press of + or - is a step, sent when let go
+    QTest::mousePress(box, Qt::LeftButton, {}, box->plusRect().center());
+    QVERIFY(sent.isEmpty());
+    QTest::mouseRelease(box, Qt::LeftButton, {}, box->plusRect().center());
+    QCOMPARE(sent.size(), 1);
+    QCOMPARE(quint8(sent[0].payload()[3]), quint8(41)); //1 degC
+    box->pressStep(-1);
+    box->releaseStep();
+    box->pressStep(-1);
+    box->releaseStep();
+    QCOMPARE(sent.size(), 3);
+    QCOMPARE(box->value(), -1.0);
+    QCOMPARE(box->lastSent(), QString("-1 degC"));
+
+    //typed: kept in the range
+    QVERIFY(box->enterValue("300"));
+    QCOMPARE(box->value(), 215.0);
+    QCOMPARE(quint8(sent.last().payload()[3]), quint8(255));
+    QVERIFY(!box->enterValue("warm"));
+    QVERIFY2(box->statusText().contains("\"warm\" isn't a number"), qPrintable(box->statusText()));
+    QVERIFY(box->enterValue("-100"));
+    QCOMPARE(box->value(), -40.0);
+
+    //held: a step and a send at once, then one each tick
+    sent.clear();
+    cfg.setSendWhileHeld(true);
+    cfg.setStep(5);
+    box->setConfig(cfg);
+    QVERIFY(window.setControlsArmed(true));
+    box->pressStep(1);
+    QVERIFY(box->isHolding());
+    QCOMPARE(sent.size(), 1);
+    QCOMPARE(box->value(), -35.0);
+    box->holdTick();
+    QCOMPARE(sent.size(), 2);
+    QCOMPARE(box->value(), -30.0);
+    box->releaseStep();
+    QVERIFY(!box->isHolding());
+    QCOMPARE(sent.size(), 2); //the last value went out already
+}
+
+void TestDashboard::testKeepAliveWidget()
+{
+    frames.clear();
+    DashboardWindow window(&frames, dbc, 1);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    QList<CommFrame> sent;
+    bool takes = true;
+    window.setSendCallback([&](const CommFrame &f, QString *error) {
+        if (!takes)
+        {
+            *error = "The adapter went away.";
+            return false;
+        }
+        sent.append(f);
+        return true;
+    });
+    window.setBusCheck([](int) { return QString(); });
+    QStringList asked;
+    bool answer = false;
+    window.setConfirmCallback([&](const QString &q) { asked << q; return answer; });
+
+    DashWidgetConfig cfg;
+    cfg.type = "periodic";
+    cfg.title = "Wake";
+    cfg.signalRefs = {ref("ENGINE", "Gear", 0), ref("ENGINE", "RPM", 0)};
+    cfg.setSendValues({"Drive", ""});
+    cfg.setIntervalMs(200);
+    cfg.setRect(QRect(0, 0, 3, 2));
+    auto *keep = qobject_cast<KeepAliveWidget *>(window.addWidget(cfg));
+    QVERIFY(keep);
+    window.addEventLog();
+    auto lastEvent = [&]() { return window.signalHub()->controlEvents().last().text; };
+    QCOMPARE(keep->messageText(), QString("ENGINE (0x100)"));
+    QCOMPARE(keep->valuesText(), QString("Gear = Drive; the others as in zeros"));
+
+    QVERIFY(!keep->start()); //not armed
+    QVERIFY(window.setControlsArmed(true));
+    QVERIFY(keep->statusText().contains("click to start"));
+
+    //asks first each time it starts
+    QVERIFY(!keep->start());
+    QVERIFY(!keep->isRunning());
+    QVERIFY2(asked.last().contains("Send ENGINE (0x100) on bus 0 every 200 ms"), qPrintable(asked.last()));
+    answer = true;
+    QVERIFY(keep->start());
+    QVERIFY(keep->isRunning());
+    QCOMPARE(keep->timerInterval(), 200);
+    QCOMPARE(sent.size(), 1); //one at once
+    QCOMPARE(sent[0].payload().toHex(), QByteArray("0000030000000000"));
+    QCOMPARE(keep->sentCount(), 1);
+    QCOMPARE(lastEvent(), QString("Wake: started sending ENGINE (0x100) every 200 ms on bus 0 "
+                                  "(Gear = Drive; the others as in zeros)"));
+    keep->tick();
+    QCOMPARE(keep->sentCount(), 2);
+    QCOMPARE(keep->statusText(), QString("Sending every 200 ms: 2 frames sent"));
+    //each frame isn't logged, only starting and stopping
+    QCOMPARE(window.signalHub()->controlEvents().size(), 2);
+    keep->toggleRunning();
+    QVERIFY(!keep->isRunning());
+    QCOMPARE(lastEvent(), QString("Wake: stopped sending ENGINE (0x100) after 2 frames: stopped by hand"));
+
+    //the timer sends; edit mode disarms and stops it
+    sent.clear();
+    QVERIFY(keep->start());
+    QTRY_VERIFY_WITH_TIMEOUT(sent.size() >= 3, 3000);
+    window.setEditMode(true);
+    QVERIFY(!keep->isRunning());
+    QVERIFY2(lastEvent().endsWith(": the controls were disarmed"), qPrintable(lastEvent()));
+    const int afterStop = int(sent.size());
+    QTest::qWait(450);
+    QCOMPARE(int(sent.size()), afterStop);
+    window.setEditMode(false);
+
+    //a rate limit holds a frame back but it keeps going; a frame the connection won't take stops it
+    QVERIFY(window.setControlsArmed(true));
+    qint64 ms = 100000;
+    window.controlSender()->setClock([&]() { return ms; });
+    QVERIFY(keep->start());
+    for (int i = 1; i < DashSender::ControlRate; i++) keep->tick();
+    QCOMPARE(keep->sentCount(), DashSender::ControlRate);
+    keep->tick();
+    QVERIFY(keep->isRunning());
+    QCOMPARE(keep->heldBackCount(), 1);
+    QVERIFY2(keep->statusText().contains("1 held back"), qPrintable(keep->statusText()));
+    ms += 2000;
+    takes = false;
+    keep->tick();
+    QVERIFY(!keep->isRunning());
+    QVERIFY2(lastEvent().contains("after 10 frames (1 held back by the rate limits): The adapter went away."),
+             qPrintable(lastEvent()));
+    QCOMPARE(keep->statusText(), QString("The adapter went away."));
+    window.controlSender()->setClock(nullptr);
+}
+
+void TestDashboard::testValueControlDialog()
+{
+    SignalHub hub(dbc);
+    DashWidgetConfig cfg;
+    cfg.type = "slider";
+    cfg.signalRefs = {ref("ENGINE", "Gear", 0)};
+    {
+        DashWidgetDialog dialog(cfg, dbc, &hub, 2, 12);
+        for (const QString &row : {"step", "sendMode", "holdRate", "range", "confirm", "decimals", "otherSignals"})
+            QVERIFY2(dialog.isRowShown(row), qPrintable(row));
+        QVERIFY(!dialog.isRowShown("interval"));
+        QVERIFY(!dialog.isRowShown("values"));
+        QVERIFY(!dialog.isRowShown("pressValue"));
+        QVERIFY2(dialog.errorText().isEmpty(), qPrintable(dialog.errorText()));
+        dialog.setType("numberbox");
+        QVERIFY(dialog.isRowShown("step"));
+        dialog.setType("periodic");
+        QVERIFY(dialog.isRowShown("interval"));
+        QVERIFY(dialog.isRowShown("values"));
+        QVERIFY(dialog.isRowShown("signals"));
+        QVERIFY(!dialog.isRowShown("signal"));
+        QVERIFY(!dialog.isRowShown("range"));
+        QVERIFY(!dialog.isRowShown("step"));
+        QCOMPARE(dialog.sendValueList(), QStringList({""}));
+        dialog.setSendValue(0, "Reverse");
+        const DashWidgetConfig out = dialog.config();
+        QCOMPARE(out.sendValues(), QStringList({"Reverse"}));
+        QCOMPARE(out.signalRefs.first().bus, 0);
+    }
+
+    //a range the signal can't hold
+    cfg.setRange(-10, 5);
+    cfg.setStep(1);
+    cfg.setSendWhileHeld(true);
+    cfg.setHoldRate(8);
+    {
+        DashWidgetDialog dialog(cfg, dbc, &hub, 2, 12);
+        QVERIFY2(dialog.errorText().contains("The range doesn't fit"), qPrintable(dialog.errorText()));
+        const DashWidgetConfig out = dialog.config();
+        QVERIFY(out.sendWhileHeld());
+        QCOMPARE(out.holdRate(), 8);
+        QCOMPARE(out.step(), 1.0);
+    }
+
+    //a keep-alive: one message, values it can hold
+    DashWidgetConfig keep;
+    keep.type = "periodic";
+    keep.signalRefs = {ref("ENGINE", "Gear", 0), ref("ENGINE", "RPM", 0)};
+    keep.setSendValues({"Drive", ""});
+    keep.setIntervalMs(250);
+    {
+        DashWidgetDialog dialog(keep, dbc, &hub, 2, 12);
+        QVERIFY2(dialog.errorText().isEmpty(), qPrintable(dialog.errorText()));
+        QCOMPARE(dialog.sendValueList(), QStringList({"Drive", ""}));
+        QCOMPARE(dialog.config().intervalMs(), 250);
+        QVERIFY2(dialog.otherSignalsText().contains("zeros"), qPrintable(dialog.otherSignalsText()));
+        dialog.setSendValue(1, "fast");
+        QVERIFY2(dialog.errorText().contains("\"fast\" isn't a number"), qPrintable(dialog.errorText()));
+    }
+    keep.signalRefs.append(ref("MUXED", "SigA", 0));
+    keep.setSendValues({"Drive", "", "1"});
+    {
+        DashWidgetDialog dialog(keep, dbc, &hub, 2, 12);
+        QVERIFY2(dialog.errorText().contains("one message"), qPrintable(dialog.errorText()));
+    }
+}
+
+void TestDashboard::testScreenshotValueControls()
+{
+    frames.clear();
+    DashboardWindow window(&frames, dbc, 1);
+    window.resize(1000, 460);
+    window.renamePage(0, "Bench values");
+    window.setSendCallback([](const CommFrame &, QString *) { return true; });
+    window.setBusCheck([](int) { return QString(); });
+    window.setConfirmCallback([](const QString &) { return true; });
+    DashWidgetConfig slider;
+    slider.type = "slider";
+    slider.title = "Target RPM";
+    slider.signalRefs = {ref("ENGINE", "RPM", 0)};
+    slider.setRange(0, 6000);
+    slider.setStep(50);
+    slider.setRect(QRect(0, 0, 5, 2));
+    auto *sliderWidget = qobject_cast<SliderWidget *>(window.addWidget(slider));
+    DashWidgetConfig box;
+    box.type = "numberbox";
+    box.title = "Coolant setpoint";
+    box.signalRefs = {ref("ENGINE", "Coolant", 0)};
+    box.setRect(QRect(5, 0, 4, 2));
+    auto *boxWidget = qobject_cast<NumberBoxWidget *>(window.addWidget(box));
+    DashWidgetConfig keep;
+    keep.type = "periodic";
+    keep.title = "Wake ECU";
+    keep.signalRefs = {ref("ENGINE", "Gear", 0)};
+    keep.setSendValues({"Neutral"});
+    keep.setIntervalMs(500);
+    keep.setRect(QRect(9, 0, 3, 2));
+    auto *keepWidget = qobject_cast<KeepAliveWidget *>(window.addWidget(keep));
+    DashWidgetConfig log;
+    log.type = "eventlog";
+    log.setRect(QRect(0, 2, 12, 3));
+    window.addWidget(log);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    frames << engine(3200, 2, 1000);
+    window.updatedFrames(1);
+    QVERIFY(window.setControlsArmed(true));
+    QVERIFY(sliderWidget && boxWidget && keepWidget);
+    sliderWidget->setValue(2450);
+    sliderWidget->sendNow(false);
+    boxWidget->enterValue("92");
+    QVERIFY(keepWidget->start());
+    keepWidget->tick();
+    keepWidget->tick();
+    QTest::qWait(100);
+    const QString shots = qEnvironmentVariable("SAVVYCAN_SCREENSHOTS");
+    if (!shots.isEmpty()) window.grab().save(shots + "/dashboard-value-controls.png");
+    window.setControlsArmed(false);
 }
 
 QTEST_MAIN(TestDashboard)

@@ -137,44 +137,35 @@ ControlFrame DashSender::build(const ControlSend &request) const
         out.base = startValues > 0 ? tr("the DBC's start values") : tr("zeros");
     }
 
-    //a value-table name, else a number
+    //the request's own signal, then the others it sets (a keep-alive's)
+    QStringList assigned;
     const QString text = request.valueText.trimmed();
-    QString error;
-    quint64 raw = 0;
-    bool byName = false;
-    if (!sig.valList.isEmpty() && DbcEncode::rawForName(sig, text, raw, nullptr))
+    if (!(text.isEmpty() && request.blankKeepsBase))
     {
-        byName = true;
-        if (!DbcEncode::encodeRaw(sig, raw, payload, &error))
-        {
-            out.error = error;
-            return out;
-        }
-        out.valueShown = text;
-        for (const DBC_VAL_ENUM_ENTRY &entry : sig.valList)
-            if (entry.descript.trimmed().compare(text, Qt::CaseInsensitive) == 0) out.valueShown = entry.descript;
+        if (!encodeValue(sig, text, payload, &out.valueShown, &out.warning, &out.error)) return out;
+        assigned << sig.name + " = " + out.valueShown;
     }
-    if (!byName)
+    for (const ControlValue &other : request.more)
     {
-        bool ok = false;
-        double value = QLocale::c().toDouble(text, &ok);
-        if (!ok) value = QLocale().toDouble(text, &ok);
-        if (!ok)
+        const QString otherText = other.valueText.trimmed();
+        if (otherText.isEmpty() && request.blankKeepsBase) continue;
+        DBC_SIGNAL *otherSig = msg.sigHandler ? msg.sigHandler->findSignalByName(other.signal) : nullptr;
+        if (!otherSig)
         {
-            out.error = sig.valList.isEmpty()
-                            ? tr("\"%1\" isn't a number.").arg(text)
-                            : tr("\"%1\" isn't a number or one of %2's value names (%3).")
-                                  .arg(text, sig.name, valueNames(sig));
+            out.error = tr("%1 isn't in %2.").arg(other.signal, msg.name);
             return out;
         }
-        if (!DbcEncode::encode(sig, value, payload, &error, &out.warning))
+        if (otherSig->valType == STRING)
         {
-            out.error = error;
+            out.error = tr("%1 is a text signal, which can't be sent.").arg(other.signal);
             return out;
         }
-        out.valueShown = QString::number(value, 'g', 12);
-        if (!sig.unitName.trimmed().isEmpty()) out.valueShown += " " + sig.unitName.trimmed();
+        QString shown, warning;
+        if (!encodeValue(*otherSig, otherText, payload, &shown, &warning, &out.error)) return out;
+        if (out.warning.isEmpty()) out.warning = warning;
+        assigned << otherSig->name + " = " + shown;
     }
+    out.assignments = assigned.join(", ");
 
     const bool fd = msg.canFD || payload.size() > 8;
     if (!msg.canFD && payload.size() > 8)
@@ -201,7 +192,38 @@ ControlFrame DashSender::build(const ControlSend &request) const
     return out;
 }
 
-bool DashSender::rateAllows(const ControlSend &request, qint64 nowMs, QString *error)
+bool DashSender::encodeValue(const DBC_SIGNAL &sig, const QString &valueText, QByteArray &payload, QString *shown,
+                             QString *warning, QString *error) const
+{
+    //a value-table name, else a number
+    const QString text = valueText.trimmed();
+    quint64 raw = 0;
+    if (!sig.valList.isEmpty() && DbcEncode::rawForName(sig, text, raw, nullptr))
+    {
+        if (!DbcEncode::encodeRaw(sig, raw, payload, error)) return false;
+        *shown = text;
+        for (const DBC_VAL_ENUM_ENTRY &entry : sig.valList)
+            if (entry.descript.trimmed().compare(text, Qt::CaseInsensitive) == 0) *shown = entry.descript;
+        return true;
+    }
+    bool ok = false;
+    double value = QLocale::c().toDouble(text, &ok);
+    if (!ok) value = QLocale().toDouble(text, &ok);
+    if (!ok)
+    {
+        *error = text.isEmpty() ? tr("No value to send for %1.").arg(sig.name)
+                 : sig.valList.isEmpty()
+                     ? tr("\"%1\" isn't a number.").arg(text)
+                     : tr("\"%1\" isn't a number or one of %2's value names (%3).").arg(text, sig.name, valueNames(sig));
+        return false;
+    }
+    if (!DbcEncode::encode(sig, value, payload, error, warning)) return false;
+    *shown = QString::number(value, 'g', 12);
+    if (!sig.unitName.trimmed().isEmpty()) *shown += " " + sig.unitName.trimmed();
+    return true;
+}
+
+bool DashSender::rateAllows(const ControlSend &request, qint64 nowMs, QString *error, bool *heldBack)
 {
     auto prune = [nowMs](QList<qint64> &times) {
         while (!times.isEmpty() && times.first() <= nowMs - 1000) times.removeFirst();
@@ -210,6 +232,7 @@ bool DashSender::rateAllows(const ControlSend &request, qint64 nowMs, QString *e
     QList<qint64> &mine = controlTimes[request.control];
     prune(mine);
     if (request.release) return true; //letting go of a held button always gets through
+    if (allTimes.size() >= TotalRate || mine.size() >= ControlRate) *heldBack = true;
     if (allTimes.size() >= TotalRate)
     {
         *error = tr("Held back: the dashboard sends at most %1 frames a second.").arg(TotalRate);
@@ -238,7 +261,7 @@ ControlFrame DashSender::send(const ControlSend &request)
         return out;
     }
     const qint64 nowMs = now();
-    if (!rateAllows(request, nowMs, &out.error)) return out;
+    if (!rateAllows(request, nowMs, &out.error, &out.heldBack)) return out;
 
     out = build(request);
     if (!out.ok) return out;
@@ -252,13 +275,13 @@ ControlFrame DashSender::send(const ControlSend &request)
     }
     allTimes.append(nowMs);
     controlTimes[request.control].append(nowMs);
-    if (hub)
+    if (hub && request.logEach)
     {
         const QString who = request.name.isEmpty() ? QString() : request.name + ": ";
-        hub->addControlEvent(tr("%1sent %2 = %3 in %4 on bus %5")
-                                 .arg(who, request.ref.signal, out.valueShown,
-                                      MessageRef::of(out.frame.frameId()).idText())
-                                 .arg(request.ref.bus),
+        const QString id = MessageRef::of(out.frame.frameId()).idText();
+        hub->addControlEvent(out.assignments.isEmpty()
+                                 ? tr("%1sent %2 (%3) on bus %4").arg(who, id, out.base).arg(request.ref.bus)
+                                 : tr("%1sent %2 in %3 on bus %4").arg(who, out.assignments, id).arg(request.ref.bus),
                              "sent", out.frame.frameId());
     }
     return out;

@@ -29,7 +29,7 @@ playback graph fix.
 | 6a: raw message, message rate and bit flags widgets; "message missing" trigger | Merged: #33 → `3f28a31` (2026-12-05). 110/110 under ASan/UBSan; Fork Build CI passed (Linux, Windows, unit tests). Not yet tried with a live bus |
 | 6b: cell grid, XY plot, state timeline, histogram | Merged: #34 → `2e49396` (2026-12-05). 119/119 under ASan/UBSan; Fork Build CI passed (Linux, Windows, unit tests). Not yet tried with a live bus |
 | 6c: label, sparkline, several needles, compass | Merged: #35 → `1531618` (2026-12-05). 125/125 under ASan/UBSan; Fork Build CI passed (Linux, Windows, unit tests). Not yet tried with a live bus |
-| 7: controls that send frames | Decided 2026-12-06 (question 10): build it as 7a (DBC signal encoder), 7b (arming, sender, buttons and toggles) and 7c (sliders, number boxes, keep-alive), CAN and CAN FD. 7a merged: #39 → `a9d26b1` (2026-12-06), `TestDbcEncode` 17, with two decoder fixes and a loader fix; Fork Build CI passed. 7b built on `dashboard-phase7b-controls` (2026-12-06, from `a9d26b1`): `TestDashboard` 140 under ASan/UBSan; not yet tried on a bus. 7c not started |
+| 7: controls that send frames | Decided 2026-12-06 (question 10): build it as 7a (DBC signal encoder), 7b (arming, sender, buttons and toggles) and 7c (sliders, number boxes, keep-alive), CAN and CAN FD. 7a merged: #39 → `a9d26b1` (2026-12-06), `TestDbcEncode` 17, with two decoder fixes and a loader fix; Fork Build CI passed. 7b merged: #40 → `f263cbf` (2026-12-06), `TestDashboard` 140; Fork Build CI passed. 7c built on `dashboard-phase7c-values` (2026-12-06, from `f263cbf`): `TestDashboard` 147 under ASan/UBSan. Neither tried on a bus yet |
 
 ---
 
@@ -759,7 +759,7 @@ same (to the signal's resolution).
   signal attributes loading; start values; and a round trip over every signal of the three example DBCs
   (`examples/`) with pseudo-random payloads, since the test logs aren't checked in.
 
-#### 7b: arming, the sender, buttons and toggles (`dashboard-phase7b-controls`)
+#### 7b: arming, the sender, buttons and toggles (`dashboard-phase7b-controls`, merged 2026-12-06 as #40)
 
 - `dashboard/dashsender.*`: the one place the dashboard sends from. It holds the armed state, applies the rate
   limits (per control, default 10 frames a second; for the dashboard, 50), builds each frame, sends it, and writes
@@ -830,6 +830,36 @@ same (to the signal's resolution).
   step.
 - Tests: values clamped to the range and step, send on release and while held at the right rate, periodic timing
   and every way it stops, save and reload.
+
+As built (2026-12-06, from `f263cbf`):
+
+- `DashSender`: a request can set more signals of the same message in one frame (`ControlSend::more`), a blank
+  value can keep the base's (`blankKeepsBase`), and a caller can log for itself (`logEach`). `ControlFrame` gained
+  `assignments` ("Gear = Drive, RPM = 1000 rpm", now what the event log shows) and `heldBack` (refused by a rate
+  limit). A frame that sets nothing is logged as "sent 0x100 (the last frame seen) on bus 0".
+- `dashboard/dashcontrols.*`: `ValueControlWidget` (range from the widget or the DBC, step from the widget or the
+  DBC's factor, snapping from the bottom of the range, follows the bus value until set; `beginHold` / `holdTick` /
+  `endHold` / `sendNow`), `SliderWidget` (`slider`) and `NumberBoxWidget` (`numberbox`: - and + step it, a click on
+  the number types one). Sending while held: the hold rate (1 to 10 a second; 10 is a control's limit), asked once
+  per arming like a held button, and the last value sent once more when let go (as a release, so no rate limit
+  holds it back) if the last tick didn't send it. Once when let go: asks every time; refused, it goes back to the
+  value it last sent.
+- `KeepAliveWidget` (`periodic`): its signals are a list (`takesSignalList`), all in one message, with a value
+  each (`"values"`; blank keeps the base's). A click starts it (asking first if set) and stops it. It stops on
+  disarm, a change to its settings, removal, and a frame the connection won't take; a frame held back by a rate
+  limit is counted and skipped. Interval 100 ms to 60 s (100 ms: a control's 10 a second).
+- **Deliberate change from "every frame sent in the event log":** a keep-alive logs starting (with its values) and
+  stopping (frames sent, held back, and why) instead of each frame. At 2 to 10 frames a second each line would push
+  the triggers and DTCs out of the log (it keeps the newest `MaxHits` lines). Sliders and number boxes log every
+  frame, held or not.
+- Settings: `step`, `sendWhileHeld`, `holdRate`, `intervalMs`, `values`; `isControl()` covers the new types.
+  Properties: Step, Sends, While held, Every, a Values table, Range for sliders and number boxes, and checks that
+  both ends of the range, and every keep-alive value, are values the signal can hold.
+- Not done (the open question above): a rolling counter or checksum in a keep-alive's message.
+- Tests: `TestDashboard` 147 (7 more): settings and the file, several signals in one frame, the slider (range,
+  step, follows the bus, drag and let go, refused, held with the timer, disarm), the number box (steps, typing,
+  clamping, held), the keep-alive (asks, starts, counts, timer, edit mode stops it, rate limit, connection refusing
+  a frame), the properties dialog, and a screenshot (`dashboard-value-controls.png`).
 
 Testing on hardware (section 7): the T2-CANFD bench with a second adapter listening (`tools/canfd_bench.py`) for
 classic and FD frames and the rate limits, then the HVAC bench's CAN side.
@@ -908,8 +938,8 @@ In order:
    log or a test log made on the CAN bench.
 3. **Phase 6 (merged):** try the widgets on a live bus (press buttons with a Raw Message open, pull an ECU's fuse
    with a Message Rate open, watch a pack's cells on a Cell Grid).
-4. **Phase 7 (decided):** 7a (encoder) merged, 7b (arming, buttons, toggles) built, then 7c. Hardware tests can run alongside: 7a sends
-   nothing.
+4. **Phase 7 (decided):** 7a (encoder) and 7b (arming, buttons, toggles) merged, 7c (sliders, number boxes,
+   keep-alive) built. Then try them on the CAN FD bench (section 7).
 5. **Tidy up:** delete the merged branches of phases 1 to 6 (`dashboard-phase1` to `dashboard-phase6c-polish`,
    `obd2-dtc-polling`, `obd2-uds-dtcs`, `obd2-dtc-clear`; GitHub and local) and their worktrees.
 

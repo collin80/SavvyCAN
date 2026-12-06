@@ -3,6 +3,7 @@
 #include "dashgauges.h"
 #include "signalhub.h"
 #include "dashsender.h"
+#include "dbc/dbc_classes.h"
 #include "messagepickerdialog.h"
 #include "signalpickerdialog.h"
 #include <QCheckBox>
@@ -507,7 +508,55 @@ DashWidgetDialog::DashWidgetDialog(const DashWidgetConfig &config, DBCHandler *h
     offEdit->setToolTip(valueTip);
     form->addRow(tr("Off value:"), offEdit);
     rows["offValue"] = offEdit;
-    confirmCheck = new QCheckBox(tr("Ask before sending (a held button: once each time the controls are armed)"), this);
+    //slider and number box
+    stepSpin = new QDoubleSpinBox(this);
+    stepSpin->setRange(0.0, 1e9);
+    stepSpin->setDecimals(6);
+    stepSpin->setSpecialValueText(tr("The DBC's factor"));
+    stepSpin->setValue(config.step());
+    form->addRow(tr("Step:"), stepSpin);
+    rows["step"] = stepSpin;
+    sendModeBox = new QComboBox(this);
+    sendModeBox->addItem(tr("Once, when let go"), false);
+    sendModeBox->addItem(tr("Again and again while held"), true);
+    sendModeBox->setCurrentIndex(config.sendWhileHeld() ? 1 : 0);
+    form->addRow(tr("Sends:"), sendModeBox);
+    rows["sendMode"] = sendModeBox;
+    holdRateSpin = new QSpinBox(this);
+    holdRateSpin->setRange(1, DashSender::ControlRate);
+    holdRateSpin->setSuffix(tr(" times a second"));
+    holdRateSpin->setValue(config.holdRate());
+    form->addRow(tr("While held:"), holdRateSpin);
+    rows["holdRate"] = holdRateSpin;
+    connect(sendModeBox, &QComboBox::currentIndexChanged, this,
+            [this]() { holdRateSpin->setEnabled(sendModeBox->currentData().toBool()); });
+    holdRateSpin->setEnabled(config.sendWhileHeld());
+    //keep-alive
+    intervalSpin = new QSpinBox(this);
+    intervalSpin->setRange(1000 / DashSender::ControlRate, 60000);
+    intervalSpin->setSingleStep(100);
+    intervalSpin->setSuffix(tr(" ms"));
+    intervalSpin->setValue(config.intervalMs());
+    form->addRow(tr("Every:"), intervalSpin);
+    rows["interval"] = intervalSpin;
+    valuesTable = new QTableWidget(0, 2, this);
+    valuesTable->setHorizontalHeaderLabels({tr("Signal"), tr("Value")});
+    valuesTable->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
+    valuesTable->verticalHeader()->hide();
+    valuesTable->setMaximumHeight(130);
+    valuesTable->setToolTip(tr("A number or a value name for each signal; leave one blank to keep it as the base has "
+                               "it"));
+    form->addRow(tr("Values:"), valuesTable);
+    rows["values"] = valuesTable;
+    for (int i = 0; i < config.signalRefs.size(); i++)
+    {
+        SignalRef plain = config.signalRefs[i];
+        plain.bus = -1;
+        keptValues[plain.fullName()] = config.sendValues().value(i);
+    }
+
+    confirmCheck = new QCheckBox(tr("Ask before sending (held controls: once each time the controls are armed; a "
+                                    "keep-alive: each time it starts)"), this);
     confirmCheck->setChecked(config.confirmSend());
     form->addRow(QString(), confirmCheck);
     rows["confirm"] = confirmCheck;
@@ -729,7 +778,13 @@ void DashWidgetDialog::updateRows()
     form->setRowVisible(rows["triggerEvents"], type == "eventlog");
     form->setRowVisible(rows["dtcEvents"], type == "eventlog");
     form->setRowVisible(rows["controlEvents"], type == "eventlog");
-    const bool control = type == "button" || type == "toggle";
+    const bool control = DashWidgetConfig::isControlType(type);
+    const bool valueControl = type == "slider" || type == "numberbox";
+    form->setRowVisible(rows["step"], valueControl);
+    form->setRowVisible(rows["sendMode"], valueControl);
+    form->setRowVisible(rows["holdRate"], valueControl);
+    form->setRowVisible(rows["interval"], type == "periodic");
+    form->setRowVisible(rows["values"], type == "periodic");
     form->setRowVisible(rows["pressValue"], type == "button");
     form->setRowVisible(rows["releaseValue"], type == "button");
     form->setRowVisible(rows["onValue"], type == "toggle");
@@ -740,15 +795,15 @@ void DashWidgetDialog::updateRows()
     {
         form->setRowVisible(rows["zones"], false);
         form->setRowVisible(rows["stale"], false);
-        form->setRowVisible(rows["decimals"], type == "toggle"); //the value on the bus
-        form->setRowVisible(rows["unit"], type == "toggle");
+        form->setRowVisible(rows["decimals"], type != "button" && type != "periodic"); //the values it shows
+        form->setRowVisible(rows["unit"], type != "button" && type != "periodic");
         if (auto *label = qobject_cast<QLabel *>(form->labelForField(rows["bus"])))
             label->setText(tr("Sends on bus:"));
         otherSignalsLabel->setText(otherSignalsText());
     }
     else if (auto *label = qobject_cast<QLabel *>(form->labelForField(rows["bus"])))
         label->setText(tr("Bus:"));
-    form->setRowVisible(rows["range"], dial || graph || type == "cells" || type == "xy");
+    form->setRowVisible(rows["range"], dial || graph || type == "cells" || type == "xy" || valueControl);
     if (auto *label = qobject_cast<QLabel *>(form->labelForField(rows["range"])))
         label->setText(type == "xy" ? tr("Y range:") : tr("Range:"));
     form->setRowVisible(rows["sweep"], type == "gauge");
@@ -817,7 +872,46 @@ void DashWidgetDialog::updateSignalList()
 {
     signalList->clear();
     for (const SignalRef &ref : graphSignals) signalList->addItem(ref.fullName());
+    updateValuesTable();
     updateSignal();
+}
+
+void DashWidgetDialog::updateValuesTable()
+{
+    if (!valuesTable) return;
+    for (int row = 0; row < valuesTable->rowCount(); row++) //what was typed, before the rows change
+    {
+        const QTableWidgetItem *name = valuesTable->item(row, 0);
+        const QTableWidgetItem *value = valuesTable->item(row, 1);
+        if (name) keptValues[name->text()] = value ? value->text().trimmed() : QString();
+    }
+    valuesTable->setRowCount(0);
+    for (const SignalRef &ref : graphSignals)
+    {
+        const int row = valuesTable->rowCount();
+        valuesTable->insertRow(row);
+        auto *name = new QTableWidgetItem(ref.fullName());
+        name->setFlags(name->flags() & ~Qt::ItemIsEditable);
+        valuesTable->setItem(row, 0, name);
+        valuesTable->setItem(row, 1, new QTableWidgetItem(keptValues.value(ref.fullName())));
+    }
+}
+
+QStringList DashWidgetDialog::sendValueList() const
+{
+    QStringList values;
+    for (int row = 0; row < valuesTable->rowCount(); row++)
+    {
+        const QTableWidgetItem *value = valuesTable->item(row, 1);
+        values << (value ? value->text().trimmed() : QString());
+    }
+    return values;
+}
+
+void DashWidgetDialog::setSendValue(int row, const QString &value)
+{
+    if (row < 0 || row >= valuesTable->rowCount()) return;
+    valuesTable->setItem(row, 1, new QTableWidgetItem(value));
 }
 
 QList<SignalRef> DashWidgetDialog::graphSignalList() const
@@ -952,6 +1046,29 @@ DashWidgetConfig DashWidgetDialog::config() const
         cfg.setShowDtcEvents(dtcEventsCheck->isChecked());
         cfg.setShowControlEvents(controlEventsCheck->isChecked());
     }
+    else if (type == "periodic")
+    {
+        for (SignalRef ref : graphSignals)
+        {
+            if (!ref.derived) ref.bus = bus;
+            cfg.signalRefs.append(ref);
+        }
+        cfg.setSendValues(sendValueList());
+        cfg.setIntervalMs(intervalSpin->value());
+        cfg.setConfirmSend(confirmCheck->isChecked());
+    }
+    else if (type == "slider" || type == "numberbox")
+    {
+        SignalRef ref = signal;
+        if (!ref.derived) ref.bus = bus;
+        if (ref.isValid()) cfg.signalRefs.append(ref);
+        if (rangeAuto->isChecked()) cfg.clearRange();
+        else cfg.setRange(minSpin->value(), maxSpin->value());
+        cfg.setStep(stepSpin->value());
+        cfg.setSendWhileHeld(sendModeBox->currentData().toBool());
+        cfg.setHoldRate(holdRateSpin->value());
+        cfg.setConfirmSend(confirmCheck->isChecked());
+    }
     else if (type == "button" || type == "toggle")
     {
         SignalRef ref = signal;
@@ -1078,7 +1195,8 @@ QString DashWidgetDialog::errorText() const
         if (other.intersects(r)) return tr("That place overlaps another widget.");
     }
     const QString type = currentType();
-    if ((type == "gauge" || type == "bar" || type == "graph" || type == "cells" || type == "xy") && !rangeAuto->isChecked()
+    if ((type == "gauge" || type == "bar" || type == "graph" || type == "cells" || type == "xy" || type == "slider"
+         || type == "numberbox") && !rangeAuto->isChecked()
         && !(maxSpin->value() > minSpin->value()))
         return tr("Max must be more than Min.");
     if (type == "xy" && !xRangeAuto->isChecked() && !(xMaxSpin->value() > xMinSpin->value()))
@@ -1109,12 +1227,61 @@ QString DashWidgetDialog::errorText() const
             if (!built.ok) return built.error;
         }
     }
+    if (type == "slider" || type == "numberbox")
+    {
+        const DashWidgetConfig cfg = config();
+        const SignalRef ref = cfg.signalRefs.isEmpty() ? SignalRef() : cfg.signalRefs.first();
+        if (ref.derived) return tr("A control sends a DBC signal: a derived signal can't be sent.");
+        if (ref.bus < 0) return tr("Choose the bus the control sends on.");
+        //both ends of the range have to be values the signal can hold
+        double lo = minSpin->value(), hi = maxSpin->value();
+        if (cfg.hasRange())
+        {
+            lo = cfg.rangeMin();
+            hi = cfg.rangeMax();
+        }
+        DashSender check(hub, dbcHandler);
+        for (double end : {lo, hi})
+        {
+            ControlSend request;
+            request.ref = ref;
+            request.valueText = QString::number(end, 'g', 12);
+            const ControlFrame built = check.build(request);
+            if (!built.ok) return tr("The range doesn't fit the signal: %1").arg(built.error);
+        }
+    }
+    if (type == "periodic")
+    {
+        const DashWidgetConfig cfg = config();
+        if (cfg.signalRefs.isEmpty()) return tr("Add a signal of the message to send.");
+        for (const SignalRef &ref : cfg.signalRefs)
+            if (ref.derived) return tr("A keep-alive sends DBC signals: a derived signal can't be sent.");
+        if (cfg.signalRefs.first().bus < 0) return tr("Choose the bus the keep-alive sends on.");
+        const ResolvedSignal first = resolveSignal(cfg.signalRefs.first(), dbcHandler);
+        for (const SignalRef &ref : cfg.signalRefs)
+        {
+            const ResolvedSignal resolved = resolveSignal(ref, dbcHandler);
+            if (!resolved.ok()) return tr("%1 isn't in the loaded DBC files.").arg(ref.signal);
+            if (first.ok() && resolved.message != first.message)
+                return tr("All the signals have to be in one message: %1 is in %2, not %3.")
+                    .arg(ref.signal, resolved.message->name, first.message->name);
+        }
+        DashSender check(hub, dbcHandler);
+        ControlSend request;
+        request.ref = cfg.signalRefs.first();
+        request.blankKeepsBase = true;
+        const QStringList values = cfg.sendValues();
+        request.valueText = values.value(0);
+        for (int i = 1; i < cfg.signalRefs.size(); i++) request.more.append({cfg.signalRefs[i].signal, values.value(i)});
+        const ControlFrame built = check.build(request);
+        if (!built.ok) return built.error;
+    }
     return QString();
 }
 
 QString DashWidgetDialog::otherSignalsText() const
 {
-    SignalRef ref = signal;
+    SignalRef ref = currentType() == "periodic" ? graphSignals.value(0) : signal;
     if (!ref.derived) ref.bus = busBox->currentData().toInt();
     if (!ref.isValid() || ref.derived || ref.bus < 0) return QString();
     DashSender check(hub, dbcHandler);

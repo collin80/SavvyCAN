@@ -89,7 +89,25 @@ struct DashWidgetConfig
     void setOffValue(const QString &v) { extra["offValue"] = v.trimmed(); }
     bool confirmSend() const { return extra.value("confirm").toBool(true); }
     void setConfirmSend(bool on) { extra["confirm"] = on; }
-    bool isControl() const { return type == "button" || type == "toggle"; }
+    //slider and number box: the range is the one above (else the DBC's); the step (0: the DBC's factor); whether
+    //they send once when let go or keep sending holdRate times a second while held (at most 10, a control's limit)
+    double step() const { return std::max(0.0, extra.value("step").toDouble(0.0)); }
+    void setStep(double s) { if (s > 0.0) extra["step"] = s; else extra.remove("step"); }
+    bool sendWhileHeld() const { return extra.value("sendWhileHeld").toBool(false); }
+    void setSendWhileHeld(bool on) { extra["sendWhileHeld"] = on; }
+    int holdRate() const { return std::clamp(extra.value("holdRate").toInt(5), 1, 10); }
+    void setHoldRate(int perSecond) { extra["holdRate"] = std::clamp(perSecond, 1, 10); }
+    //keep-alive: how often it sends (100 ms at the least, a control's limit) and a value for each of its signals,
+    //in the order of signalRefs; a blank value leaves that signal as the base has it
+    int intervalMs() const { return std::clamp(extra.value("intervalMs").toInt(500), 100, 60000); }
+    void setIntervalMs(int ms) { extra["intervalMs"] = std::clamp(ms, 100, 60000); }
+    QStringList sendValues() const;
+    void setSendValues(const QStringList &values);
+    bool isControl() const { return isControlType(type); }
+    static bool isControlType(const QString &t)
+    {
+        return t == "button" || t == "toggle" || t == "slider" || t == "numberbox" || t == "periodic";
+    }
     int windowSeconds() const
     {
         const int fallback = type == "stats" || type == "histogram" ? 60 : type == "msgrate" || type == "xy" ? 10 : 30;

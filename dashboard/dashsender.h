@@ -11,6 +11,14 @@
 
 class DBCHandler;
 class SignalHub;
+class DBC_SIGNAL;
+
+//Another signal of the same message, set in the same frame (a keep-alive sets several)
+struct ControlValue
+{
+    QString signal;       //its name in the message
+    QString valueText;    //as ControlSend::valueText; blank keeps the base's value
+};
 
 //What a control asks to send: one signal's value, in the signal's message, on a bus
 struct ControlSend
@@ -19,17 +27,22 @@ struct ControlSend
     QString name;         //the control's title, for the event log
     SignalRef ref;        //the signal; ref.bus is the bus to send on and has to be 0 or more
     QString valueText;    //a number ("12.5", in the signal's unit) or a name from its value table ("On")
-    bool release = false; //a held button let go: never held back by the control's own rate limit
+    bool release = false; //a held control let go: never held back by the rate limits
+    QList<ControlValue> more;     //other signals of the message to set in the same frame
+    bool blankKeepsBase = false;  //a blank valueText leaves the signal as the base has it (else it's an error)
+    bool logEach = true;          //write the frame to the event log (a keep-alive logs starting and stopping)
 };
 
 //A frame built for a control, and what went into it
 struct ControlFrame
 {
     bool ok = false;
+    bool heldBack = false; //refused by a rate limit (the error says which)
     QString error;        //why it wasn't built or sent
     QString warning;      //the value is outside the DBC's min/max (sent anyway)
     CommFrame frame;
-    QString valueShown;   //"On", "12.5 km/h"
+    QString valueShown;   //"On", "12.5 km/h": the request's own signal; empty when blank kept the base
+    QString assignments;  //every value set: "Gear = Drive", "Wake = 1, Node = 5"; empty when none were
     QString base;         //where the message's other signals came from (see baseText)
 };
 
@@ -92,7 +105,10 @@ signals:
     void armedChanged(bool armed);
 
 private:
-    bool rateAllows(const ControlSend &request, qint64 now, QString *error);
+    bool rateAllows(const ControlSend &request, qint64 now, QString *error, bool *heldBack);
+    //writes one value into the payload; what it shows ("Drive", "12.5 km/h") or an error
+    bool encodeValue(const DBC_SIGNAL &sig, const QString &text, QByteArray &payload, QString *shown,
+                     QString *warning, QString *error) const;
     qint64 now() const;
 
     SignalHub *hub;
