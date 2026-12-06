@@ -111,6 +111,8 @@ SOURCES += main.cpp\
     dashboard/dashboardwindow.cpp \
     dashboard/dashdtc.cpp \
     dashboard/dashevents.cpp \
+    dashboard/dashsender.cpp \
+    dashboard/dashcontrols.cpp \
     dashboard/dashtriggerdialog.cpp \
     dashboard/dtctracker.cpp \
     bus_protocols/dtc_decode.cpp \
@@ -257,6 +259,8 @@ HEADERS  += mainwindow.h \
     dashboard/dashboardwindow.h \
     dashboard/dashdtc.h \
     dashboard/dashevents.h \
+    dashboard/dashsender.h \
+    dashboard/dashcontrols.h \
     dashboard/dashtriggerdialog.h \
     dashboard/dtctracker.h \
     bus_protocols/dtc_decode.h \

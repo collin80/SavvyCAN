@@ -7,6 +7,7 @@
 #include "dashre.h"
 #include "dashanalysis.h"
 #include "dashextras.h"
+#include "dashcontrols.h"
 #include <QContextMenuEvent>
 #include <QHelpEvent>
 #include <QMenu>
@@ -392,7 +393,7 @@ bool DashWidget::isMissing() const
 QStringList DashWidget::types()
 {
     return {"value", "gauge", "bar", "indicator", "graph", "stats", "table", "dtclist", "eventlog",
-            "rawmessage", "msgrate", "flags", "cells", "xy", "timeline", "histogram", "label", "compass"};
+            "rawmessage", "msgrate", "flags", "cells", "xy", "timeline", "histogram", "label", "compass", "button", "toggle"};
 }
 
 QString DashWidget::typeName(const QString &type)
@@ -415,6 +416,8 @@ QString DashWidget::typeName(const QString &type)
     if (type == "histogram") return tr("Histogram");
     if (type == "label") return tr("Label");
     if (type == "compass") return tr("Compass");
+    if (type == "button") return tr("Button");
+    if (type == "toggle") return tr("Toggle");
     return type;
 }
 
@@ -437,6 +440,8 @@ QSize DashWidget::defaultSize(const QString &type)
     if (type == "histogram") return QSize(4, 3);
     if (type == "label") return QSize(4, 1);
     if (type == "compass") return QSize(3, 3);
+    if (type == "button") return QSize(3, 2);
+    if (type == "toggle") return QSize(3, 2);
     return QSize(3, 2);
 }
 
@@ -474,6 +479,8 @@ DashWidget *DashWidget::create(const DashWidgetConfig &config, SignalHub *hub, Q
     if (config.type == "histogram") return new HistogramWidget(config, hub, parent);
     if (config.type == "label") return new LabelWidget(config, hub, parent);
     if (config.type == "compass") return new CompassWidget(config, hub, parent);
+    if (config.type == "button") return new ButtonWidget(config, hub, parent);
+    if (config.type == "toggle") return new ToggleWidget(config, hub, parent);
     //value, and unknown types (from a newer version) so the file keeps them on save
     return new ValueWidget(config, hub, parent);
 }

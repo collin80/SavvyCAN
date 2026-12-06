@@ -11,6 +11,7 @@
 #include "dashlayout.h"
 #include "signalhub.h" //TriggerHit
 #include "dtctracker.h"
+#include "dashsender.h"
 
 class QAction;
 class QLabel;
@@ -20,6 +21,7 @@ class DashboardCanvas;
 class DashWidget;
 class SignalHub;
 class SignalTree;
+class ControlWidget;
 
 //The Dashboard menu's window: DBC signals as values, gauges, bars, lamps, graphs, statistics and tables laid out on
 //pages, saved to and opened from .sdash files. Knows nothing about MainWindow: frames come in through
@@ -90,6 +92,19 @@ public:
     void setLoggingCallback(std::function<bool(bool start, const QString &path)> callback) { loggingCallback = std::move(callback); }
     //a DTC list's "Clear Codes in ECU...": opens the OBD-II Poller's clear dialog (the dashboard never sends)
     void setClearCodesCallback(std::function<void(int bus, quint32 ecu, bool uds)> callback) { clearCodesCallback = std::move(callback); }
+    //controls that send frames (button, toggle): MainWindow gives the function that sends and the check of whether a
+    //bus can send (connected, not listen-only). Nothing is sent while the controls are disarmed.
+    void setSendCallback(DashSender::SendFunction callback) { sender->setSendFunction(std::move(callback)); }
+    void setBusCheck(DashSender::BusCheck check) { sender->setBusCheck(std::move(check)); }
+    void setConfirmCallback(DashSender::ConfirmFunction callback) { sender->setConfirmFunction(std::move(callback)); }
+    DashSender *controlSender() const { return sender; }
+    QList<ControlWidget *> controls() const; //on every page
+    //Arm Controls: refused (false, armProblem() says why) in edit mode, log review, paused, with no controls, or
+    //with nothing to send through. Disarming lets go of held buttons first.
+    bool setControlsArmed(bool on, const QString &reason = QString());
+    bool controlsArmed() const { return sender->isArmed(); }
+    QString armProblem() const { return armError; }
+    QString armedText() const; //the bar shown while armed: the buses frames go out on
     int alertCount() const { return openAlerts.size(); } //alerts shown and not acknowledged
     QString alertText() const; //the banner's text
 
@@ -139,6 +154,8 @@ public slots:
     void receivedFrames(const QVector<CommFrame> &frames, qint64 offsetUs = 0);
     //another window's time cursor: the frame list's double-click, a graph window's click (seconds of frame time)
     void gotCenterTimeID(uint32_t id, double seconds);
+    //CANConManager::connectionStatusUpdated: a control's bus that can no longer send disarms the controls
+    void connectionsChanged();
 
 signals:
     //a click on one of the dashboard's graphs, for the frame list and other windows to follow
@@ -176,11 +193,15 @@ private:
     void triggerFired(const TriggerHit &hit);
     void updateAlertBanner();
     void writeSnapshot(const QString &path, const TriggerHit &hit);
+    void disarm(const QString &reason);
+    void controlsArmedChanged(bool armed);
 
     const QVector<CommFrame> *modelFrames;
     DBCHandler *dbcHandler;
     int numBuses;
     SignalHub *hub;
+    DashSender *sender;
+    QString armError; //why the last Arm Controls was refused
     DashLayout layout; //file-level settings this version doesn't know are kept here and written back
     QString filePath;
     bool dirty = false;
@@ -209,6 +230,9 @@ private:
     QWidget *alertBanner;
     QLabel *alertLabel;
     QAction *pauseAction;
+    QAction *armAction;
+    QWidget *armedBanner;
+    QLabel *armedLabel;
     QAction *editAction;
     QAction *signalsAction;
     QAction *fullScreenAction;

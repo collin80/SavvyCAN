@@ -529,3 +529,9 @@ int rowsUsed(const QList<DashWidgetConfig> &widgets)
     return rows;
 }
 }
+
+void DashWidgetConfig::setReleaseValue(const QString &v)
+{
+    if (v.trimmed().isEmpty()) extra.remove("releaseValue");
+    else extra["releaseValue"] = v.trimmed();
+}

@@ -1279,3 +1279,14 @@ void SignalHub::checkMissingTriggers(qint64 frameUs)
         stepTrigger(t, missing, frameUs, detail);
     }
 }
+
+void SignalHub::addControlEvent(const QString &text, const QString &severity, quint32 id)
+{
+    ControlEvent event;
+    event.timeUs = newestFrameUs;
+    event.text = text;
+    event.severity = severity;
+    event.id = id;
+    controlLog.append(event);
+    if (controlLog.size() > MaxHits) controlLog.removeFirst();
+}

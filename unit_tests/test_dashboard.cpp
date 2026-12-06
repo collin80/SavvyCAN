@@ -19,6 +19,8 @@
 #include "dashboard/dashre.h"
 #include "dashboard/dashanalysis.h"
 #include "dashboard/dashextras.h"
+#include "dashboard/dashcontrols.h"
+#include "dashboard/dashsender.h"
 #include "dashboard/messagepickerdialog.h"
 #include "bus_protocols/dtc_decode.h"
 #include <QSignalSpy>
@@ -201,6 +203,18 @@ private slots:
     void testDtcJ1939Tracker();
     void testDtcJ1939List();
     void testDtcClearCodes();
+
+    //phase 7b: controls that send frames
+    void testControlSettings();
+    void testSenderBuildsFrames();
+    void testSenderRefuses();
+    void testSenderRateLimits();
+    void testSenderEventLog();
+    void testButtonWidget();
+    void testToggleWidget();
+    void testControlArming();
+    void testControlDialog();
+    void testScreenshotControls();
 
 private:
     void loadTestDbc(int bus = -1);
@@ -5738,6 +5752,716 @@ void TestDashboard::testDtcClearCodes()
     QCOMPARE(asked.size(), 2);
     QCOMPARE(asked[0], std::make_tuple(0, 0x7E8u, false));
     QCOMPARE(asked[1], std::make_tuple(0, 0x7E9u, true));
+}
+
+// ---------- phase 7b: controls that send frames ----------
+
+static const char *controlDbc = R"(VERSION ""
+
+BU_: ECU
+
+BO_ 1024 FDMSG: 10 ECU
+ SG_ Mode : 0|8@1+ (1,0) [0|255] "" Vector__XXX
+ SG_ Level : 72|8@1+ (1,0) [0|255] "%" Vector__XXX
+
+BO_ 2566844672 EXTMSG: 8 ECU
+ SG_ Speed : 0|8@1+ (1,0) [0|255] "km/h" Vector__XXX
+
+BA_DEF_ SG_ "GenSigStartValue" INT 0 1000;
+BA_DEF_DEF_ "GenSigStartValue" 0;
+BA_ "GenSigStartValue" SG_ 1024 Mode 7;
+)";
+
+static QString loadControlDbc(DBCHandler *dbc, QTemporaryDir &dir)
+{
+    const QString path = dir.filePath("dash_controls.dbc");
+    QFile file(path);
+    if (!file.open(QIODevice::WriteOnly)) return QString();
+    file.write(controlDbc);
+    file.close();
+    DBCFile *loaded = dbc->loadDBCFile(path);
+    return loaded ? loaded->getFilename() : QString();
+}
+
+void TestDashboard::testControlSettings()
+{
+    DashWidgetConfig cfg;
+    cfg.type = "button";
+    QVERIFY(cfg.isControl());
+    QCOMPARE(cfg.pressValue(), QString("1"));
+    QCOMPARE(cfg.releaseValue(), QString());
+    QCOMPARE(cfg.onValue(), QString("1"));
+    QCOMPARE(cfg.offValue(), QString("0"));
+    QVERIFY(cfg.confirmSend());
+    QVERIFY(cfg.showControlEvents());
+
+    cfg.signalRefs = {ref("ENGINE", "Gear", 1)};
+    cfg.setPressValue(" Drive ");
+    cfg.setReleaseValue("Park");
+    cfg.setConfirmSend(false);
+    DashWidgetConfig back = DashWidgetConfig::fromJson(cfg.toJson());
+    QCOMPARE(back.type, QString("button"));
+    QCOMPARE(back.pressValue(), QString("Drive"));
+    QCOMPARE(back.releaseValue(), QString("Park"));
+    QVERIFY(!back.confirmSend());
+    QCOMPARE(back.signalRefs.first().bus, 1);
+    back.setReleaseValue("  ");
+    QVERIFY(!back.extra.contains("releaseValue"));
+
+    DashWidgetConfig toggle;
+    toggle.type = "toggle";
+    toggle.setOnValue("Reverse");
+    toggle.setOffValue("Park");
+    back = DashWidgetConfig::fromJson(toggle.toJson());
+    QCOMPARE(back.onValue(), QString("Reverse"));
+    QCOMPARE(back.offValue(), QString("Park"));
+    QVERIFY(DashWidget::types().contains("button") && DashWidget::types().contains("toggle"));
+    QCOMPARE(DashWidget::typeName("toggle"), QString("Toggle"));
+
+    //the armed state is never saved: nothing in the file says "armed"
+    DashLayout layout = DashLayout::blank();
+    layout.pages[0].widgets = {cfg, toggle};
+    QVERIFY(!QString::fromUtf8(layout.toJson()).contains("armed"));
+}
+
+void TestDashboard::testSenderBuildsFrames()
+{
+    const QString file2 = loadControlDbc(dbc, dir);
+    QVERIFY(!file2.isEmpty());
+    SignalHub hub(dbc);
+    DashSender sender(&hub, dbc);
+    QList<CommFrame> sent;
+    sender.setSendFunction([&](const CommFrame &f, QString *) { sent.append(f); return true; });
+    sender.setArmed(true);
+
+    ControlSend req;
+    req.control = "a";
+    req.name = "Gear button";
+    req.ref = ref("ENGINE", "Gear", 0);
+    req.valueText = "drive"; //value names ignore case
+    ControlFrame r = sender.send(req);
+    QVERIFY2(r.ok, qPrintable(r.error));
+    QCOMPARE(sent.size(), 1);
+    QCOMPARE(sent[0].frameId(), 256u);
+    QCOMPARE(sent[0].getBus(), 0);
+    QVERIFY(!sent[0].hasExtendedFrameFormat());
+    QVERIFY(!sent[0].hasFlexibleDataRateFormat());
+    QCOMPARE(sent[0].payload().toHex(), QByteArray("0000030000000000"));
+    QCOMPARE(r.valueShown, QString("Drive"));
+    QCOMPARE(r.base, QString("zeros"));
+
+    //once the message has been seen on that bus, its other signals keep that frame's bytes
+    hub.addMessage(MessageRef::of(256, 0));
+    frames = {engine(4000, 1, 1000)};
+    hub.processFrames(frames, 0, 1);
+    req.valueText = "2";
+    r = sender.build(req);
+    QVERIFY(r.ok);
+    QCOMPARE(r.frame.payload().toHex(), QByteArray("a00f028200000000"));
+    QCOMPARE(r.base, QString("the last frame seen"));
+    QCOMPARE(sender.baseText(req.ref), QString("the last frame seen"));
+    req.ref.bus = 1; //not seen on bus 1
+    QCOMPARE(sender.build(req).base, QString("zeros"));
+    QCOMPARE(sender.build(req).frame.payload().toHex(), QByteArray("0000020000000000"));
+    QCOMPARE(sender.build(req).frame.getBus(), 1);
+
+    //a number in the signal's unit
+    ControlSend rpm = req;
+    rpm.ref = ref("ENGINE", "RPM", 0);
+    rpm.valueText = "1000";
+    r = sender.build(rpm);
+    QVERIFY(r.ok);
+    QCOMPARE(r.valueShown, QString("1000 rpm"));
+    QCOMPARE(r.frame.payload().toHex(), QByteArray("a00f018200000000")); //4000 raw: unchanged from the frame seen
+
+    //outside the DBC's range: sent, with a warning; outside the bits: refused
+    ControlSend gear = req;
+    gear.ref = ref("ENGINE", "Gear", 0);
+    gear.valueText = "9";
+    r = sender.build(gear);
+    QVERIFY(r.ok);
+    QVERIFY2(r.warning.contains("0 to 5"), qPrintable(r.warning));
+    gear.valueText = "300";
+    r = sender.build(gear);
+    QVERIFY(!r.ok);
+    QVERIFY2(r.error.contains("0 to 255"), qPrintable(r.error));
+    gear.valueText = "Fast";
+    r = sender.build(gear);
+    QVERIFY(!r.ok);
+    QVERIFY2(r.error.contains("Park") && r.error.contains("Fast"), qPrintable(r.error));
+
+    //a multiplexed signal sets its multiplexor
+    ControlSend mux = req;
+    mux.ref = ref("MUXED", "SigB", 0);
+    mux.valueText = "10";
+    r = sender.build(mux);
+    QVERIFY(r.ok);
+    QCOMPARE(r.frame.payload().toHex(), QByteArray("0214000000000000"));
+
+    //CAN FD from the DBC: start values, padded to a length CAN FD has, bit rate switching
+    ControlSend fd;
+    fd.ref.file = file2;
+    fd.ref.message = "FDMSG";
+    fd.ref.signal = "Level";
+    fd.ref.bus = 0;
+    fd.valueText = "200";
+    r = sender.build(fd);
+    QVERIFY2(r.ok, qPrintable(r.error));
+    QCOMPARE(r.base, QString("the DBC's start values"));
+    QCOMPARE(r.frame.payload().toHex(), QByteArray("070000000000000000c80000"));
+    QVERIFY(r.frame.hasFlexibleDataRateFormat());
+    QVERIFY(r.frame.hasBitrateSwitch());
+
+    //an extended ID
+    ControlSend ext = fd;
+    ext.ref.message = "EXTMSG";
+    ext.ref.signal = "Speed";
+    ext.valueText = "88";
+    r = sender.build(ext);
+    QVERIFY(r.ok);
+    QCOMPARE(r.frame.frameId(), 0x18FEF100u);
+    QVERIFY(r.frame.hasExtendedFrameFormat());
+    QVERIFY(!r.frame.hasFlexibleDataRateFormat());
+    QCOMPARE(r.frame.payload().toHex(), QByteArray("5800000000000000"));
+    QCOMPARE(sender.messageFor(ext.ref), MessageRef::of(0x18FEF100u, 0));
+}
+
+void TestDashboard::testSenderRefuses()
+{
+    SignalHub hub(dbc);
+    DashSender sender(&hub, dbc);
+    ControlSend req;
+    req.control = "a";
+    req.ref = ref("ENGINE", "Gear", 0);
+    req.valueText = "1";
+    QVERIFY2(sender.problem(req.ref).contains("isn't available"), qPrintable(sender.problem(req.ref)));
+
+    QList<CommFrame> sent;
+    bool accept = true;
+    sender.setSendFunction([&](const CommFrame &f, QString *error) {
+        if (!accept)
+        {
+            *error = "Adapter busy";
+            return false;
+        }
+        sent.append(f);
+        return true;
+    });
+    QVERIFY(sender.problem(req.ref).isEmpty());
+
+    //nothing while disarmed
+    ControlFrame r = sender.send(req);
+    QVERIFY(!r.ok);
+    QVERIFY2(r.error.contains("armed"), qPrintable(r.error));
+    QVERIFY(sent.isEmpty());
+    sender.setArmed(true);
+
+    SignalRef noBus = ref("ENGINE", "Gear");
+    QVERIFY(sender.problem(noBus).contains("Choose the bus"));
+    QVERIFY(sender.problem(ref("ENGINE", "Nope", 0)).contains("isn't in the loaded DBC files"));
+    QVERIFY(sender.problem(SignalRef::derivedSignal("Power")).contains("derived"));
+    QVERIFY(!sender.messageFor(noBus).isValid());
+
+    //the bus check: listen-only, not connected ...
+    sender.setBusCheck([](int bus) { return bus == 1 ? QString("Bus 1 is listen-only.") : QString(); });
+    ControlSend other = req;
+    other.ref.bus = 1;
+    r = sender.send(other);
+    QVERIFY(!r.ok);
+    QCOMPARE(r.error, QString("Bus 1 is listen-only."));
+    QCOMPARE(sender.busProblem(1), QString("Bus 1 is listen-only."));
+    QVERIFY(sender.busProblem(0).isEmpty());
+
+    //the connection refusing it
+    accept = false;
+    r = sender.send(req);
+    QVERIFY(!r.ok);
+    QCOMPARE(r.error, QString("Adapter busy"));
+    QVERIFY(sent.isEmpty());
+    accept = true;
+    QVERIFY(sender.send(req).ok);
+    QCOMPARE(sent.size(), 1);
+
+    //nothing in the log for what wasn't sent
+    int sentEvents = 0;
+    for (const ControlEvent &e : hub.controlEvents())
+        if (e.severity == "sent") sentEvents++;
+    QCOMPARE(sentEvents, 1);
+}
+
+void TestDashboard::testSenderRateLimits()
+{
+    SignalHub hub(dbc);
+    DashSender sender(&hub, dbc);
+    int sent = 0;
+    sender.setSendFunction([&](const CommFrame &, QString *) { sent++; return true; });
+    qint64 ms = 5000;
+    sender.setClock([&]() { return ms; });
+    sender.setArmed(true);
+    ControlSend req;
+    req.ref = ref("ENGINE", "Gear", 0);
+    req.valueText = "1";
+
+    req.control = "a";
+    for (int i = 0; i < DashSender::ControlRate; i++) QVERIFY(sender.send(req).ok);
+    ControlFrame r = sender.send(req);
+    QVERIFY(!r.ok);
+    QVERIFY2(r.error.contains("10 frames a second"), qPrintable(r.error));
+    //a held button's release always goes out
+    ControlSend release = req;
+    release.release = true;
+    QVERIFY(sender.send(release).ok);
+    //another control has its own limit
+    ControlSend b = req;
+    b.control = "b";
+    QVERIFY(sender.send(b).ok);
+    //a second later the first can send again
+    ms += 1001;
+    QVERIFY(sender.send(req).ok);
+
+    //the whole dashboard: 50 a second
+    ms += 2000;
+    for (int c = 0; c < 5; c++)
+    {
+        ControlSend each = req;
+        each.control = QString("c%1").arg(c);
+        for (int i = 0; i < 10; i++) QVERIFY(sender.send(each).ok);
+    }
+    ControlSend late = req;
+    late.control = "late";
+    r = sender.send(late);
+    QVERIFY(!r.ok);
+    QVERIFY2(r.error.contains("50 frames a second"), qPrintable(r.error));
+    late.release = true;
+    QVERIFY(sender.send(late).ok);
+    QCOMPARE(sent, 10 + 1 + 1 + 1 + 50 + 1);
+}
+
+void TestDashboard::testSenderEventLog()
+{
+    SignalHub hub(dbc);
+    DashSender sender(&hub, dbc);
+    sender.setSendFunction([](const CommFrame &, QString *) { return true; });
+    QSignalSpy armed(&sender, &DashSender::armedChanged);
+    sender.setArmed(true);
+    sender.setArmed(true); //no change, no second event
+    QCOMPARE(armed.count(), 1);
+    ControlSend req;
+    req.control = "a";
+    req.name = "Gear button";
+    req.ref = ref("ENGINE", "Gear", 0);
+    req.valueText = "Reverse";
+    QVERIFY(sender.send(req).ok);
+    sender.setArmed(false, "the test ended");
+    QCOMPARE(armed.count(), 2);
+
+    const QList<ControlEvent> &events = hub.controlEvents();
+    QCOMPARE(events.size(), 3);
+    QCOMPARE(events[0].text, QString("Controls armed"));
+    QCOMPARE(events[0].severity, QString("info"));
+    QCOMPARE(events[1].text, QString("Gear button: sent Gear = Reverse in 0x100 on bus 0"));
+    QCOMPARE(events[1].severity, QString("sent"));
+    QCOMPARE(events[1].id, 256u);
+    QCOMPARE(events[2].text, QString("Controls disarmed: the test ended"));
+
+    //confirmations are remembered only until the controls are disarmed
+    sender.setArmed(true);
+    sender.markConfirmed("held");
+    QVERIFY(sender.confirmedSinceArmed("held"));
+    sender.setArmed(false);
+    QVERIFY(!sender.confirmedSinceArmed("held"));
+}
+
+void TestDashboard::testButtonWidget()
+{
+    DashboardWindow window(&frames, dbc, 2);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    QList<CommFrame> sent;
+    window.setSendCallback([&](const CommFrame &f, QString *) { sent.append(f); return true; });
+    window.setBusCheck([](int) { return QString(); });
+    QStringList asked;
+    bool answer = true;
+    window.setConfirmCallback([&](const QString &q) { asked << q; return answer; });
+
+    DashWidgetConfig cfg;
+    cfg.type = "button";
+    cfg.title = "Drive";
+    cfg.signalRefs = {ref("ENGINE", "Gear", 0)};
+    cfg.setPressValue("Drive");
+    cfg.setConfirmSend(false);
+    cfg.setRect(QRect(0, 0, 3, 2));
+    auto *button = qobject_cast<ButtonWidget *>(window.addWidget(cfg));
+    QVERIFY(button);
+    QCOMPARE(button->sender(), window.controlSender());
+    QVERIFY(!button->isMomentary());
+    QCOMPARE(button->faceText(), QString("Send Drive"));
+
+    //disarmed: nothing, and it says why
+    QTest::mouseClick(button, Qt::LeftButton, {}, button->rect().center());
+    QVERIFY(sent.isEmpty());
+    QVERIFY2(button->statusText().contains("Not armed"), qPrintable(button->statusText()));
+
+    QVERIFY(window.setControlsArmed(true));
+    QTest::mouseClick(button, Qt::LeftButton, {}, button->rect().center());
+    QCOMPARE(sent.size(), 1);
+    QCOMPARE(sent[0].payload().toHex(), QByteArray("0000030000000000"));
+    QCOMPARE(button->lastSent(), QString("Drive"));
+    QVERIFY2(button->statusText().startsWith("Sent Drive at"), qPrintable(button->statusText()));
+    //a double-click outside edit mode is two clicks, not Properties
+    QSignalSpy props(button, &DashWidget::propertiesRequested);
+    QTest::mouseDClick(button, Qt::LeftButton, {}, button->rect().center());
+    QCOMPARE(props.count(), 0);
+
+    //asking first: refused sends nothing, accepted sends
+    sent.clear();
+    DashWidgetConfig ask = button->config();
+    ask.setConfirmSend(true);
+    button->setConfig(ask);
+    answer = false;
+    button->click();
+    QVERIFY(sent.isEmpty());
+    QCOMPARE(asked.size(), 1);
+    QVERIFY2(asked[0].contains("Send Gear = Drive in 0x100 on bus 0?"), qPrintable(asked[0]));
+    QVERIFY2(asked[0].contains("zeros"), qPrintable(asked[0]));
+    answer = true;
+    button->click();
+    QCOMPARE(sent.size(), 1);
+    QCOMPARE(asked.size(), 2);
+
+    //a held button: asks once per arming, sends its value when pressed and the other when let go
+    sent.clear();
+    asked.clear();
+    DashWidgetConfig held = cfg;
+    held.title = "Reverse while held";
+    held.setPressValue("Reverse");
+    held.setReleaseValue("Park");
+    held.setConfirmSend(true);
+    held.setRect(QRect(3, 0, 3, 2));
+    auto *hold = qobject_cast<ButtonWidget *>(window.addWidget(held));
+    QVERIFY(hold && hold->isMomentary());
+    QCOMPARE(hold->faceText(), QString("Hold: Reverse"));
+    hold->press();
+    QCOMPARE(asked.size(), 1); //the press that asks doesn't send
+    QVERIFY2(asked[0].contains("while the button is held, and Park when it's let go"), qPrintable(asked[0]));
+    QVERIFY(sent.isEmpty());
+    QVERIFY(!hold->isHeld());
+    QTest::mousePress(hold, Qt::LeftButton, {}, hold->rect().center());
+    QVERIFY(hold->isHeld());
+    QCOMPARE(sent.size(), 1);
+    QCOMPARE(quint8(sent[0].payload()[2]), quint8(1));
+    QTest::mouseRelease(hold, Qt::LeftButton, {}, QPoint(-50, -50)); //let go outside: still undone
+    QVERIFY(!hold->isHeld());
+    QCOMPARE(sent.size(), 2);
+    QCOMPARE(quint8(sent[1].payload()[2]), quint8(0));
+    QCOMPARE(asked.size(), 1);
+
+    //disarming while held lets go first
+    hold->press();
+    QVERIFY(hold->isHeld());
+    window.setEditMode(true);
+    QVERIFY(!window.controlsArmed());
+    QVERIFY(!hold->isHeld());
+    QCOMPARE(sent.size(), 4);
+    QCOMPARE(quint8(sent[3].payload()[2]), quint8(0));
+    window.setEditMode(false);
+
+    //armed again: asked again
+    QVERIFY(window.setControlsArmed(true));
+    hold->press();
+    QCOMPARE(asked.size(), 2);
+    QVERIFY(!hold->isHeld());
+    QCOMPARE(sent.size(), 4);
+}
+
+void TestDashboard::testToggleWidget()
+{
+    DashboardWindow window(&frames, dbc, 2);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    QList<CommFrame> sent;
+    window.setSendCallback([&](const CommFrame &f, QString *) { sent.append(f); return true; });
+    bool answer = true;
+    window.setConfirmCallback([&](const QString &) { return answer; });
+
+    //a toggle starts with the value table's names for 0 and 1
+    auto *toggle = qobject_cast<ToggleWidget *>(window.addWidgetForSignal("toggle", ref("ENGINE", "Gear", 0)));
+    QVERIFY(toggle);
+    QCOMPARE(toggle->config().offValue(), QString("Park"));
+    QCOMPARE(toggle->config().onValue(), QString("Reverse"));
+    QCOMPARE(toggle->config().staleMs, 0);
+    QVERIFY(!toggle->hasState());
+    QCOMPARE(toggle->stateText(), QString("—"));
+
+    toggle->toggle(); //disarmed
+    QVERIFY(sent.isEmpty());
+    QVERIFY(!toggle->hasState());
+
+    QVERIFY(window.setControlsArmed(true));
+    toggle->toggle();
+    QCOMPARE(sent.size(), 1);
+    QCOMPARE(quint8(sent[0].payload()[2]), quint8(1));
+    QVERIFY(toggle->isOn());
+    QCOMPARE(toggle->stateText(), QString("Reverse"));
+    QTest::mouseClick(toggle, Qt::LeftButton, {}, toggle->rect().center());
+    QCOMPARE(sent.size(), 2);
+    QCOMPARE(quint8(sent[1].payload()[2]), quint8(0));
+    QVERIFY(!toggle->isOn());
+    QCOMPARE(toggle->stateText(), QString("Park"));
+
+    //refused at the question: stays as it was
+    answer = false;
+    toggle->toggle();
+    QCOMPARE(sent.size(), 2);
+    QVERIFY(!toggle->isOn());
+
+    //a control whose bus is "the DBC's" when the DBC has none can't send
+    window.setControlsArmed(false);
+    auto *noBus = qobject_cast<ToggleWidget *>(window.addWidgetForSignal("toggle", ref("ENGINE", "Gear")));
+    QVERIFY(noBus);
+    QCOMPARE(noBus->primarySignal().bus, -1);
+    QVERIFY2(noBus->blockedText().contains("Choose the bus"), qPrintable(noBus->blockedText()));
+    //with a DBC on bus 1, it starts on bus 1
+    dbc->removeAllFiles();
+    loadTestDbc(1);
+    auto *onBus = qobject_cast<ToggleWidget *>(window.addWidgetForSignal("toggle", ref("ENGINE", "Gear")));
+    QVERIFY(onBus);
+    QCOMPARE(onBus->primarySignal().bus, 1);
+}
+
+void TestDashboard::testControlArming()
+{
+    {
+        DashboardWindow bare(&frames, dbc, 1);
+        QVERIFY(!bare.setControlsArmed(true));
+        QVERIFY2(bare.armProblem().contains("no buttons or toggles"), qPrintable(bare.armProblem()));
+        DashWidgetConfig t;
+        t.type = "toggle";
+        t.signalRefs = {ref("ENGINE", "Gear", 0)};
+        bare.addWidget(t);
+        QVERIFY(!bare.setControlsArmed(true)); //no send callback
+        QVERIFY2(bare.armProblem().contains("isn't available"), qPrintable(bare.armProblem()));
+        QVERIFY(bare.statusText().contains("Controls not armed"));
+    }
+
+    frames = {engine(4000, 1, 1000)};
+    DashboardWindow window(&frames, dbc, 2);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    QString busProblem;
+    window.setSendCallback([](const CommFrame &, QString *) { return true; });
+    window.setBusCheck([&](int) { return busProblem; });
+    window.setConfirmCallback([](const QString &) { return true; });
+    DashWidgetConfig t;
+    t.type = "toggle";
+    t.signalRefs = {ref("ENGINE", "Gear", 0)};
+    t.setConfirmSend(false);
+    t.setRect(QRect(0, 0, 3, 2));
+    auto *toggle = qobject_cast<ToggleWidget *>(window.addWidget(t));
+    QVERIFY(toggle);
+    window.addEventLog();
+    auto lastEvent = [&]() { return window.signalHub()->controlEvents().last().text; };
+
+    QVERIFY(window.setControlsArmed(true));
+    QVERIFY(window.controlsArmed());
+    QCOMPARE(window.armedText(), QString("Controls armed: clicking a button or toggle sends a frame on bus 0."));
+    DashWidgetConfig t1 = t;
+    t1.signalRefs = {ref("ENGINE", "Gear", 1)};
+    t1.setRect(QRect(3, 0, 3, 2));
+    window.addWidget(t1);
+    QVERIFY(window.armedText().contains("on buses 0, 1"));
+
+    //the frame seen in the list: the toggle keeps its other bytes
+    toggle->toggle();
+    QVERIFY2(toggle->lastError().isEmpty(), qPrintable(toggle->lastError()));
+    QCOMPARE(window.controlSender()->baseText(toggle->primarySignal()), QString("the last frame seen"));
+
+    //everything that disarms
+    window.setEditMode(true);
+    QVERIFY(!window.controlsArmed());
+    QCOMPARE(lastEvent(), QString("Controls disarmed: edit mode"));
+    QVERIFY(!window.setControlsArmed(true));
+    QVERIFY(window.armProblem().contains("Edit Layout"));
+    window.setEditMode(false);
+
+    QVERIFY(window.setControlsArmed(true));
+    window.setPaused(true);
+    QVERIFY(!window.controlsArmed());
+    QCOMPARE(lastEvent(), QString("Controls disarmed: paused"));
+    QVERIFY(!window.setControlsArmed(true));
+    QVERIFY(window.armProblem().contains("unpause"));
+    window.setPaused(false);
+
+    QVERIFY(window.setControlsArmed(true));
+    window.reviewAt(0.001);
+    QVERIFY(!window.controlsArmed());
+    QCOMPARE(lastEvent(), QString("Controls disarmed: log review"));
+    QVERIFY(!window.setControlsArmed(true));
+    QVERIFY(window.armProblem().contains("Live"));
+    window.endReview();
+
+    QVERIFY(window.setControlsArmed(true));
+    DashWidgetConfig changed = toggle->config();
+    changed.setOnValue("Drive");
+    toggle = qobject_cast<ToggleWidget *>(window.applyConfig(toggle, changed));
+    QVERIFY(toggle);
+    QVERIFY(!window.controlsArmed());
+    QCOMPARE(lastEvent(), QString("Controls disarmed: a control was changed"));
+
+    QVERIFY(window.setControlsArmed(true));
+    busProblem = "Bus 0 is listen-only.";
+    QVERIFY(toggle->blockedText().contains("listen-only"));
+    window.connectionsChanged();
+    QVERIFY(!window.controlsArmed());
+    QCOMPARE(lastEvent(), QString("Controls disarmed: Bus 0 is listen-only."));
+    busProblem.clear();
+    window.connectionsChanged(); //disarmed already: nothing more
+    QCOMPARE(lastEvent(), QString("Controls disarmed: Bus 0 is listen-only."));
+
+    QVERIFY(window.setControlsArmed(true));
+    window.hide();
+    QVERIFY(!window.controlsArmed());
+    QCOMPARE(lastEvent(), QString("Controls disarmed: the window closed"));
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+
+    QVERIFY(window.setControlsArmed(true));
+    QVERIFY(window.setControlsArmed(false, "Disarm clicked"));
+    QCOMPARE(lastEvent(), QString("Controls disarmed: Disarm clicked"));
+
+    //the event log lists the controls' events
+    auto *log = qobject_cast<EventLogWidget *>(window.canvas()->dashWidgets().at(1));
+    QVERIFY(log);
+    bool sentListed = false;
+    for (const EventLogWidget::Item &item : log->items())
+        if (item.severity == "sent" && item.text.contains("sent Gear = 1 in 0x100 on bus 0")) sentListed = true;
+    QVERIFY(sentListed);
+
+    QVERIFY(window.setControlsArmed(true));
+    window.setDashLayout(DashLayout::blank());
+    QVERIFY(!window.controlsArmed());
+    QCOMPARE(lastEvent(), QString("Controls disarmed: another dashboard was opened"));
+    QVERIFY(window.controls().isEmpty());
+}
+
+void TestDashboard::testControlDialog()
+{
+    SignalHub hub(dbc);
+    DashWidgetConfig cfg;
+    cfg.type = "button";
+    cfg.signalRefs = {ref("ENGINE", "Gear")};
+    {
+        DashWidgetDialog dialog(cfg, dbc, &hub, 2, 12);
+        QVERIFY(dialog.isRowShown("pressValue"));
+        QVERIFY(dialog.isRowShown("releaseValue"));
+        QVERIFY(dialog.isRowShown("confirm"));
+        QVERIFY(dialog.isRowShown("otherSignals"));
+        QVERIFY(dialog.isRowShown("bus"));
+        QVERIFY(!dialog.isRowShown("onValue"));
+        QVERIFY(!dialog.isRowShown("zones"));
+        QVERIFY(!dialog.isRowShown("stale"));
+        QVERIFY2(dialog.errorText().contains("Choose the bus"), qPrintable(dialog.errorText()));
+        dialog.setType("toggle");
+        QVERIFY(dialog.isRowShown("onValue"));
+        QVERIFY(dialog.isRowShown("offValue"));
+        QVERIFY(!dialog.isRowShown("pressValue"));
+        QVERIFY(dialog.isRowShown("decimals"));
+        dialog.setType("eventlog");
+        QVERIFY(dialog.isRowShown("controlEvents"));
+        QVERIFY(!dialog.isRowShown("confirm"));
+    }
+
+    cfg.signalRefs = {ref("ENGINE", "Gear", 0)};
+    cfg.setPressValue("Drive");
+    cfg.setReleaseValue("Park");
+    cfg.setConfirmSend(false);
+    {
+        DashWidgetDialog dialog(cfg, dbc, &hub, 2, 12);
+        QVERIFY2(dialog.errorText().isEmpty(), qPrintable(dialog.errorText()));
+        QVERIFY2(dialog.otherSignalsText().contains("zeros"), qPrintable(dialog.otherSignalsText()));
+        const DashWidgetConfig out = dialog.config();
+        QCOMPARE(out.pressValue(), QString("Drive"));
+        QCOMPARE(out.releaseValue(), QString("Park"));
+        QVERIFY(!out.confirmSend());
+        QCOMPARE(out.signalRefs.first().bus, 0);
+    }
+
+    //values the signal can't hold
+    cfg.setPressValue("300");
+    {
+        DashWidgetDialog dialog(cfg, dbc, &hub, 2, 12);
+        QVERIFY2(dialog.errorText().contains("0 to 255"), qPrintable(dialog.errorText()));
+    }
+    cfg.setPressValue("1");
+    cfg.setReleaseValue("Sideways");
+    {
+        DashWidgetDialog dialog(cfg, dbc, &hub, 2, 12);
+        QVERIFY2(dialog.errorText().contains("Sideways"), qPrintable(dialog.errorText()));
+    }
+    cfg.setPressValue("");
+    cfg.setReleaseValue("");
+    {
+        DashWidgetDialog dialog(cfg, dbc, &hub, 2, 12);
+        QVERIFY2(dialog.errorText().contains("Fill in"), qPrintable(dialog.errorText()));
+    }
+    cfg.setPressValue("1");
+    cfg.signalRefs = {SignalRef::derivedSignal("Power")};
+    {
+        DashWidgetDialog dialog(cfg, dbc, &hub, 2, 12);
+        QVERIFY2(dialog.errorText().contains("derived"), qPrintable(dialog.errorText()));
+    }
+}
+
+void TestDashboard::testScreenshotControls()
+{
+    frames.clear();
+    DashboardWindow window(&frames, dbc, 1);
+    window.resize(1000, 460);
+    window.renamePage(0, "Bench controls");
+    window.setSendCallback([](const CommFrame &, QString *) { return true; });
+    window.setBusCheck([](int) { return QString(); });
+    window.setConfirmCallback([](const QString &) { return true; });
+    DashWidgetConfig drive;
+    drive.type = "button";
+    drive.title = "Drive";
+    drive.signalRefs = {ref("ENGINE", "Gear", 0)};
+    drive.setPressValue("Drive");
+    drive.setRect(QRect(0, 0, 3, 2));
+    auto *driveButton = qobject_cast<ButtonWidget *>(window.addWidget(drive));
+    DashWidgetConfig held = drive;
+    held.title = "Reverse while held";
+    held.setPressValue("Reverse");
+    held.setReleaseValue("Park");
+    held.setRect(QRect(3, 0, 3, 2));
+    window.addWidget(held);
+    DashWidgetConfig gear;
+    gear.type = "toggle";
+    gear.title = "Park / Reverse";
+    gear.signalRefs = {ref("ENGINE", "Gear", 0)};
+    gear.setOnValue("Reverse");
+    gear.setOffValue("Park");
+    gear.setRect(QRect(6, 0, 3, 2));
+    auto *toggle = qobject_cast<ToggleWidget *>(window.addWidget(gear));
+    DashWidgetConfig value;
+    value.type = "value";
+    value.signalRefs = {ref("ENGINE", "Gear")};
+    value.setRect(QRect(9, 0, 3, 2));
+    window.addWidget(value);
+    DashWidgetConfig log;
+    log.type = "eventlog";
+    log.setRect(QRect(0, 2, 12, 3));
+    window.addWidget(log);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    frames << engine(3200, 0, 1000);
+    window.updatedFrames(1);
+    QVERIFY(window.setControlsArmed(true));
+    QVERIFY(driveButton && toggle);
+    driveButton->click();
+    toggle->toggle();
+    QTest::qWait(100);
+    const QString shots = qEnvironmentVariable("SAVVYCAN_SCREENSHOTS");
+    if (!shots.isEmpty()) window.grab().save(shots + "/dashboard-controls.png");
 }
 
 QTEST_MAIN(TestDashboard)

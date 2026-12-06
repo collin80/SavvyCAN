@@ -54,6 +54,7 @@ public:
     void setType(const QString &type);
     void setOccupied(const QList<QRect> &cells) { occupied = cells; } //other widgets on the page
     QString errorText() const;
+    QString otherSignalsText() const; //controls: where the message's other signals come from
     bool isRowShown(const QString &setting) const; //for tests: "range", "sweep", "orientation", "lit", ...
     DashZoneEditor *zoneEditor() const { return zoneEdit; }
     QList<SignalRef> graphSignalList() const;
@@ -140,6 +141,10 @@ private:
     QComboBox *dtcSourceBox;
     QCheckBox *triggerEventsCheck;
     QCheckBox *dtcEventsCheck;
+    QCheckBox *controlEventsCheck;
+    QLineEdit *pressEdit, *releaseEdit, *onEdit, *offEdit; //button and toggle values
+    QCheckBox *confirmCheck;
+    QLabel *otherSignalsLabel;
     DashZoneEditor *zoneEdit;
     QLabel *zoneHint;
     QSpinBox *staleSpin;

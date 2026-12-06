@@ -74,6 +74,22 @@ struct DashWidgetConfig
     void setShowTriggerEvents(bool on) { extra["triggerEvents"] = on; }
     bool showDtcEvents() const { return extra.value("dtcEvents").toBool(true); }
     void setShowDtcEvents(bool on) { extra["dtcEvents"] = on; }
+    bool showControlEvents() const { return extra.value("controlEvents").toBool(true); } //frames sent, arming
+    void setShowControlEvents(bool on) { extra["controlEvents"] = on; }
+    //controls (button, toggle): the values they send, as a number ("12.5") or a value-table name ("On"). A button
+    //sends pressValue on a click; with a releaseValue it sends pressValue while held and releaseValue on release.
+    //A toggle sends onValue and offValue in turn. confirmSend: ask before each send (a held button: once per arming).
+    QString pressValue() const { return extra.value("pressValue").toString("1"); }
+    void setPressValue(const QString &v) { extra["pressValue"] = v.trimmed(); }
+    QString releaseValue() const { return extra.value("releaseValue").toString(); }
+    void setReleaseValue(const QString &v);
+    QString onValue() const { return extra.value("onValue").toString("1"); }
+    void setOnValue(const QString &v) { extra["onValue"] = v.trimmed(); }
+    QString offValue() const { return extra.value("offValue").toString("0"); }
+    void setOffValue(const QString &v) { extra["offValue"] = v.trimmed(); }
+    bool confirmSend() const { return extra.value("confirm").toBool(true); }
+    void setConfirmSend(bool on) { extra["confirm"] = on; }
+    bool isControl() const { return type == "button" || type == "toggle"; }
     int windowSeconds() const
     {
         const int fallback = type == "stats" || type == "histogram" ? 60 : type == "msgrate" || type == "xy" ? 10 : 30;

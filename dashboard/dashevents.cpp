@@ -9,6 +9,7 @@ QColor dashSeverityColour(const QString &severity)
     if (severity == "warning") return QColor(0xe8, 0xa2, 0x20);
     if (severity == "info") return QColor(0x1f, 0x77, 0xd4);
     if (severity == "dtc") return QColor(0xc8, 0x6a, 0x1a);
+    if (severity == "sent") return QColor(0x8e, 0x44, 0xad); //a frame the controls sent
     return QColor(0x80, 0x80, 0x80); //a DTC cleared
 }
 
@@ -59,6 +60,18 @@ QList<EventLogWidget::Item> EventLogWidget::items() const
             list.append(item);
         }
     }
+    if (cfg.showControlEvents())
+    {
+        for (const ControlEvent &event : hub->controlEvents())
+        {
+            Item item;
+            item.timeUs = event.timeUs;
+            item.id = event.id;
+            item.severity = event.severity;
+            item.text = event.text;
+            list.append(item);
+        }
+    }
     if (cfg.showDtcEvents())
     {
         for (const DtcEvent &event : hub->dtcTracker().events())
@@ -105,7 +118,7 @@ void EventLogWidget::paintEvent(QPaintEvent *event)
     {
         p.setPen(dimColour());
         p.drawText(area, Qt::AlignCenter | Qt::TextWordWrap,
-                   tr("Nothing yet. Triggers acting, and DTCs appearing and going, show here."));
+                   tr("Nothing yet. Triggers acting, DTCs appearing and going, and frames the controls send show here."));
         return;
     }
     const int timeW = fm.horizontalAdvance("99999.999 s") + 10;
@@ -154,6 +167,11 @@ QString EventLogWidget::tooltipText() const
     lines << "<b>" + tr("Event log").toHtmlEscaped() + "</b>";
     if (hub) lines << tr("%n trigger hit(s)", nullptr, int(hub->triggerHits().size()));
     if (hub && cfg.showDtcEvents()) lines << tr("%n DTC event(s)", nullptr, int(hub->dtcTracker().events().size()));
+    if (hub && cfg.showControlEvents())
+    {
+        const int n = int(hub->controlEvents().size());
+        lines << (n == 1 ? tr("1 control event") : tr("%1 control events").arg(n));
+    }
     lines << tr("Click an entry to see the log at that moment.");
     return lines.join("<br>");
 }

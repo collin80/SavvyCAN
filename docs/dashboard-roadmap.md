@@ -29,7 +29,7 @@ playback graph fix.
 | 6a: raw message, message rate and bit flags widgets; "message missing" trigger | Merged: #33 → `3f28a31` (2026-12-05). 110/110 under ASan/UBSan; Fork Build CI passed (Linux, Windows, unit tests). Not yet tried with a live bus |
 | 6b: cell grid, XY plot, state timeline, histogram | Merged: #34 → `2e49396` (2026-12-05). 119/119 under ASan/UBSan; Fork Build CI passed (Linux, Windows, unit tests). Not yet tried with a live bus |
 | 6c: label, sparkline, several needles, compass | Merged: #35 → `1531618` (2026-12-05). 125/125 under ASan/UBSan; Fork Build CI passed (Linux, Windows, unit tests). Not yet tried with a live bus |
-| 7: controls that send frames | Decided 2026-12-06 (question 10): build it as 7a (DBC signal encoder), 7b (arming, sender, buttons and toggles) and 7c (sliders, number boxes, keep-alive), CAN and CAN FD. 7a built on `dbc-signal-encoder` (2026-12-06, from `fork-ci` `22def27`): `TestDbcEncode` 17 under ASan/UBSan, with two decoder fixes and a loader fix. 7b and 7c not started |
+| 7: controls that send frames | Decided 2026-12-06 (question 10): build it as 7a (DBC signal encoder), 7b (arming, sender, buttons and toggles) and 7c (sliders, number boxes, keep-alive), CAN and CAN FD. 7a merged: #39 → `a9d26b1` (2026-12-06), `TestDbcEncode` 17, with two decoder fixes and a loader fix; Fork Build CI passed. 7b built on `dashboard-phase7b-controls` (2026-12-06, from `a9d26b1`): `TestDashboard` 140 under ASan/UBSan; not yet tried on a bus. 7c not started |
 
 ---
 
@@ -703,7 +703,7 @@ Rules for all of phase 7:
 - A bus that is listen-only, or not open, refuses to send, and the control says why.
 - Triggers still can't send frames. "When X, send Y" would be a later, separately designed step, if ever.
 
-#### 7a: DBC signal encoder (`dbc-signal-encoder`)
+#### 7a: DBC signal encoder (`dbc-signal-encoder`, merged 2026-12-06 as #39)
 
 SavvyCAN decodes signals but can't write them into a payload. The encoder is the exact inverse of
 `DBC_SIGNAL::processAsDouble` and `Utility::processIntegerSignal`, so a value encoded then decoded comes back the
@@ -780,6 +780,43 @@ same (to the signal's resolution).
 - Tests: frames built from the last seen frame and from start values, the rate limits, arming and every way of
   disarming, refusal on a listen-only bus and with no connection, confirmations, the event log lines, FD frames,
   save and reload; a fake connection collects what's sent, so nothing reaches a bus.
+
+**As built (2026-12-06):**
+
+- `dashboard/dashsender.*` (`DashSender`, one per window): `build()` (a frame, without sending), `send()` (armed,
+  `problem()`, rate limits, build, the window's send function, an event), `problem()` (no bus, a derived or text
+  signal, not in the DBC, no send function, the bus check), `busProblem()`, `messageFor()` (the message whose last
+  frame the other signals come from), `baseText()`, `confirm()` with "asked since armed" for held buttons. Values
+  are a value-table name (case ignored) or a number (C locale, then the system's). The frame: ID, extended, bus,
+  CAN FD when the DBC says so or the payload is over 8 bytes (padded to 12, 16, 20, 24, 32, 48 or 64), BRS from the
+  DBC. Start values use the file's `GenSigStartValue` default when a signal has none of its own.
+- Rate limits over the last second: 10 per control, 50 for the dashboard. A held button's release passes both.
+- `SignalHub::addControlEvent` / `controlEvents()` (the last 1000, at the newest frame's time): "Controls armed",
+  "Gear button: sent Gear = Reverse in 0x100 on bus 0", "Controls disarmed: edit mode". The event log lists them
+  (purple for "sent"), on by default, with a "Frames the controls send, and arming" box in Properties.
+- `dashboard/dashcontrols.*`: `ControlWidget` (the sender, watching the message through the hub's raw message
+  subscriptions so the last frame is known, `blockedText()`, `statusText()`, `sendValue()`, the confirmation text
+  with the frame's ID and where the other signals come from), `ButtonWidget` (`button`: `click()` once, or `press()`
+  / `release()` when it has a release value; let go outside the widget still sends the release) and
+  `ToggleWidget` (`toggle`: the value it last sent and the value on the bus). A double-click outside edit mode
+  doesn't open Properties.
+- Confirmations: on by default; a click or toggle asks every time, a held button once per arming (the press that
+  asks doesn't send). Refused: nothing sent, the toggle stays as it was.
+- The window: **Arm Controls** in the toolbar (enabled with a control on any page), a red bar with the buses and a
+  **Disarm** button. `setControlsArmed()` refuses in edit mode, log review, paused, with no controls or no send
+  function, and says why in the status line. Disarmed by: edit mode, hiding the window, `setDashLayout` (New, Open),
+  pause, log review (including the frame list's double-click), changing a control, deleting the last control,
+  `connectionsChanged()` when a control's bus can't send. Held buttons send their release first.
+- Adding a button or toggle: the bus starts as the DBC file's (a control needs a bus of its own; Properties refuses
+  "Same as its DBC file"), not stale-tagged, a toggle takes the value table's names for 0 and 1, and Properties
+  opens. Properties checks each value with the encoder ("300 is outside what Gear can hold in 8 bits (0 to 255)").
+- MainWindow: the send function is `CANConManager::sendFrame`; the bus check says "No connection has bus 2", "The
+  connection for bus 1 isn't connected", "Bus 1 is turned off in the connection settings" or "Bus 1 is
+  listen-only"; `connectionStatusUpdated` calls `connectionsChanged()`.
+- Tests: `TestDashboard` 140 (10 more): settings and the file, frames from zeros, the last frame seen and start
+  values, multiplexed, CAN FD and extended IDs, refusals, rate limits, the event log, the button (click, confirm,
+  held, let go outside, disarm while held, asked again after re-arming), the toggle, arming and every way of
+  disarming, the properties dialog, and a screenshot (`dashboard-controls.png`).
 
 #### 7c: sliders, number boxes and keep-alive (`dashboard-phase7c-values`)
 
@@ -871,7 +908,7 @@ In order:
    log or a test log made on the CAN bench.
 3. **Phase 6 (merged):** try the widgets on a live bus (press buttons with a Raw Message open, pull an ECU's fuse
    with a Message Rate open, watch a pack's cells on a Cell Grid).
-4. **Phase 7 (decided):** 7a, the DBC signal encoder (built), then 7b and 7c. Hardware tests can run alongside: 7a sends
+4. **Phase 7 (decided):** 7a (encoder) merged, 7b (arming, buttons, toggles) built, then 7c. Hardware tests can run alongside: 7a sends
    nothing.
 5. **Tidy up:** delete the merged branches of phases 1 to 6 (`dashboard-phase1` to `dashboard-phase6c-polish`,
    `obd2-dtc-polling`, `obd2-uds-dtcs`, `obd2-dtc-clear`; GitHub and local) and their worktrees.

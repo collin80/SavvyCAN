@@ -30,7 +30,8 @@ README notice again (`e56f5a3`); they stay on `fork-ci` only.
 | Signal dashboard, phase 6c: label widget, sparkline under a value, up to three needles on a gauge, compass | `dashboard-phase6c-polish`, merged as `1531618` (#35) | not offered yet |
 | Signal dashboard, phase 5e: J1939 DM1/DM2 and KWP2000 (18) trouble codes in the DTC list, with the J1939 transport protocol and a stale DM1 | `dashboard-phase5e-j1939-kwp`, merged as `036f652` (#36) | not offered yet |
 | OBD-II Poller clears trouble codes (dashboard phase 5f): Clear Codes in ECU... sends Mode 04 or UDS 14 FF FF FF to one ECU after a confirmation; the dashboard's DTC list opens it for a code's ECU | `obd2-dtc-clear`, merged as `df1d038` (#37) | not offered yet |
-| DBC signal encoder (dashboard phase 7a): writes signal values into a payload, the inverse of decoding; Intel float signals now decode right in graphs and gauges; signal attribute values (such as `GenSigStartValue`) load | `dbc-signal-encoder` | not offered yet |
+| DBC signal encoder (dashboard phase 7a): writes signal values into a payload, the inverse of decoding; Intel float signals now decode right in graphs and gauges; signal attribute values (such as `GenSigStartValue`) load | `dbc-signal-encoder`, merged as `a9d26b1` (#39) | not offered yet |
+| Signal dashboard, phase 7b: buttons and toggles that send a DBC signal's value, behind an Arm Controls switch, with confirmations, rate limits and every frame in the event log | `dashboard-phase7b-controls` | not offered yet |
 | This file and the README notice | `fork-ci` only | removed upstream (`e56f5a3`) |
 
 **Builds:** every push to `fork-ci` builds a Linux x64 AppImage and a Windows x64 package. Download them from the
@@ -168,6 +169,20 @@ LilyGO T-2CAN-FD hardware.
 ---
 
 ## Change log
+
+### 2026-12-06: Dashboard buttons and toggles that send frames (`dashboard-phase7b-controls`, dashboard phase 7b)
+
+- **Add > Button** sends a value of a DBC signal when clicked, or one value while held and another when let go.
+  **Add > Toggle** switches a signal between two values. Values are numbers or value-table names.
+- Nothing sends until **Arm Controls** in the toolbar; a red bar says which buses frames go out on. Closing the
+  window, Edit Layout, Pause, reviewing a log, opening another dashboard, changing a control or a bus that can't
+  send any more (disconnected, listen-only) disarm them; a held button lets go first.
+- Each frame takes its ID, length and CAN FD from the DBC, and the message's other signals keep the bytes of the
+  last frame of that message seen on that bus (else the DBC's start values, or 0).
+- Asks before sending unless turned off per control; at most 10 frames a second per control and 50 for the
+  dashboard; every frame sent, and arming and disarming, goes into the event log.
+- **Checked:** `TestDashboard` 140 tests under AddressSanitizer and UBSan, in the `savvycan-test:qt6.10` image.
+  Not yet tried on a bus.
 
 ### 2026-12-06: DBC signal encoder, and three decoding fixes (`dbc-signal-encoder`, dashboard phase 7a)
 

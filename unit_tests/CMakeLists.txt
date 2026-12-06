@@ -265,6 +265,8 @@ set(TEST_SOURCES_DASHBOARD
     ../dashboard/dashboardwindow.cpp
     ../dashboard/dashdtc.cpp
     ../dashboard/dashevents.cpp
+    ../dashboard/dashsender.cpp
+    ../dashboard/dashcontrols.cpp
     ../dashboard/dashtriggerdialog.cpp
     ../dashboard/dtctracker.cpp
     ../bus_protocols/dtc_decode.cpp
@@ -285,6 +287,7 @@ set(TEST_SOURCES_DASHBOARD
     ../dashboard/signalref.cpp
     ../dbc/dbchandler.cpp
     ../dbc/dbc_classes.cpp
+    ../dbc/dbc_encode.cpp
     ../utility.cpp
     ../qcustomplot.cpp  # the graph widget draws with it
 )

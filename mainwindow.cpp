@@ -3236,6 +3236,31 @@ void MainWindow::showDashboard()
             showObd2Window();
             if (obd2Window) obd2Window->askToClear(bus, ecu, uds);
         });
+        //controls that send frames: through the connection that has the bus, and only to a bus that can send
+        dashboardWindow->setSendCallback([](const CommFrame &frame, QString *error) {
+            if (CANConManager::getInstance()->sendFrame(frame)) return true;
+            if (error) *error = tr("The connection didn't take the frame.");
+            return false;
+        });
+        dashboardWindow->setBusCheck([](int bus) -> QString {
+            int busBase = 0;
+            for (CANConnection *conn : CANConManager::getInstance()->getConnections())
+            {
+                if (bus < busBase + conn->getNumBuses())
+                {
+                    if (conn->getStatus() != CANCon::CONNECTED) return tr("The connection for bus %1 isn't connected.").arg(bus);
+                    CANBus settings;
+                    if (!conn->getBusSettings(bus - busBase, settings)) return tr("Bus %1's settings can't be read.").arg(bus);
+                    if (!settings.isActive()) return tr("Bus %1 is turned off in the connection settings.").arg(bus);
+                    if (settings.isListenOnly()) return tr("Bus %1 is listen-only.").arg(bus);
+                    return QString();
+                }
+                busBase += conn->getNumBuses();
+            }
+            return tr("No connection has bus %1.").arg(bus);
+        });
+        connect(CANConManager::getInstance(), &CANConManager::connectionStatusUpdated, dashboardWindow,
+                &DashboardWindow::connectionsChanged);
         dashboardWindow->setLoggingCallback([this](bool start, const QString &path) {
             if (!start)
             {

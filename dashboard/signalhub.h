@@ -91,6 +91,15 @@ struct TriggerHit
     QString detail;     //what made it act: the DTC, or the formula's values
 };
 
+//Something the dashboard's controls did, for the event log: a frame sent, armed or disarmed
+struct ControlEvent
+{
+    qint64 timeUs = 0;  //the newest frame's time when it happened
+    QString text;
+    QString severity;   //"sent", or "info" for arming and disarming
+    quint32 id = 0;     //the frame's ID for "sent"
+};
+
 //Decodes frames for the signals a dashboard shows and keeps each one's latest value. One per Dashboard
 //window. Signals are looked up by name at the start of every batch of frames, so a DBC that was removed,
 //reloaded or edited in between can never leave a stale pointer behind.
@@ -119,6 +128,9 @@ public:
     QString triggerProblem(int index) const; //why it can't work (bad formula, signal not found); empty if fine
     const QList<TriggerHit> &triggerHits() const { return hits; } //the last MaxHits, oldest first
     void clearTriggerHits() { hits.clear(); }
+    //what the controls did (DashSender adds them): the last MaxHits, oldest first
+    void addControlEvent(const QString &text, const QString &severity, quint32 id = 0);
+    const QList<ControlEvent> &controlEvents() const { return controlLog; }
     static constexpr int MaxHits = 1000;
     static bool dtcMatches(const QString &patterns, const DtcEntry &entry); //"P03*, U0100": empty matches all
 
@@ -291,6 +303,7 @@ private:
     QVector<TriggerState> triggers;
     QMultiHash<SignalRef, int> triggerDeps; //input -> triggers using it
     QList<TriggerHit> hits;
+    QList<ControlEvent> controlLog;
     bool dtcForTriggers = false; //a DTC trigger keeps the tracker working
 
     //rebuilt by resolve(); the pointers in it are only used inside one call

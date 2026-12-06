@@ -6,6 +6,7 @@
 #include "dashwidgetdialog.h"
 #include "deriveddialog.h"
 #include "dashevents.h"
+#include "dashcontrols.h"
 #include "dashtriggerdialog.h"
 #include "signalhub.h"
 #include "messagepickerdialog.h"
@@ -46,6 +47,8 @@ DashboardWindow::DashboardWindow(const QVector<CommFrame> *frames, DBCHandler *h
 {
     setWindowFlags(Qt::Window);
     hub = new SignalHub(handler, this);
+    sender = new DashSender(hub, handler, this);
+    connect(sender, &DashSender::armedChanged, this, &DashboardWindow::controlsArmedChanged);
 
     auto *vbox = new QVBoxLayout(this);
     vbox->setContentsMargins(4, 4, 4, 4);
@@ -84,6 +87,13 @@ DashboardWindow::DashboardWindow(const QVector<CommFrame> *frames, DBCHandler *h
     QAction *triggersAction = toolbar->addAction(tr("Triggers..."), this, &DashboardWindow::editTriggers);
     triggersAction->setToolTip(tr("Act when a condition becomes true or a DTC appears: an alert, a flash, a log "
                                      "marker, another page, a snapshot or logging"));
+    armAction = toolbar->addAction(tr("Arm Controls"));
+    armAction->setCheckable(true);
+    armAction->setToolTip(tr("Let the buttons and toggles send frames. Off every time the window opens; edit mode, "
+                             "log review, pausing and closing the window disarm them."));
+    connect(armAction, &QAction::toggled, this, [this](bool on) {
+        if (on != controlsArmed()) setControlsArmed(on, tr("Arm Controls turned off"));
+    });
     toolbar->addSeparator();
     pauseAction = toolbar->addAction(tr("Pause"));
     pauseAction->setCheckable(true);
@@ -149,6 +159,28 @@ DashboardWindow::DashboardWindow(const QVector<CommFrame> *frames, DBCHandler *h
     connect(acknowledge, &QPushButton::clicked, this, &DashboardWindow::acknowledgeAlerts);
     alertBanner->hide();
     vbox->addWidget(alertBanner);
+
+    //while the controls are armed: a bar nobody can miss, with the buses frames go out on
+    armedBanner = new QFrame(this);
+    armedBanner->setAutoFillBackground(true);
+    QPalette armedPalette = armedBanner->palette();
+    armedPalette.setColor(QPalette::Window, QColor(0xc0, 0x39, 0x2b));
+    armedPalette.setColor(QPalette::WindowText, Qt::white);
+    armedBanner->setPalette(armedPalette);
+    auto *armedLayout = new QHBoxLayout(armedBanner);
+    armedLayout->setContentsMargins(8, 3, 4, 3);
+    armedLabel = new QLabel(armedBanner);
+    armedLabel->setWordWrap(true);
+    QFont armedFont = armedLabel->font();
+    armedFont.setBold(true);
+    armedLabel->setFont(armedFont);
+    auto *disarmButton = new QPushButton(tr("Disarm"), armedBanner);
+    disarmButton->setToolTip(tr("Stop the controls sending frames"));
+    armedLayout->addWidget(armedLabel, 1);
+    armedLayout->addWidget(disarmButton);
+    connect(disarmButton, &QPushButton::clicked, this, [this]() { setControlsArmed(false, tr("Disarm clicked")); });
+    armedBanner->hide();
+    vbox->addWidget(armedBanner);
 
     splitter = new QSplitter(Qt::Horizontal, this);
     signalPanel = new QWidget(splitter);
@@ -376,6 +408,7 @@ DashWidget *DashboardWindow::createWidget(const DashWidgetConfig &config, Dashbo
         reviewAt(seconds);
         emit sendCenterTimeID(id, seconds); //the frame list picks the frame there
     });
+    if (auto *control = qobject_cast<ControlWidget *>(widget)) control->setSender(sender);
     if (auto *list = qobject_cast<DtcListWidget *>(widget))
         connect(list, &DtcListWidget::clearRequested, this, [this](int bus, quint32 ecu, bool uds) {
             if (clearCodesCallback) clearCodesCallback(bus, ecu, uds);
@@ -407,6 +440,7 @@ DashLayout DashboardWindow::currentLayout() const
 
 void DashboardWindow::setDashLayout(const DashLayout &newLayout)
 {
+    disarm(tr("another dashboard was opened"));
     layout = newLayout;
     if (layout.pages.isEmpty()) layout.pages = DashLayout::blank().pages;
     while (tabs->count() > 0)
@@ -489,7 +523,25 @@ DashWidget *DashboardWindow::addWidgetForSignal(const QString &type, const Signa
     QSize size = DashWidget::defaultSize(type);
     cfg.w = size.width();
     cfg.h = size.height();
-    cfg.signalRefs.append(ref);
+    SignalRef sent = ref;
+    if (cfg.isControl())
+    {
+        //a control sends on the bus its DBC file is attached to unless Properties says otherwise; it needs one
+        if (sent.bus < 0 && dbcHandler && !sent.derived)
+            if (DBCFile *file = dbcHandler->getFileByName(sent.file)) sent.bus = file->getAssocBus();
+        cfg.staleMs = 0;
+        //a toggle between the first two names of the signal's value table (0 and 1), when it has them
+        const ResolvedSignal resolved = resolveSignal(sent, dbcHandler);
+        if (type == "toggle" && resolved.ok())
+        {
+            for (const DBC_VAL_ENUM_ENTRY &entry : resolved.signal->valList)
+            {
+                if (entry.value == 0) cfg.setOffValue(entry.descript);
+                if (entry.value == 1) cfg.setOnValue(entry.descript);
+            }
+        }
+    }
+    cfg.signalRefs.append(sent);
     QPoint spot = DashGrid::findFreeSpot(canvas()->configs(), cfg.w, cfg.h, canvas()->columns());
     cfg.x = spot.x();
     cfg.y = spot.y();
@@ -593,6 +645,7 @@ void DashboardWindow::removeWidget(DashWidget *widget)
     DashboardCanvas *page = canvasOf(widget);
     if (!page) return;
     page->removeDashWidget(widget);
+    if (controls().isEmpty()) disarm(tr("no controls are left"));
     setDirty(true);
     updateStatus();
 }
@@ -692,7 +745,8 @@ void DashboardWindow::addOfType(const QString &type)
         addXYPlot(ref, second.selected());
         return;
     }
-    addWidgetForSignal(type, ref);
+    DashWidget *added = addWidgetForSignal(type, ref);
+    if (added && added->config().isControl()) editWidget(added); //the bus and the values it sends
 }
 
 DashWidget *DashboardWindow::duplicateWidget(DashWidget *widget)
@@ -727,6 +781,7 @@ DashWidget *DashboardWindow::applyConfig(DashWidget *widget, const DashWidgetCon
 {
     DashboardCanvas *page = canvasOf(widget);
     if (!page) return nullptr;
+    if (changed.isControl() || widget->config().isControl()) disarm(tr("a control was changed"));
     bool signalsChanged = changed.signalRefs != widget->config().signalRefs;
     if (changed.type != widget->config().type)
     {
@@ -748,6 +803,7 @@ DashWidget *DashboardWindow::applyConfig(DashWidget *widget, const DashWidgetCon
 
 void DashboardWindow::setEditMode(bool on)
 {
+    if (on) disarm(tr("edit mode"));
     editing = on;
     if (editAction->isChecked() != on) editAction->setChecked(on);
     for (int i = 0; i < pageCount(); i++) canvasAt(i)->setEditMode(on);
@@ -847,6 +903,7 @@ void DashboardWindow::updateTitle()
 void DashboardWindow::setPaused(bool pause)
 {
     if (paused == pause) return;
+    if (pause) disarm(tr("paused")); //the last frames seen stop moving on
     paused = pause;
     if (pauseAction->isChecked() != pause) pauseAction->setChecked(pause);
     if (!paused)
@@ -923,6 +980,7 @@ void DashboardWindow::setFollowCursor(bool on)
 void DashboardWindow::reviewAt(double seconds)
 {
     if (!modelFrames || !std::isfinite(seconds)) return;
+    disarm(tr("log review"));
     reviewing = true;
     reviewSeconds = seconds;
     reloadPending = false;
@@ -1013,6 +1071,7 @@ QString DashboardWindow::statusText() const
     QStringList parts;
     if (editing) parts << tr("Editing the layout: drag a widget to move it, drag its corner to resize it.");
     if (paused) parts << tr("Paused: values are frozen while capture carries on.");
+    if (!armError.isEmpty()) parts << tr("Controls not armed: %1").arg(armError);
     if (!openError.isEmpty()) parts << openError;
     if (!dtcError.isEmpty()) parts << dtcError;
     for (int t = 0; t < layout.triggers.size(); t++)
@@ -1053,9 +1112,98 @@ QString DashboardWindow::statusText() const
 
 void DashboardWindow::updateStatus()
 {
+    armAction->setEnabled(controlsArmed() || !controls().isEmpty());
     QString text = statusText();
     statusLabel->setText(text);
     statusLabel->setVisible(!text.isEmpty());
+}
+
+// ---------- controls ----------
+
+QList<ControlWidget *> DashboardWindow::controls() const
+{
+    QList<ControlWidget *> list;
+    for (DashWidget *w : allWidgets())
+        if (auto *control = qobject_cast<ControlWidget *>(w)) list.append(control);
+    return list;
+}
+
+bool DashboardWindow::setControlsArmed(bool on, const QString &reason)
+{
+    if (!on)
+    {
+        disarm(reason);
+        armError.clear();
+        updateStatus();
+        return true;
+    }
+    if (controlsArmed()) return true;
+    if (editing) armError = tr("leave Edit Layout first.");
+    else if (reviewing) armError = tr("go back to the newest values first (Live).");
+    else if (paused) armError = tr("unpause first.");
+    else if (controls().isEmpty()) armError = tr("there are no buttons or toggles on this dashboard.");
+    else if (!sender->hasSendFunction()) armError = tr("sending isn't available here.");
+    else armError.clear();
+    if (armError.isEmpty()) sender->setArmed(true);
+    else controlsArmedChanged(false); //the toolbar button goes back off
+    updateStatus();
+    return armError.isEmpty();
+}
+
+void DashboardWindow::disarm(const QString &reason)
+{
+    if (!controlsArmed()) return;
+    //a held value is undone while it still can be
+    for (ControlWidget *control : controls())
+        if (auto *button = qobject_cast<ButtonWidget *>(control)) button->release();
+    sender->setArmed(false, reason);
+}
+
+QString DashboardWindow::armedText() const
+{
+    if (!controlsArmed()) return QString();
+    QList<int> buses;
+    for (ControlWidget *control : controls())
+    {
+        const int bus = control->primarySignal().bus;
+        if (bus >= 0 && !buses.contains(bus)) buses.append(bus);
+    }
+    std::sort(buses.begin(), buses.end());
+    QStringList names;
+    for (int bus : buses) names << QString::number(bus);
+    if (names.isEmpty()) return tr("Controls armed: clicking a button or toggle sends a frame.");
+    return names.size() == 1 ? tr("Controls armed: clicking a button or toggle sends a frame on bus %1.").arg(names.first())
+                             : tr("Controls armed: clicking a button or toggle sends a frame on buses %1.").arg(names.join(", "));
+}
+
+void DashboardWindow::controlsArmedChanged(bool armed)
+{
+    if (armAction->isChecked() != armed)
+    {
+        const bool blocked = armAction->blockSignals(true);
+        armAction->setChecked(armed);
+        armAction->blockSignals(blocked);
+    }
+    armedLabel->setText(armedText());
+    armedBanner->setVisible(armed);
+    if (armed) armError.clear();
+    for (ControlWidget *control : controls()) control->update();
+    updateStatus();
+}
+
+void DashboardWindow::connectionsChanged()
+{
+    if (!controlsArmed()) return;
+    for (ControlWidget *control : controls())
+    {
+        const int bus = control->primarySignal().bus;
+        const QString problem = bus >= 0 ? sender->busProblem(bus) : QString();
+        if (!problem.isEmpty())
+        {
+            disarm(problem);
+            return;
+        }
+    }
 }
 
 // ---------- events ----------
@@ -1069,6 +1217,7 @@ void DashboardWindow::hideEvent(QHideEvent *event)
     settings.setValue("Dashboard/SignalsPanel", isSignalsPanelVisible());
     refreshTimer.stop();
     animationTimer.stop();
+    disarm(tr("the window closed"));
     QDialog::hideEvent(event);
 }
 

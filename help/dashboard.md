@@ -295,8 +295,9 @@ moment.
 Event Log
 ---------
 
-**Add > Event Log** lists what happened, newest first: triggers acting (with the alert's colour) and DTCs appearing
-and going. Click an entry to show the log at that moment. In Properties you can list only one of the two.
+**Add > Event Log** lists what happened, newest first: triggers acting (with the alert's colour), DTCs appearing
+and going, and the frames the controls send (with arming and disarming). Click an entry to show the log at that
+moment. In Properties you can choose which of these it lists.
 
 
 Reverse-Engineering Widgets
@@ -429,6 +430,54 @@ A dial that goes all the way round: 0 at the top, clockwise, wrapping at 360. Fo
 steering angle: a steering angle of 450° points the same way as 90°, while the number underneath shows 450. With
 Motion on, the needle takes the short way round, so going from 350 to 10 turns 20° through the top rather than
 340° back. **Scale** shows N, E, S and W round the ring, or the degrees every 30.
+
+
+Controls: Buttons and Toggles
+=============================
+
+These are the only widgets that **send frames**. Each one writes a value into a DBC signal and sends that signal's
+message on a bus, so use them on a bench, not on a vehicle someone is driving.
+
+**Add > Button** or **Add > Toggle**, pick the signal, and Properties opens:
+
+- **Sends on bus**: the bus the frame goes out on. It starts as the bus the DBC file is attached to; a control
+  needs a bus of its own (not "Same as its DBC file").
+- **Button: Sends** is the value a click sends. With a value in **When let go**, the button is held instead: it sends
+  its value when pressed and the other one when let go.
+- **Toggle: On value** and **Off value**: each click sends the other one. A signal with a value table starts with
+  its names for 0 and 1.
+- Values are numbers in the signal's unit (`12.5`) or names from its value table (`On`, `Auto`). Properties
+  refuses a value the signal can't hold, such as 300 in an 8-bit signal.
+- **Ask before sending** (on unless you turn it off) asks before each frame. A held button asks once each time the
+  controls are armed: the press that asks doesn't send, the next one does.
+
+**Arm Controls** in the toolbar lets them send. Until then they show why they won't ("Not armed"). While armed a
+red bar across the window says which buses frames go out on, with a **Disarm** button. Arming is off every time
+the window opens, and these disarm the controls:
+
+- closing the window, opening or starting another dashboard, Edit Layout, Pause, reviewing a log (including
+  double-clicking the frame list), changing or deleting a control
+- a control's bus that can no longer send: its connection gone or disconnected, the bus turned off or listen-only
+
+A held button sends its "let go" value before the controls disarm. A control can't arm, or says why it can't send,
+when its bus has no connection, is listen-only or turned off, or when its signal isn't in the loaded DBC files.
+
+**What's in the frame:**
+
+- The ID, standard or extended, the length and CAN FD (with bit rate switching) come from the DBC. A CAN FD
+  frame is padded with zeros to a length CAN FD has (12, 16, 20, 24, 32, 48 or 64 bytes).
+- The control's signal holds the value. A multiplexed signal also sets its multiplexor to the value that selects it.
+- **The message's other signals** keep their bytes from the last frame of that message seen on that bus, so a
+  toggle changes one signal and leaves the rest as the ECU last sent them. Before that message has been seen they
+  take the DBC's start values (`GenSigStartValue`), or 0. Properties and the control's tooltip say which. Without
+  Fast Updates the dashboard catches up with the bus 4 times a second, so the frame seen can be up to a quarter of
+  a second old.
+
+**Limits:** one control sends at most 10 frames a second, and the whole dashboard 50. A held button's "let go"
+value always goes out.
+
+Every frame sent goes into the event log: the control, the signal and value, the ID and the bus. Each control also
+shows what it last sent and when, or the reason it didn't. Triggers never send frames.
 
 
 Derived Signals

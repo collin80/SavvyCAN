@@ -2,6 +2,7 @@
 #include "dashwidget.h"
 #include "dashgauges.h"
 #include "signalhub.h"
+#include "dashsender.h"
 #include "messagepickerdialog.h"
 #include "signalpickerdialog.h"
 #include <QCheckBox>
@@ -481,6 +482,39 @@ DashWidgetDialog::DashWidgetDialog(const DashWidgetConfig &config, DBCHandler *h
     dtcEventsCheck->setChecked(config.showDtcEvents());
     form->addRow(QString(), dtcEventsCheck);
     rows["dtcEvents"] = dtcEventsCheck;
+    controlEventsCheck = new QCheckBox(tr("Frames the controls send, and arming"), this);
+    controlEventsCheck->setChecked(config.showControlEvents());
+    form->addRow(QString(), controlEventsCheck);
+    rows["controlEvents"] = controlEventsCheck;
+
+    //button and toggle: a number in the signal's unit, or a name from its value table
+    const QString valueTip = tr("A number in the signal's unit (12.5), or a name from its value table (On)");
+    pressEdit = new QLineEdit(config.pressValue(), this);
+    pressEdit->setToolTip(valueTip);
+    form->addRow(tr("Sends:"), pressEdit);
+    rows["pressValue"] = pressEdit;
+    releaseEdit = new QLineEdit(config.releaseValue(), this);
+    releaseEdit->setPlaceholderText(tr("nothing: one frame per click"));
+    releaseEdit->setToolTip(tr("With a value here the button is held: it sends its value when pressed and this one "
+                               "when let go"));
+    form->addRow(tr("When let go:"), releaseEdit);
+    rows["releaseValue"] = releaseEdit;
+    onEdit = new QLineEdit(config.onValue(), this);
+    onEdit->setToolTip(valueTip);
+    form->addRow(tr("On value:"), onEdit);
+    rows["onValue"] = onEdit;
+    offEdit = new QLineEdit(config.offValue(), this);
+    offEdit->setToolTip(valueTip);
+    form->addRow(tr("Off value:"), offEdit);
+    rows["offValue"] = offEdit;
+    confirmCheck = new QCheckBox(tr("Ask before sending (a held button: once each time the controls are armed)"), this);
+    confirmCheck->setChecked(config.confirmSend());
+    form->addRow(QString(), confirmCheck);
+    rows["confirm"] = confirmCheck;
+    otherSignalsLabel = new QLabel(this);
+    otherSignalsLabel->setWordWrap(true);
+    form->addRow(tr("Other signals:"), otherSignalsLabel);
+    rows["otherSignals"] = otherSignalsLabel;
 
     viewBox = new QComboBox(this);
     viewBox->addItem(tr("Bits (a row per byte)"), false);
@@ -595,6 +629,7 @@ DashWidgetDialog::DashWidgetDialog(const DashWidgetConfig &config, DBCHandler *h
     connect(change, &QPushButton::clicked, this, &DashWidgetDialog::chooseSignal);
     connect(typeBox, &QComboBox::currentIndexChanged, this, &DashWidgetDialog::updateRows);
     connect(busBox, &QComboBox::currentIndexChanged, this, &DashWidgetDialog::updateSignal);
+    connect(busBox, &QComboBox::currentIndexChanged, this, [this]() { otherSignalsLabel->setText(otherSignalsText()); });
 
     signal = config.signalRefs.isEmpty() ? SignalRef() : config.signalRefs.first();
     for (SignalRef ref : config.signalRefs)
@@ -693,6 +728,26 @@ void DashWidgetDialog::updateRows()
     form->setRowVisible(rows["dtcSource"], type == "dtclist");
     form->setRowVisible(rows["triggerEvents"], type == "eventlog");
     form->setRowVisible(rows["dtcEvents"], type == "eventlog");
+    form->setRowVisible(rows["controlEvents"], type == "eventlog");
+    const bool control = type == "button" || type == "toggle";
+    form->setRowVisible(rows["pressValue"], type == "button");
+    form->setRowVisible(rows["releaseValue"], type == "button");
+    form->setRowVisible(rows["onValue"], type == "toggle");
+    form->setRowVisible(rows["offValue"], type == "toggle");
+    form->setRowVisible(rows["confirm"], control);
+    form->setRowVisible(rows["otherSignals"], control);
+    if (control)
+    {
+        form->setRowVisible(rows["zones"], false);
+        form->setRowVisible(rows["stale"], false);
+        form->setRowVisible(rows["decimals"], type == "toggle"); //the value on the bus
+        form->setRowVisible(rows["unit"], type == "toggle");
+        if (auto *label = qobject_cast<QLabel *>(form->labelForField(rows["bus"])))
+            label->setText(tr("Sends on bus:"));
+        otherSignalsLabel->setText(otherSignalsText());
+    }
+    else if (auto *label = qobject_cast<QLabel *>(form->labelForField(rows["bus"])))
+        label->setText(tr("Bus:"));
     form->setRowVisible(rows["range"], dial || graph || type == "cells" || type == "xy");
     if (auto *label = qobject_cast<QLabel *>(form->labelForField(rows["range"])))
         label->setText(type == "xy" ? tr("Y range:") : tr("Range:"));
@@ -895,6 +950,24 @@ DashWidgetConfig DashWidgetDialog::config() const
     {
         cfg.setShowTriggerEvents(triggerEventsCheck->isChecked());
         cfg.setShowDtcEvents(dtcEventsCheck->isChecked());
+        cfg.setShowControlEvents(controlEventsCheck->isChecked());
+    }
+    else if (type == "button" || type == "toggle")
+    {
+        SignalRef ref = signal;
+        if (!ref.derived) ref.bus = bus;
+        if (ref.isValid()) cfg.signalRefs.append(ref);
+        if (type == "button")
+        {
+            cfg.setPressValue(pressEdit->text());
+            cfg.setReleaseValue(releaseEdit->text());
+        }
+        else
+        {
+            cfg.setOnValue(onEdit->text());
+            cfg.setOffValue(offEdit->text());
+        }
+        cfg.setConfirmSend(confirmCheck->isChecked());
     }
     else if (type == "dtclist")
     {
@@ -1012,7 +1085,42 @@ QString DashWidgetDialog::errorText() const
         return tr("X range: Max must be more than Min.");
     if (type == "xy" && graphSignals.size() != 2)
         return tr("An XY plot takes two signals: the first for X, the second for Y.");
+    if (type == "button" || type == "toggle")
+    {
+        const DashWidgetConfig cfg = config();
+        const SignalRef ref = cfg.signalRefs.isEmpty() ? SignalRef() : cfg.signalRefs.first();
+        if (ref.derived) return tr("A control sends a DBC signal: a derived signal can't be sent.");
+        if (ref.bus < 0) return tr("Choose the bus the control sends on.");
+        //each value has to be one the signal can hold
+        DashSender check(hub, dbcHandler);
+        const QStringList values = type == "button" ? QStringList{cfg.pressValue(), cfg.releaseValue()}
+                                                    : QStringList{cfg.onValue(), cfg.offValue()};
+        for (int i = 0; i < values.size(); i++)
+        {
+            if (values[i].isEmpty())
+            {
+                if (type == "button" && i == 1) continue; //no release value: sends once per click
+                return tr("Fill in the value to send.");
+            }
+            ControlSend request;
+            request.ref = ref;
+            request.valueText = values[i];
+            const ControlFrame built = check.build(request);
+            if (!built.ok) return built.error;
+        }
+    }
     return QString();
+}
+
+QString DashWidgetDialog::otherSignalsText() const
+{
+    SignalRef ref = signal;
+    if (!ref.derived) ref.bus = busBox->currentData().toInt();
+    if (!ref.isValid() || ref.derived || ref.bus < 0) return QString();
+    DashSender check(hub, dbcHandler);
+    const QString base = check.baseText(ref);
+    if (base.isEmpty()) return tr("The signal isn't in the loaded DBC files.");
+    return tr("Kept from %1 (the last frame of this message on the bus, once one has been seen).").arg(base);
 }
 
 void DashWidgetDialog::accept()
