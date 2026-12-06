@@ -31,6 +31,12 @@
 #include "dashboard/dashwidgetdialog.h"
 #include "dashboard/signalhub.h"
 #include "dashboard/signalpickerdialog.h"
+#include "dashboard/dashimport.h"
+#include "dashboard/pastelayoutdialog.h"
+#include <QClipboard>
+#include <QMessageBox>
+#include <QSet>
+#include <QTimer>
 
 static const char *testDbc = R"(VERSION ""
 
@@ -223,6 +229,16 @@ private slots:
     void testValueControlDialog();
     void testScreenshotValueControls();
     void testKeepAliveCounter();
+
+    //layouts written by AI
+    void testSdashExamples();
+    void testSdashSchema();
+    void testSignalListText();
+    void testImportShapes();
+    void testImportSignals();
+    void testImportRepairs();
+    void testImportControlsAndFormulas();
+    void testWindowPasteLayout();
 
 private:
     void loadTestDbc(int bus = -1);
@@ -7052,6 +7068,546 @@ void TestDashboard::testKeepAliveCounter()
     //Properties takes "counter" for a whole-number signal
     DashWidgetDialog dialog(keep->config(), dbc, window.signalHub(), 1, 12);
     QVERIFY2(dialog.errorText().isEmpty(), qPrintable(dialog.errorText()));
+}
+
+// ---------- layouts written by AI: format examples, schema, signal list, forgiving import ----------
+
+static const char *aiDbc = R"(VERSION ""
+
+BU_: ECU
+
+BO_ 768 BMS: 8 ECU
+ SG_ Pack_V : 0|16@1+ (0.1,0) [0|1000] "V" Vector__XXX
+ SG_ RPM : 16|16@1+ (1,0) [0|10000] "rpm" Vector__XXX
+ SG_ Fan_Cmd : 32|8@1+ (1,0) [0|1] "" Vector__XXX
+
+VAL_ 768 Fan_Cmd 0 "Off" 1 "On" ;
+)";
+
+static QString loadAiDbc(DBCHandler *dbc, QTemporaryDir &dir, int bus = -1)
+{
+    const QString path = dir.filePath("dash_ai.dbc");
+    QFile file(path);
+    if (!file.open(QIODevice::WriteOnly)) return QString();
+    file.write(aiDbc);
+    file.close();
+    DBCFile *loaded = dbc->loadDBCFile(path);
+    if (!loaded) return QString();
+    loaded->setAssocBus(bus);
+    return loaded->getFilename();
+}
+
+static const QStringList sdashExamples = {"ev-battery.sdash", "engine.sdash", "reverse-engineering.sdash", "bench-controls.sdash"};
+
+static QString notesText(const DashLayoutImport &import)
+{
+    QStringList lines;
+    for (const DashImportNote &n : import.notes()) lines << n.text;
+    return lines.join("\n");
+}
+
+void TestDashboard::testSdashExamples()
+{
+    dbc->removeAllFiles(); //the examples name DBC files that aren't loaded: nothing may be "corrected" to another file
+    QSet<QString> types;
+    for (const QString &name : sdashExamples)
+    {
+        const QString path = QFINDTESTDATA(QString("../docs/sdash-examples/") + name);
+        QVERIFY2(!path.isEmpty(), qPrintable(name));
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        const QByteArray data = file.readAll();
+
+        DashLayout layout;
+        QString error;
+        QVERIFY2(layout.fromJson(data, &error), qPrintable(name + ": " + error));
+        QVERIFY(!layout.pages.isEmpty());
+        int count = 0;
+        for (const DashPage &page : layout.pages)
+        {
+            QVERIFY(!page.name.isEmpty());
+            for (int i = 0; i < page.widgets.size(); i++)
+            {
+                const DashWidgetConfig &w = page.widgets[i];
+                QVERIFY2(DashWidget::types().contains(w.type), qPrintable(name + ": " + w.type));
+                QVERIFY2(w.x + w.w <= page.columns, qPrintable(name + ": " + w.type + " off the grid"));
+                QVERIFY2(!DashGrid::overlapsAny(page.widgets, w.rect(), i), qPrintable(name + ": " + w.type + " overlaps"));
+                for (const QString &key : w.extra.keys())
+                    QVERIFY2(DashAi::settingKeys(w.type).contains(key), qPrintable(name + ": " + w.type + " " + key));
+                if (!DashWidget::takesSignalList(w.type) && w.type != "gauge") QVERIFY(w.signalRefs.size() <= 1);
+                types.insert(w.type);
+                count++;
+            }
+        }
+        //written as an AI should write them: the forgiving import finds nothing to repair
+        DashLayoutImport import(dbc);
+        QVERIFY2(import.read(data), qPrintable(import.errorString()));
+        QVERIFY(import.isWholeLayout());
+        QCOMPARE(import.widgetCount(), count);
+        QCOMPARE(import.movedCount(), 0);
+        QCOMPARE(import.unknownTypeCount(), 0);
+        QVERIFY2(import.unknownKeyCount() == 0, qPrintable(notesText(import)));
+        QCOMPARE(import.layout().pages.size(), layout.pages.size());
+        QCOMPARE(import.layout().derived.size(), layout.derived.size());
+        QCOMPARE(import.layout().triggers.size(), layout.triggers.size());
+        for (int p = 0; p < layout.pages.size(); p++)
+            for (int i = 0; i < layout.pages[p].widgets.size(); i++)
+                QCOMPARE(import.layout().pages[p].widgets[i].toJson(), layout.pages[p].widgets[i].toJson());
+    }
+    for (const QString &type : DashWidget::types()) QVERIFY2(types.contains(type), qPrintable("no example of " + type));
+}
+
+void TestDashboard::testSdashSchema()
+{
+    const QString path = QFINDTESTDATA("../docs/sdash.schema.json");
+    QVERIFY(!path.isEmpty());
+    QFile file(path);
+    QVERIFY(file.open(QIODevice::ReadOnly));
+    QJsonParseError parseError;
+    const QJsonObject schema = QJsonDocument::fromJson(file.readAll(), &parseError).object();
+    QVERIFY2(!schema.isEmpty(), qPrintable(parseError.errorString()));
+    QCOMPARE(schema.value("$schema").toString(), QString("https://json-schema.org/draft/2020-12/schema"));
+    QCOMPARE(schema.value("properties").toObject().value("format").toObject().value("const").toString(), QString(DashLayout::FormatName));
+    QCOMPARE(schema.value("properties").toObject().value("version").toObject().value("maximum").toInt(), int(DashLayout::FormatVersion));
+
+    const QJsonObject defs = schema.value("$defs").toObject();
+    const QJsonObject widget = defs.value("widget").toObject();
+    QStringList listed;
+    for (const QJsonValue &v : widget.value("properties").toObject().value("type").toObject().value("enum").toArray())
+        listed << v.toString();
+    QCOMPARE(listed, DashWidget::types());
+
+    //each type's settings, as the import knows them
+    const QJsonObject settings = defs.value("settings").toObject();
+    QSet<QString> blocks;
+    for (const QJsonValue &v : widget.value("allOf").toArray())
+    {
+        const QJsonObject block = v.toObject();
+        const QString type = block.value("if").toObject().value("properties").toObject().value("type").toObject().value("const").toString();
+        QVERIFY2(DashWidget::types().contains(type), qPrintable(type));
+        blocks.insert(type);
+        QStringList keys = block.value("then").toObject().value("properties").toObject().keys();
+        QStringList expected = DashAi::settingKeys(type);
+        keys.sort();
+        expected.sort();
+        QCOMPARE(keys, expected);
+        for (const QString &key : keys) QVERIFY2(settings.contains(key), qPrintable(key));
+    }
+    for (const QString &type : DashWidget::types()) QVERIFY2(blocks.contains(type), qPrintable("schema has no settings for " + type));
+
+    //and the spec has a section for each type
+    QFile spec(QFINDTESTDATA("../docs/sdash-format.md"));
+    QVERIFY(spec.open(QIODevice::ReadOnly));
+    const QString text = QString::fromUtf8(spec.readAll());
+    for (const QString &type : DashWidget::types())
+        QVERIFY2(text.contains("### `" + type + "`"), qPrintable("docs/sdash-format.md has no section for " + type));
+}
+
+void TestDashboard::testSignalListText()
+{
+    QCOMPARE(DashAi::signalListText(nullptr).contains("(No DBC files are loaded.)"), true);
+    dbc->getFileByIdx(0)->setAssocBus(1);
+    QVERIFY(!loadControlDbc(dbc, dir).isEmpty());
+    const QString text = DashAi::signalListText(dbc, {powerSignal(ref("ENGINE", "RPM"), ref("ENGINE", "Torque"))});
+    const QStringList lines = text.split('\n');
+    //one paragraph first, pointing to the spec
+    QVERIFY(lines.first().contains(DashAi::specUrl()));
+    QVERIFY(lines.first().contains("savvycan-dashboard"));
+    QVERIFY(lines.first().contains(DashWidget::types().join(", ")));
+    QVERIFY(lines.at(1).isEmpty());
+    auto has = [&](const QString &line) { return lines.contains(line); };
+    QVERIFY2(has("FILE dash_test.dbc (bus 1)"), qPrintable(text));
+    QVERIFY(has("  MSG ENGINE 0x100 std 8B CAN"));
+    QVERIFY(has("    RPM [rpm] 0..16000 -- Engine speed"));
+    QVERIFY(has("    Gear [] 0..5 {0=Park, 1=Reverse, 2=Neutral, 3=Drive}"));
+    QVERIFY(has("    Coolant [degC] -40..215"));
+    QVERIFY(has("  MSG MUXED 0x200 std 8B CAN"));
+    QVERIFY(has("    Mux [] 0..255 multiplexor"));
+    QVERIFY(has("    SigA [] 0..255 mux=1 of Mux"));
+    QVERIFY(has("    SigB [V] 0..127 mux=2 of Mux"));
+    QVERIFY(has("FILE dash_controls.dbc (bus any)"));
+    QVERIFY(has("  MSG FDMSG 0x400 std 10B CAN FD"));
+    QVERIFY(has("  MSG EXTMSG 0x18FEF100 ext 8B CAN"));
+    QVERIFY(has("    Speed [km/h] 0..255"));
+    QVERIFY(has("DERIVED (worked out by the dashboard; refer to one as {\"derived\": \"Name\"})"));
+    QVERIFY(has("  Power [kW] = RPM * Torque / 9549"));
+    //messages by ID within a file, files in the DBC Manager's order
+    QVERIFY(text.indexOf("MSG ENGINE") < text.indexOf("MSG MUXED"));
+    QVERIFY(text.indexOf("FILE dash_test.dbc") < text.indexOf("FILE dash_controls.dbc"));
+
+    //the window's: with its derived signals
+    DashboardWindow window(&frames, dbc, 1);
+    QVERIFY(!window.signalListText().contains("DERIVED"));
+    window.setDerivedSignals({powerSignal(ref("ENGINE", "RPM"), ref("ENGINE", "Torque"))});
+    QVERIFY(window.signalListText().contains("  Power [kW] = RPM * Torque / 9549"));
+    //Copy Signal List for AI: the clipboard, and a word on what to do with it
+    QApplication::clipboard()->clear();
+    QString shown;
+    QTimer::singleShot(0, [&]() {
+        if (auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget()))
+        {
+            shown = box->text();
+            box->accept();
+        }
+    });
+    window.copySignalList();
+    QCOMPARE(QApplication::clipboard()->text(), window.signalListText());
+    QVERIFY2(shown.contains("Paste Layout"), qPrintable(shown));
+}
+
+void TestDashboard::testImportShapes()
+{
+    const QString widget = R"({"type": "value", "x": 0, "y": 0, "signals": [{"file": "dash_test.dbc", "message": "ENGINE", "signal": "RPM"}]})";
+    DashLayoutImport import(dbc);
+
+    //a whole file, with format and version left out
+    QVERIFY(import.read(QString(R"({"pages": [{"name": "A", "widgets": [%1]}, {"name": "B", "columns": 6, "widgets": []}]})").arg(widget).toUtf8()));
+    QVERIFY(import.isWholeLayout());
+    QCOMPARE(import.layout().pages.size(), 2);
+    QCOMPARE(import.layout().pages[1].columns, 6);
+    QCOMPARE(import.summary(), QString("Read a whole dashboard: 2 pages, 1 widget. Nothing needed fixing."));
+    QCOMPARE(import.layout().pages[0].widgets[0].signalRefs, QList<SignalRef>{ref("ENGINE", "RPM")});
+    QCOMPARE(import.layout().pages[0].widgets[0].rect(), QRect(0, 0, 3, 2)); //the type's size
+
+    //one page
+    QVERIFY(import.read(QString(R"({"name": "Engine", "columns": 8, "widgets": [%1, %1]})").arg(widget).toUtf8()));
+    QVERIFY(!import.isWholeLayout());
+    QCOMPARE(import.layout().pages.size(), 1);
+    QCOMPARE(import.layout().pages[0].name, QString("Engine"));
+    QCOMPARE(import.layout().pages[0].columns, 8);
+    QCOMPARE(import.widgetCount(), 2);
+    QCOMPARE(import.movedCount(), 1);
+    QVERIFY(import.summary().startsWith("Read one page with 2 widgets."));
+
+    //a list of pages, a list of widgets, one widget
+    QVERIFY(import.read(QString(R"([{"widgets": [%1]}, {"widgets": [%1]}])").arg(widget).toUtf8()));
+    QCOMPARE(import.layout().pages.size(), 2);
+    QCOMPARE(import.layout().pages[1].name, QString("Page 2"));
+    QVERIFY(import.read(QString("[%1, %1, %1]").arg(widget).toUtf8()));
+    QCOMPARE(import.layout().pages.size(), 1);
+    QCOMPARE(import.layout().pages[0].name, QString("Pasted"));
+    QCOMPARE(import.widgetCount(), 3);
+    QVERIFY(import.summary().startsWith("Read 3 widgets."));
+    QVERIFY(import.read(widget.toUtf8()));
+    QCOMPARE(import.widgetCount(), 1);
+
+    //as a chat writes it: prose and a Markdown fence around it, and a trailing comma
+    QVERIFY(import.read(QString("Here's your dashboard:\n\n```json\n[%1,\n]\n```\n\nEnjoy!").arg(widget).toUtf8()));
+    QCOMPARE(import.widgetCount(), 1);
+    QVERIFY2(notesText(import).contains("text around the JSON"), qPrintable(notesText(import)));
+    QVERIFY(notesText(import).contains("Commas before a closing bracket"));
+
+    //nothing usable
+    QVERIFY(!import.read(""));
+    QVERIFY(import.errorString().contains("nothing to read"));
+    QVERIFY(!import.read("Sorry, I can't do that."));
+    QVERIFY(import.errorString().contains("No JSON found"));
+    QVERIFY(!import.read("{\"pages\": [{\"widgets\": [ {\"type\": } ]}]}"));
+    QVERIFY2(import.errorString().startsWith("Not valid JSON"), qPrintable(import.errorString()));
+    QVERIFY(!import.read("{\"hello\": 1}"));
+    QVERIFY(import.errorString().contains("isn't a layout"));
+    QVERIFY(!import.read("{\"pages\": []}"));
+    QVERIFY(import.errorString().contains("no widgets"));
+    QVERIFY(!import.read("[]"));
+
+    //newer format version, another format name: read anyway, and said
+    QVERIFY(import.read(QString(R"({"format": "other", "version": 9, "pages": [{"widgets": [%1]}], "theme": "dark"})").arg(widget).toUtf8()));
+    QVERIFY(notesText(import).contains("not \"savvycan-dashboard\""));
+    QVERIFY(notesText(import).contains("format version 9"));
+    QCOMPARE(import.layout().extra.value("theme").toString(), QString("dark"));
+}
+
+void TestDashboard::testImportSignals()
+{
+    const QString aiFile = loadAiDbc(dbc, dir);
+    QVERIFY(!aiFile.isEmpty());
+    DerivedSignal power = powerSignal(ref("ENGINE", "RPM"), ref("ENGINE", "Torque"));
+    DashLayoutImport import(dbc, {power});
+    auto read = [&](const QString &signalsJson) -> QList<SignalRef> {
+        if (!import.read(QString(R"({"type": "graph", "signals": %1})").arg(signalsJson).toUtf8())) return {};
+        return import.layout().pages[0].widgets[0].signalRefs;
+    };
+    SignalRef packV;
+    packV.file = aiFile;
+    packV.message = "BMS";
+    packV.signal = "Pack_V";
+
+    //a bare name, unique: file and message filled in
+    QCOMPARE(read(R"(["Pack_V"])"), QList<SignalRef>{packV});
+    QVERIFY(notesText(import).contains("File and message filled in for 1 signal"));
+    //case ignored, as an object or Message.Signal
+    QCOMPARE(read(R"([{"signal": "pack_v"}, "engine.gear", {"message": "engine", "signal": "COOLANT", "bus": 1}])"),
+             (QList<SignalRef>{packV, ref("ENGINE", "Gear"), ref("ENGINE", "Coolant", 1)}));
+    QVERIFY(notesText(import).contains("written in another case"));
+    //"file / message / signal", and the DBC file without its extension
+    QCOMPARE(read(R"(["dash_test.dbc / ENGINE / RPM", {"file": "dash_test", "message": "ENGINE", "signal": "Torque"}])"),
+             (QList<SignalRef>{ref("ENGINE", "RPM"), ref("ENGINE", "Torque")}));
+    //the message wrong: the signal found where it is
+    QCOMPARE(read(R"([{"file": "dash_test.dbc", "message": "MOTOR", "signal": "Gear"}])"), QList<SignalRef>{ref("ENGINE", "Gear")});
+    QVERIFY2(notesText(import).contains("Gear isn't in dash_test.dbc / MOTOR; used the one in ENGINE (dash_test.dbc)"), qPrintable(notesText(import)));
+    //in two messages: the first, and said
+    QCOMPARE(read(R"(["RPM"])").size(), 1);
+    QVERIFY(notesText(import).contains("RPM is in more than one message"));
+    QCOMPARE(read(R"(["BMS.RPM"])").first().message, QString("BMS"));
+    //no such signal: the closest name, and left out when it can't be kept as written
+    QCOMPARE(read(R"(["Pack_Volts", {"file": "x.dbc", "message": "M", "signal": "Nope"}])").size(), 1);
+    QCOMPARE(import.unresolvedCount(), 2);
+    QVERIFY2(notesText(import).contains("Pack_Volts: no such signal; closest: Pack_V (Graph; left out)."), qPrintable(notesText(import)));
+    QVERIFY(notesText(import).contains("Nope: no such signal"));
+    QVERIFY(notesText(import).contains("kept as written"));
+    //derived signals by name, the dashboard's or the pasted ones
+    QCOMPARE(read(R"(["power", {"derived": "POWER"}])"), (QList<SignalRef>{SignalRef::derivedSignal("Power"), SignalRef::derivedSignal("Power")}));
+    QCOMPARE(read(R"([{"derived": "Powr"}])"), QList<SignalRef>{});
+    QVERIFY(notesText(import).contains("no derived signal \"Powr\"; closest: Power"));
+    //"signal" and "bus" on the widget itself
+    QVERIFY(import.read(R"({"type": "value", "signal": "Pack_V", "bus": 2})"));
+    SignalRef onBus2 = packV;
+    onBus2.bus = 2;
+    QCOMPARE(import.layout().pages[0].widgets[0].signalRefs, QList<SignalRef>{onBus2});
+    QVERIFY(!import.layout().pages[0].widgets[0].extra.contains("signal"));
+    QVERIFY(!import.layout().pages[0].widgets[0].extra.contains("bus"));
+
+    //no DBC files: complete references kept unchecked, bare names left out
+    dbc->removeAllFiles();
+    DashLayoutImport bare(dbc);
+    QVERIFY(bare.read(R"({"type": "table", "signals": [{"file": "a.dbc", "message": "M", "signal": "S"}, "Pack_V"]})"));
+    QCOMPARE(bare.layout().pages[0].widgets[0].signalRefs.size(), 1);
+    QCOMPARE(bare.unresolvedCount(), 1);
+    QVERIFY(notesText(bare).contains("No DBC files are loaded, so the signals couldn't be checked."));
+    QVERIFY(notesText(bare).contains("no DBC files are loaded to find the file and message of Pack_V"));
+
+    QCOMPARE(DashAi::closestName("Pack_Volts", {"RPM", "Pack_V", "Gear"}), QString("Pack_V"));
+    QCOMPARE(DashAi::closestName("Speedometer", {"RPM", "Gear"}), QString());
+    QCOMPARE(DashAi::matchType("Bit Flags"), QString("flags"));
+    QCOMPARE(DashAi::matchType("keep-alive"), QString("periodic"));
+    QCOMPARE(DashAi::matchType("GAUGE"), QString("gauge"));
+    QCOMPARE(DashAi::matchType("Number Box"), QString("numberbox"));
+    QCOMPARE(DashAi::matchType("speedo"), QString());
+}
+
+void TestDashboard::testImportRepairs()
+{
+    const QByteArray json = R"({"name": "Repairs", "columns": 12, "widgets": [
+        {"type": "gauge", "x": 0, "y": 0, "title": "Speed", "signals": ["RPM"], "range": [0, 8000], "sweep": "270",
+         "zones": [{"from": 6000, "to": 8000, "color": "red"}, {"from": "a", "to": 2, "colour": "#00ff00"}],
+         "needleColor": "blue"},
+        {"type": "speedo", "x": 1, "y": 1, "w": 3, "h": 2, "title": "Speedo", "signals": ["Gear"]},
+        {"type": "Bar", "x": "10", "y": 0, "w": 4, "h": 1, "signals": ["Coolant"], "orientation": "Vertical", "smooth": "no"},
+        {"type": "indicator", "x": -2, "y": 0, "signals": ["Gear"], "litColor": "#ff8800",
+         "extra": {"showValue": false, "showUnit": "yes"}},
+        {"type": "label", "x": 0, "y": 6, "w": 20, "h": 1, "text": 42, "align": "Centre", "textColor": "notacolour"},
+        {"type": "keep-alive", "signals": ["ENGINE.Gear"], "values": [3], "intervalMs": "250"},
+        {"type": "button", "x": 6, "y": 8, "signals": ["Gear"], "pressValue": 3, "confirm": "false"},
+        {"text": "No type, so a label"}
+    ]})";
+    DashLayoutImport import(dbc);
+    QVERIFY2(import.read(json), qPrintable(import.errorString()));
+    const QString notes = notesText(import);
+    const QList<DashWidgetConfig> &w = import.layout().pages[0].widgets;
+    QCOMPARE(w.size(), 8);
+
+    //gauge: a range pair, a number as text, zones in American spelling, an unknown key kept and named
+    QCOMPARE(w[0].rect(), QRect(0, 0, 3, 3));
+    QVERIFY(w[0].hasRange());
+    QCOMPARE(w[0].rangeMax(), 8000.0);
+    QCOMPARE(w[0].sweep(), 270);
+    QCOMPARE(w[0].zones().size(), 1);
+    QCOMPARE(w[0].zones()[0].colour, QColor(Qt::red));
+    QVERIFY(notes.contains("1 zone without a number from, to or a colour left out"));
+    QCOMPARE(w[0].extra.value("needleColor").toString(), QString("blue"));
+    QCOMPARE(import.unknownKeyCount(), 1);
+    QVERIFY(notes.contains("Gauge \"Speed\": \"needleColor\" isn't a setting of this type; kept, but not used."));
+    //an unknown type: a value, said
+    QCOMPARE(w[1].type, QString("value"));
+    QCOMPARE(import.unknownTypeCount(), 1);
+    QVERIFY(notes.contains("Type \"speedo\" unknown (\"Speedo\"); shown as a value."));
+    //overlapping the gauge: moved
+    QVERIFY(!w[1].rect().intersects(w[0].rect()));
+    //type in another case, place as text, off the grid: moved; choices and booleans put right
+    QCOMPARE(w[2].type, QString("bar"));
+    QVERIFY(w[2].vertical());
+    QVERIFY(!w[2].smooth());
+    QVERIFY(w[2].x + w[2].w <= 12);
+    //negative place: moved; "extra" merged into the widget; American spelling
+    QCOMPARE(w[3].type, QString("indicator"));
+    QVERIFY(!w[3].showValue());
+    QVERIFY(w[3].showUnit());
+    QCOMPARE(w[3].litColour(), QColor("#ff8800"));
+    QVERIFY(!w[3].extra.contains("extra"));
+    QCOMPARE(import.movedCount(), 3);
+    QVERIFY2(notes.contains("Page \"Repairs\": 3 widgets moved to free cells (overlapping or off the grid): Value \"Speedo\", Bar, Indicator."),
+             qPrintable(notes));
+    //wider than the page: narrowed; text from a number; a colour that isn't one left out
+    QCOMPARE(w[4].w, 12);
+    QCOMPARE(w[4].labelText(), QString("42"));
+    QCOMPARE(w[4].textAlign(), QString("center"));
+    QVERIFY(!w[4].labelColour().isValid());
+    QVERIFY(notes.contains("\"textColour\" isn't a colour"));
+    QVERIFY(notes.contains("1 widget wider than its 12 columns, made narrower: Label."));
+    //no place at all: the first free cells, not counted as moved; values as text
+    QCOMPARE(w[5].type, QString("periodic"));
+    QCOMPARE(w[5].sendValues(), QStringList{"3"});
+    QCOMPARE(w[5].intervalMs(), 250);
+    QCOMPARE(w[6].pressValue(), QString("3"));
+    QVERIFY(!w[6].confirmSend());
+    QCOMPARE(w[7].type, QString("label"));
+    QCOMPARE(w[7].labelText(), QString("No type, so a label"));
+    //nothing overlaps, everything on the grid
+    for (int i = 0; i < w.size(); i++)
+    {
+        QVERIFY(!DashGrid::overlapsAny(w, w[i].rect(), i));
+        QVERIFY(w[i].x >= 0 && w[i].x + w[i].w <= 12);
+    }
+
+    //a raw message by ID as hex text, by message name, or from its signal
+    QVERIFY(import.read(R"([{"type": "rawmessage", "message": "0x100"}, {"type": "msgrate", "message": {"id": "200", "bus": 1}},
+                           {"type": "rawmessage", "message": "muxed"}, {"type": "msgrate", "signals": ["Coolant"]},
+                           {"type": "rawmessage"}])"));
+    const QList<DashWidgetConfig> &m = import.layout().pages[0].widgets;
+    QCOMPARE(m[0].messageRef(), MessageRef::of(0x100));
+    QCOMPARE(m[1].messageRef(), MessageRef::of(0x200, 1));
+    QCOMPARE(m[2].messageRef(), MessageRef::of(0x200));
+    QCOMPARE(m[3].messageRef(), MessageRef::of(0x100));
+    QVERIFY(!m[4].messageRef().isValid());
+    QVERIFY(notesText(import).contains("Raw Message: no message to show"));
+
+    //columns out of range
+    QVERIFY(import.read(R"({"columns": 99, "widgets": [{"type": "value", "signal": "RPM"}]})"));
+    QCOMPARE(import.layout().pages[0].columns, int(DashLayout::MaxColumns));
+    QVERIFY(notesText(import).contains("99 columns isn't possible"));
+}
+
+void TestDashboard::testImportControlsAndFormulas()
+{
+    const QString aiFile = loadAiDbc(dbc, dir, 1);
+    DashLayoutImport import(dbc);
+    QVERIFY(import.read(R"({"pages": [{"widgets": [
+        {"type": "toggle", "title": "Fan", "signals": ["Fan_Cmd"], "onValue": "On", "offValue": "Off"},
+        {"type": "slider", "signals": [{"signal": "Gear", "bus": 0}], "confirm": false},
+        {"type": "button", "signals": ["Coolant"]}
+    ]}],
+    "derived": [{"name": "Watts", "expression": "Pack_V * Torque"}, {"name": "Broken", "expression": "Nope * 2"}],
+    "triggers": [{"name": "Hot", "expression": "Coolant > 100", "snapshotFile": "C:/snap.csv"}]})"));
+    QCOMPARE(import.controlCount(), 3);
+    const QList<DashWidgetConfig> &w = import.layout().pages[0].widgets;
+    //a control takes the bus its DBC file is attached to; with none, it says so
+    QCOMPARE(w[0].signalRefs.first().bus, 1);
+    QCOMPARE(w[1].signalRefs.first().bus, 0);
+    QCOMPARE(w[2].signalRefs.first().bus, -1);
+    const QString notes = notesText(import);
+    QVERIFY2(notes.contains("Toggle \"Fan\" sends Fan_Cmd on bus 1, asking first. Not armed: it sends nothing until you click Arm Controls."),
+             qPrintable(notes));
+    QVERIFY(notes.contains("Slider sends Gear on bus 0, without asking first."));
+    QVERIFY(notes.contains("Button: no bus to send on"));
+    QVERIFY(notes.contains("Trigger Hot writes snapshots to C:/snap.csv."));
+    int controlNotes = 0;
+    for (const DashImportNote &n : import.notes()) controlNotes += n.kind == DashImportNote::Control;
+    QCOMPARE(controlNotes, 4);
+    //the report lists problems first, then controls
+    const QString report = import.reportText();
+    QVERIFY(report.indexOf("no bus to send on") < report.indexOf("Toggle \"Fan\" sends"));
+
+    //formulas bound to signals by name
+    QCOMPARE(import.layout().derived.size(), 2);
+    const DerivedSignal &watts = import.layout().derived[0];
+    QCOMPARE(watts.inputs.size(), 2);
+    QCOMPARE(watts.inputs[0].ref.file, aiFile);
+    QCOMPARE(watts.inputs[1].ref, ref("ENGINE", "Torque"));
+    QVERIFY(notes.contains("Derived signal Broken: \"Nope\" isn't a signal in the loaded DBC files."));
+    QCOMPARE(import.layout().triggers.size(), 1);
+    QCOMPARE(import.layout().triggers[0].inputs.size(), 1);
+    QCOMPARE(import.layout().triggers[0].inputs[0].ref, ref("ENGINE", "Coolant"));
+}
+
+void TestDashboard::testWindowPasteLayout()
+{
+    frames = {engine(4000, 1, 1000)};
+    DashboardWindow window(&frames, dbc, 2);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    window.setSendCallback([](const CommFrame &, QString *) { return true; });
+    window.setBusCheck([](int) { return QString(); });
+    window.setConfirmCallback([](const QString &) { return true; });
+    DashWidgetConfig t;
+    t.type = "toggle";
+    t.signalRefs = {ref("ENGINE", "Gear", 0)};
+    window.addWidget(t);
+    window.setDerivedSignals({powerSignal(ref("ENGINE", "RPM"), ref("ENGINE", "Torque"))});
+    QVERIFY(window.setControlsArmed(true));
+
+    const QByteArray json = R"({"pages": [
+        {"name": "Page 1", "widgets": [{"type": "gauge", "signal": "rpm"}, {"type": "value", "signal": "power"},
+                                       {"type": "toggle", "signal": "Gear", "bus": 0}]},
+        {"name": "Faults", "widgets": [{"type": "dtclist"}]}],
+        "derived": [{"name": "Power", "expression": "RPM * 2"}, {"name": "Twice", "expression": "Coolant * 2"}]})";
+    DashLayoutImport import(dbc, window.derivedSignals());
+    QVERIFY(import.read(json));
+    QVERIFY(notesText(import).contains("Derived signal Power is already on the dashboard; that one is kept."));
+
+    //added as pages: names kept apart, derived signals joined (the dashboard's Power stays), controls disarmed
+    window.addImportedLayout(import.layout(), false);
+    QVERIFY(!window.controlsArmed());
+    QCOMPARE(window.pageCount(), 3);
+    QCOMPARE(window.canvasAt(1)->pageName, QString("Page 1 (2)"));
+    QCOMPARE(window.canvasAt(2)->pageName, QString("Faults"));
+    QCOMPARE(window.currentPage(), 1);
+    QCOMPARE(window.canvasAt(1)->dashWidgets().size(), 3);
+    QCOMPARE(window.derivedSignals().size(), 2);
+    QCOMPARE(window.derivedSignals()[0].expression, QString("RPM * Torque / 9549"));
+    QCOMPARE(window.derivedSignals()[1].name, QString("Twice"));
+    QVERIFY(window.isDirty());
+    QCOMPARE(window.canvasAt(1)->dashWidgets()[0]->primarySignal(), ref("ENGINE", "RPM"));
+    QCOMPARE(window.canvasAt(1)->dashWidgets()[1]->primarySignal(), SignalRef::derivedSignal("Power"));
+
+    //replacing: only what was pasted
+    DashLayoutImport fresh(dbc);
+    QVERIFY(fresh.read(json));
+    window.addImportedLayout(fresh.layout(), true);
+    QCOMPARE(window.pageCount(), 2);
+    QCOMPARE(window.canvasAt(0)->pageName, QString("Page 1"));
+    QCOMPARE(window.derivedSignals().size(), 2);
+    QCOMPARE(window.derivedSignals()[0].expression, QString("RPM * 2"));
+    QVERIFY(window.fileName().isEmpty());
+    QVERIFY(window.isDirty());
+
+    //the dialog: from the clipboard, a report, add or replace
+    QApplication::clipboard()->setText("```json\n[{\"type\": \"gauge\", \"signal\": \"Pack_Volts\"}, {\"type\": \"slider\", \"signal\": \"Gear\", \"bus\": 1}]\n```");
+    {
+        PasteLayoutDialog dialog(dbc, window.derivedSignals(), &window);
+        QVERIFY(dialog.text().contains("Pack_Volts"));
+        QVERIFY(dialog.canApply());
+        QVERIFY2(dialog.reportText().startsWith("Read 2 widgets."), qPrintable(dialog.reportText()));
+        QVERIFY(dialog.reportText().contains("Pack_Volts: no such signal"));
+        QVERIFY(dialog.reportText().contains("Slider sends Gear on bus 1"));
+        QVERIFY(!dialog.replaceChosen());
+        dialog.setText("not json");
+        QVERIFY(!dialog.canApply());
+        QVERIFY(dialog.reportText().startsWith("Can't use this: No JSON found"));
+        dialog.setText("{\"widgets\": [{\"type\": \"value\", \"signal\": \"power\"}]}");
+        QVERIFY(dialog.canApply());
+        QVERIFY(dialog.reportText().contains("Nothing needed fixing"));
+        //replacing: the dashboard's derived signals don't come along, so "power" is no longer known to it
+        dialog.setReplace(true);
+        QVERIFY(dialog.replaceChosen());
+        QVERIFY(dialog.canApply());
+        QVERIFY2(!dialog.reportText().contains("Nothing needed fixing"), qPrintable(dialog.reportText()));
+    }
+
+    //Paste Layout... in the window: the dialog, then the pages added
+    QApplication::clipboard()->setText("{\"name\": \"From AI\", \"widgets\": [{\"type\": \"value\", \"signal\": \"Coolant\"}]}");
+    bool sawDialog = false;
+    QTimer::singleShot(0, [&]() {
+        if (auto *dialog = qobject_cast<PasteLayoutDialog *>(QApplication::activeModalWidget()))
+        {
+            sawDialog = dialog->canApply();
+            dialog->accept();
+        }
+    });
+    window.pasteLayout();
+    QVERIFY(sawDialog);
+    QCOMPARE(window.pageCount(), 3);
+    QCOMPARE(window.canvasAt(2)->pageName, QString("From AI"));
+    QCOMPARE(window.canvasAt(2)->dashWidgets().first()->primarySignal(), ref("ENGINE", "Coolant"));
 }
 
 QTEST_MAIN(TestDashboard)

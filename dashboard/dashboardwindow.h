@@ -82,6 +82,11 @@ public:
     DashWidget *addEventLog();
     DashWidget *addWidgetOfType(const QString &type); //default size, first free space, no signal
 
+    //layouts written outside SavvyCAN (an AI chat): the signal list to give it, and adding what comes back, already
+    //checked by DashLayoutImport, as new pages or in place of the dashboard. Controls in it arrive disarmed.
+    QString signalListText() const;
+    void addImportedLayout(const DashLayout &imported, bool replace);
+
     //triggers (Triggers... in the toolbar): what the dashboard does when a condition becomes true or a DTC appears
     void setTriggers(const QList<DashTrigger> &list);
     QList<DashTrigger> triggers() const { return layout.triggers; }
@@ -149,6 +154,8 @@ public slots:
     void editTriggers();
     void acknowledgeAlerts();
     void editDtcSettings();
+    void copySignalList(); //Options > Copy Signal List for AI (also in MainWindow's Dashboard menu)
+    void pasteLayout();    //Options > Paste Layout...
     void updatedFrames(int numFrames); //MainWindow::framesUpdated
     //CANConManager::framesReceived, for fast updates. offsetUs: what the frame list takes off each timestamp.
     void receivedFrames(const QVector<CommFrame> &frames, qint64 offsetUs = 0);

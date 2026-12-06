@@ -20,6 +20,7 @@
 #include "lognotesdialog.h"
 #include "lognotespanel.h"
 #include "markerpresetsdialog.h"
+#include "dashboard/dashimport.h"
 
 #include <QClipboard>
 #include <QInputDialog>
@@ -177,6 +178,17 @@ MainWindow::MainWindow(QWidget *parent) :
     connect(ui->actionDashboard_Open, &QAction::triggered, this, [this]() { showDashboard(); dashboardWindow->openDashboard(); });
     connect(ui->actionDashboard_Derived, &QAction::triggered, this, [this]() { showDashboard(); dashboardWindow->editDerivedSignals(); });
     connect(ui->actionDashboard_Triggers, &QAction::triggered, this, [this]() { showDashboard(); dashboardWindow->editTriggers(); });
+    connect(ui->actionDashboard_CopySignals, &QAction::triggered, this, [this]() {
+        if (dashboardWindow)
+        {
+            dashboardWindow->copySignalList(); //with the dashboard's derived signals
+            return;
+        }
+        QApplication::clipboard()->setText(DashAi::signalListText(dbcHandler));
+        statusBar()->showMessage(tr("Signal list copied: paste it into an AI chat, then paste its answer with "
+                                    "Dashboard > Paste Layout..."), 8000);
+    });
+    connect(ui->actionDashboard_Paste, &QAction::triggered, this, [this]() { showDashboard(); dashboardWindow->pasteLayout(); });
     connect(ui->actionSave_Continuous_Logfile, &QAction::triggered, this, &MainWindow::handleContinousLogging);
     connect(ui->actionSave_Continuous_Filtered_Logfile, &QAction::triggered, this, &MainWindow::handleContinousLoggingFiltered);
     connect(ui->actionTemporal_Graph, &QAction::triggered, this, &MainWindow::showTemporalGraphWindow);

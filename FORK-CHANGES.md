@@ -36,6 +36,7 @@ README notice again (`e56f5a3`); they stay on `fork-ci` only.
 | Signal dashboard, phase 7b: buttons and toggles that send a DBC signal's value, behind an Arm Controls switch, with confirmations, rate limits and every frame in the event log | `dashboard-phase7b-controls`, merged as `f263cbf` (#40) | not offered yet |
 | Signal dashboard, phase 7c: sliders and number boxes that send a value (once when let go, or while held), and a keep-alive that sends a message every N ms | `dashboard-phase7c-values`, merged as `de68944` (#41) | not offered yet |
 | Dashboard keep-alive rolling counter: a signal's value `counter` goes up one step with each frame sent | `keepalive-counter` | not offered yet |
+| Signal dashboard, phase 8: layouts written by AI: the `.sdash` format written down (spec, JSON Schema, examples), Copy Signal List for AI, and Paste Layout, a forgiving import that repairs and reports before applying | `dashboard-ai-layouts` | not offered yet |
 | This file and the README notice | `fork-ci` only | removed upstream (`e56f5a3`) |
 
 **Builds:** every push to `fork-ci` builds a Linux x64 AppImage and a Windows x64 package. Download them from the
@@ -173,6 +174,23 @@ LilyGO T-2CAN-FD hardware.
 ---
 
 ## Change log
+
+### 2026-12-06: Dashboard layouts written by AI (`dashboard-ai-layouts`, dashboard phase 8)
+
+- **The `.sdash` format is written down** for people and AIs: `docs/sdash-format.md` covers the file, the grid and
+  every widget type with its settings, defaults and ranges; `docs/sdash.schema.json` is a JSON Schema (draft
+  2020-12); `docs/sdash-examples/` has four complete dashboards that use every widget type between them.
+- **Dashboard > Copy Signal List for AI** (also Options in the dashboard window) copies the loaded DBC files'
+  signals as compact text, with a paragraph pointing the AI to the format: file and bus, message name, ID, length
+  and CAN or CAN FD, then each signal's unit, range, value names and multiplexing.
+- **Paste Layout...** (Options, and the Dashboard menu) reads what the AI wrote: a whole file, a page or a list of
+  widgets, even inside a Markdown block. It fills in what's missing, matches signal names without regard to case
+  (filling in file and message), moves overlapping widgets, puts right values in the wrong form, and reports every
+  change, each control and any signal it can't find (with the closest name) before anything is applied. Then it
+  adds new pages or replaces the dashboard. Controls arrive disarmed.
+- Chosen instead of an MCP server, which works only with clients that speak MCP; it stays a possible later step.
+- **Checked:** `TestDashboard` 156 tests under AddressSanitizer and UBSan, in the `savvycan-test:qt6.10` image;
+  the Release app builds. Not yet tried with a real chat's output.
 
 ### 2026-12-06: A rolling counter in the dashboard's keep-alive (`keepalive-counter`)
 

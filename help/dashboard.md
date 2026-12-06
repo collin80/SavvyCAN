@@ -11,6 +11,8 @@ The Dashboard menu has:
 - **New Dashboard** and **Open Dashboard...**: the same as New and Open in the window's toolbar.
 - **Derived Signals...**: the formulas described under Derived Signals below.
 - **Triggers...**: what the dashboard does when something happens, described under Triggers and Alerts below.
+- **Copy Signal List for AI** and **Paste Layout...**: have an AI chat write a dashboard, described under Layouts
+  Written by AI below.
 
 The dashboard reads the same frames as the main frame list: live capture, a loaded log, and playback all work. When
 "Use filtered frames in sub-windows" is on in the preferences, it reads only the frames the filters let through.
@@ -564,3 +566,40 @@ the same file names) to use a dashboard on another computer.
 
 Closing the Dashboard window only hides it; nothing is lost. When SavvyCAN quits with unsaved changes to the
 dashboard, it asks first.
+
+
+Layouts Written by AI
+=====================
+
+An AI chat (Claude, ChatGPT, a local model) can write a dashboard for you from your DBC files' signals:
+
+1. Load the DBC files, then pick **Copy Signal List for AI** (in the Dashboard menu, or under **Options** in the
+   dashboard window). The clipboard now holds every loaded signal (file and bus, message name, ID, length and CAN
+   or CAN FD, then each signal's unit, range, value names and multiplexing), the dashboard's derived signals, and
+   a paragraph that tells the AI how a dashboard file is written and where the full description is.
+2. Paste it into the chat and say what you want, for example: "Write a SavvyCAN dashboard with a page for the
+   battery: pack voltage and current as gauges, state of charge as a bar and the cell voltages as a cell grid.
+   Reply with the JSON only."
+3. Copy the AI's answer and pick **Paste Layout...** (Options in the dashboard window, or the Dashboard menu). It
+   starts with what's on the clipboard; you can also paste or type into it.
+
+Paste Layout reads a whole dashboard file, a single page or a list of widgets, even with the chat's text and a
+code block around it, and checks it as you type. **What will happen** lists everything before anything changes:
+
+- what it read (pages, widgets, derived signals, triggers);
+- what it put right: missing sizes and places filled in, signal names written in another case, a signal's file and
+  message filled in from its name, overlapping widgets or ones off the page moved to free cells, values in the
+  wrong form (a number written as text, "Vertical" for vertical);
+- what it couldn't use: a type it doesn't know (shown as a value instead), a signal that isn't in the loaded DBC
+  files (with the closest name, such as "Pack_Volts: no such signal; closest: Pack_V"), a setting the widget type
+  doesn't have;
+- every control (button, toggle, slider, number box, keep-alive): the signal it sends and the bus. Controls are
+  never armed by pasting; pasting disarms them if they were armed.
+
+Then choose **Add as new pages** (the dashboard's own pages, derived signals and triggers stay; a pasted derived
+signal with a name already taken is left out) or **Replace the whole dashboard** (it asks to save changes first),
+and click **Apply**. Fix anything left over in each widget's Properties, and save.
+
+The file format, with every widget type and its settings, is described in `docs/sdash-format.md` in the SavvyCAN
+source, with a JSON Schema (`docs/sdash.schema.json`) and example dashboards (`docs/sdash-examples/`). An AI that
+can read web pages can be given its address; the signal list already includes it.

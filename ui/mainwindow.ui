@@ -510,6 +510,9 @@
     <addaction name="separator"/>
     <addaction name="actionDashboard_Derived"/>
     <addaction name="actionDashboard_Triggers"/>
+    <addaction name="separator"/>
+    <addaction name="actionDashboard_CopySignals"/>
+    <addaction name="actionDashboard_Paste"/>
    </widget>
    <widget class="QMenu" name="menuSend_Frames">
     <property name="title">
@@ -773,6 +776,19 @@
   <action name="actionDashboard_Derived">
    <property name="text">
     <string>Derived Signals...</string>
+   </property>
+  </action>
+  <action name="actionDashboard_CopySignals">
+   <property name="text">
+    <string>Copy Signal List for AI</string>
+   </property>
+   <property name="toolTip">
+    <string>Copy the loaded DBC files' signals, with a pointer to the dashboard layout format, for an AI chat</string>
+   </property>
+  </action>
+  <action name="actionDashboard_Paste">
+   <property name="text">
+    <string>Paste Layout...</string>
    </property>
   </action>
   <action name="actionSignal_Viewer">

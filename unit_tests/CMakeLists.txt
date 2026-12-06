@@ -283,6 +283,8 @@ set(TEST_SOURCES_DASHBOARD
     ../dashboard/dashwidget.cpp
     ../dashboard/dashwidgetdialog.cpp
     ../dashboard/deriveddialog.cpp
+    ../dashboard/dashimport.cpp
+    ../dashboard/pastelayoutdialog.cpp
     ../dashboard/signalhub.cpp
     ../dashboard/signalpickerdialog.cpp
     ../dashboard/signalref.cpp

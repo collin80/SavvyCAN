@@ -30,6 +30,7 @@ playback graph fix.
 | 6b: cell grid, XY plot, state timeline, histogram | Merged: #34 → `2e49396` (2026-12-05). 119/119 under ASan/UBSan; Fork Build CI passed (Linux, Windows, unit tests). Not yet tried with a live bus |
 | 6c: label, sparkline, several needles, compass | Merged: #35 → `1531618` (2026-12-05). 125/125 under ASan/UBSan; Fork Build CI passed (Linux, Windows, unit tests). Not yet tried with a live bus |
 | 7: controls that send frames | Decided 2026-12-06 (question 10): build it as 7a (DBC signal encoder), 7b (arming, sender, buttons and toggles) and 7c (sliders, number boxes, keep-alive), CAN and CAN FD. 7a merged: #39 → `a9d26b1` (2026-12-06), `TestDbcEncode` 17, with two decoder fixes and a loader fix; Fork Build CI passed. 7b merged: #40 → `f263cbf` (2026-12-06), `TestDashboard` 140; Fork Build CI passed. 7c merged: #41 → `de68944` (2026-12-06), `TestDashboard` 147; Fork Build CI passed. Keep-alive rolling counter on `keepalive-counter`. Not yet tried on a bus |
+| 8: layouts written by AI (format spec and schema, Copy Signal List for AI, Paste Layout) | Built on `dashboard-ai-layouts` (2026-12-06, from `0c1ba44`): `TestDashboard` 156 under ASan/UBSan. Not yet tried with a real chat's output |
 
 ---
 
@@ -869,6 +870,46 @@ classic and FD frames and the rate limits, then the HVAC bench's CAN side.
 
 Not planned: signal values in the Send Frames window (it could use 7a's encoder later, as its own PR).
 
+### Phase 8: layouts written by AI (`dashboard-ai-layouts`)
+
+Asked for on 2026-12-06: a way for any AI (Claude, ChatGPT, a local model) to write dashboards. Chosen over an MCP
+server: a written format, the signals as text to paste into a chat, and a forgiving import for what comes back. It
+works with any chat and needs nothing running beside SavvyCAN.
+
+As built (2026-12-06, from `de68944`, rebased onto `0c1ba44`):
+
+- **The format, written down:** `docs/sdash-format.md` (top level, pages and grid, signal and message references,
+  colours and zones, every widget type with its settings, defaults and ranges, derived signals, triggers, DTC
+  settings, what Open and Paste Layout do) and `docs/sdash.schema.json` (JSON Schema draft 2020-12, a settings block
+  per type). Four examples in `docs/sdash-examples/` use all 23 widget types between them.
+- **Copy Signal List for AI** (Dashboard menu, and Options in the dashboard window): a one-paragraph preamble (the
+  spec's address, the file skeleton, the widget types, the grid rule, "controls only when asked"), then each DBC
+  file with its bus, each message (name, ID, std/ext, length, CAN or CAN FD) and each signal (unit, DBC range, value
+  names, multiplexor or `mux=N of Mux`, comment). The window adds its derived signals. `DashAi::signalListText` in
+  `dashboard/dashimport.*`.
+- **Paste Layout...** (Options, and the Dashboard menu): `PasteLayoutDialog` (`dashboard/pastelayoutdialog.*`) takes
+  the clipboard or typed JSON and shows `DashLayoutImport`'s report before anything changes; Apply adds the result
+  as new pages (names kept apart, derived signals and triggers joined, the dashboard's kept on a name clash) or
+  replaces the dashboard (asking to save first). Controls are listed and arrive disarmed; pasting disarms.
+- `DashLayoutImport` (`dashboard/dashimport.*`): accepts a whole file, a page, a list of pages, a list of widgets or
+  one widget, inside a Markdown fence or with prose around it, and with trailing commas. It fills in format,
+  version, sizes and places; matches types (`"Bit Flags"`, `"keep-alive"`) and signal names without regard to case,
+  fills in file and message for a unique name or `Message.Signal`, finds a signal under the right message when the
+  given one is wrong, and names the closest signal when there is none; moves overlapping or off-grid widgets with
+  `DashGrid::findFreeSpot` (widgets with a valid place keep it, in order); puts right values in the wrong form,
+  merges a nested `"extra"`, takes `color` and `"range": [a, b]`; keeps unknown keys and names them; ties derived
+  and trigger formulas with `DerivedSignalsDialog::bindInputs`; gives a control without a bus its DBC file's bus.
+  The settings table per type (`DashAi::settingKeys`) follows what the Properties dialog shows for each type.
+- Tests: `TestDashboard` 156 (8 more): the examples load with `DashLayout::fromJson` and import with nothing to
+  repair; the schema's types equal `DashWidget::types()` and each type's settings equal `DashAi::settingKeys`; the
+  spec has a section for every type; the signal list (multiplexing, CAN FD, 29-bit, value names, derived) and Copy
+  Signal List; each input shape and error; signal matching; every repair; controls, buses and formulas; adding and
+  replacing in the window, the dialog, and Paste Layout... end to end.
+
+Possible later step: an MCP server, so an AI client could read the signal list and write layouts straight into a
+running SavvyCAN without copy and paste. Not built: it needs a server running beside SavvyCAN and only helps clients
+that speak MCP; the spec, schema and import above are what it would use.
+
 
 ---
 
@@ -942,7 +983,9 @@ In order:
 3. **Phase 6 (merged):** try the widgets on a live bus (press buttons with a Raw Message open, pull an ECU's fuse
    with a Message Rate open, watch a pack's cells on a Cell Grid).
 4. **Phase 7 (decided):** 7a, 7b and 7c merged: phase 7 is done. Then try them on the CAN FD bench (section 7).
-5. **Tidy up:** delete the merged branches of phases 1 to 6 (`dashboard-phase1` to `dashboard-phase6c-polish`,
+5. **Phase 8 (built):** ask an AI or two for layouts from a real DBC's signal list and paste them; anything the
+   import should forgive and doesn't becomes a fix. An MCP server stays a possible later step (phase 8).
+6. **Tidy up:** delete the merged branches of phases 1 to 6 (`dashboard-phase1` to `dashboard-phase6c-polish`,
    `obd2-dtc-polling`, `obd2-uds-dtcs`, `obd2-dtc-clear`; GitHub and local) and their worktrees.
 
 Follow-ups left out on purpose, each small enough for its own PR if wanted:

@@ -1,0 +1,1522 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Tom-evnut/SavvyCAN/blob/fork-ci/docs/sdash.schema.json",
+  "title": "SavvyCAN dashboard layout (.sdash)",
+  "description": "A SavvyCAN dashboard: pages of widgets on a grid of cells, showing DBC signals. See docs/sdash-format.md. Keys not listed here are kept when SavvyCAN loads and saves the file.",
+  "type": "object",
+  "required": [
+    "format",
+    "version"
+  ],
+  "properties": {
+    "format": {
+      "const": "savvycan-dashboard"
+    },
+    "version": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 1,
+      "description": "Format version. This SavvyCAN reads version 1."
+    },
+    "dbcFiles": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "DBC files the signals come from (written on save, informational)."
+    },
+    "pages": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/page"
+      },
+      "description": "The pages, shown as tabs. Without any, one empty page."
+    },
+    "derived": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/derived"
+      }
+    },
+    "triggers": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/trigger"
+      }
+    },
+    "dtc": {
+      "$ref": "#/$defs/dtcSettings"
+    }
+  },
+  "$defs": {
+    "page": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "The tab's name."
+        },
+        "columns": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 48,
+          "default": 12,
+          "description": "Grid columns; cells stretch with the window."
+        },
+        "widgets": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/widget"
+          }
+        }
+      }
+    },
+    "widget": {
+      "type": "object",
+      "description": "A widget. Type settings sit directly in this object (not in a nested object).",
+      "properties": {
+        "type": {
+          "enum": [
+            "value",
+            "gauge",
+            "bar",
+            "indicator",
+            "graph",
+            "stats",
+            "table",
+            "dtclist",
+            "eventlog",
+            "rawmessage",
+            "msgrate",
+            "flags",
+            "cells",
+            "xy",
+            "timeline",
+            "histogram",
+            "label",
+            "compass",
+            "button",
+            "toggle",
+            "slider",
+            "numberbox",
+            "periodic"
+          ],
+          "default": "value"
+        },
+        "x": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 0,
+          "description": "Column of the top left cell (0 is leftmost)."
+        },
+        "y": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 0,
+          "description": "Row of the top left cell (0 is the top)."
+        },
+        "w": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 48,
+          "default": 3,
+          "description": "Width in cells; x + w must not exceed the page's columns."
+        },
+        "h": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 2,
+          "description": "Height in cells (rows are unlimited)."
+        },
+        "title": {
+          "type": "string",
+          "description": "Shown at the top. Empty or absent: the signal's name."
+        },
+        "signals": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/signalRef"
+          },
+          "description": "The signals shown. Most types take one; graph, table, flags, cells, xy (exactly 2), timeline and periodic take several; gauge up to 3; dtclist, eventlog, label, rawmessage and msgrate none."
+        },
+        "staleMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 600000,
+          "default": 2000,
+          "description": "Greyed out when no new value for this long. 0: never."
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "value"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "description": "One signal as a large number with its unit; optionally a sparkline. Default size 3x2 cells.",
+            "properties": {
+              "decimals": {
+                "$ref": "#/$defs/settings/decimals"
+              },
+              "showUnit": {
+                "$ref": "#/$defs/settings/showUnit"
+              },
+              "unit": {
+                "$ref": "#/$defs/settings/unit"
+              },
+              "zones": {
+                "$ref": "#/$defs/settings/zones"
+              },
+              "sparkline": {
+                "$ref": "#/$defs/settings/sparkline"
+              },
+              "seconds": {
+                "$ref": "#/$defs/settings/seconds",
+                "default": 30
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "gauge"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "description": "A round dial with needle; up to 3 signals (needles) sharing the first one's range. Default size 3x3 cells.",
+            "properties": {
+              "decimals": {
+                "$ref": "#/$defs/settings/decimals"
+              },
+              "showUnit": {
+                "$ref": "#/$defs/settings/showUnit"
+              },
+              "unit": {
+                "$ref": "#/$defs/settings/unit"
+              },
+              "zones": {
+                "$ref": "#/$defs/settings/zones"
+              },
+              "min": {
+                "$ref": "#/$defs/settings/min"
+              },
+              "max": {
+                "$ref": "#/$defs/settings/max"
+              },
+              "smooth": {
+                "$ref": "#/$defs/settings/smooth"
+              },
+              "sweep": {
+                "$ref": "#/$defs/settings/sweep"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "bar"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "description": "A bar filled to the value, horizontal or vertical. Default size 4x2 cells.",
+            "properties": {
+              "decimals": {
+                "$ref": "#/$defs/settings/decimals"
+              },
+              "showUnit": {
+                "$ref": "#/$defs/settings/showUnit"
+              },
+              "unit": {
+                "$ref": "#/$defs/settings/unit"
+              },
+              "zones": {
+                "$ref": "#/$defs/settings/zones"
+              },
+              "min": {
+                "$ref": "#/$defs/settings/min"
+              },
+              "max": {
+                "$ref": "#/$defs/settings/max"
+              },
+              "smooth": {
+                "$ref": "#/$defs/settings/smooth"
+              },
+              "orientation": {
+                "$ref": "#/$defs/settings/orientation"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "indicator"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "description": "A lamp: lit when the value is not 0, or in the colour of the zone the value is in. Default size 2x2 cells.",
+            "properties": {
+              "decimals": {
+                "$ref": "#/$defs/settings/decimals"
+              },
+              "showUnit": {
+                "$ref": "#/$defs/settings/showUnit"
+              },
+              "unit": {
+                "$ref": "#/$defs/settings/unit"
+              },
+              "zones": {
+                "$ref": "#/$defs/settings/zones"
+              },
+              "litColour": {
+                "$ref": "#/$defs/settings/litColour"
+              },
+              "showValue": {
+                "$ref": "#/$defs/settings/showValue"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "graph"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "description": "Signals over time, one line each. Default size 6x3 cells.",
+            "properties": {
+              "decimals": {
+                "$ref": "#/$defs/settings/decimals"
+              },
+              "min": {
+                "$ref": "#/$defs/settings/min"
+              },
+              "max": {
+                "$ref": "#/$defs/settings/max"
+              },
+              "seconds": {
+                "$ref": "#/$defs/settings/seconds",
+                "default": 30
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "stats"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "description": "One signal's value with min, average and max over a time span. Default size 3x3 cells.",
+            "properties": {
+              "decimals": {
+                "$ref": "#/$defs/settings/decimals"
+              },
+              "showUnit": {
+                "$ref": "#/$defs/settings/showUnit"
+              },
+              "unit": {
+                "$ref": "#/$defs/settings/unit"
+              },
+              "zones": {
+                "$ref": "#/$defs/settings/zones"
+              },
+              "seconds": {
+                "$ref": "#/$defs/settings/seconds",
+                "default": 60
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "table"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "description": "Many signals as rows of name and value. Default size 4x4 cells.",
+            "properties": {
+              "decimals": {
+                "$ref": "#/$defs/settings/decimals"
+              },
+              "showUnit": {
+                "$ref": "#/$defs/settings/showUnit"
+              },
+              "unit": {
+                "$ref": "#/$defs/settings/unit"
+              },
+              "zones": {
+                "$ref": "#/$defs/settings/zones"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "dtclist"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "description": "Diagnostic trouble codes the ECUs report. No signals. Default size 8x4 cells.",
+            "properties": {
+              "presentOnly": {
+                "$ref": "#/$defs/settings/presentOnly"
+              },
+              "dtcSource": {
+                "$ref": "#/$defs/settings/dtcSource"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "eventlog"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "description": "Triggers acting, DTCs, frames sent. No signals. Default size 6x4 cells.",
+            "properties": {
+              "triggerEvents": {
+                "$ref": "#/$defs/settings/triggerEvents"
+              },
+              "dtcEvents": {
+                "$ref": "#/$defs/settings/dtcEvents"
+              },
+              "controlEvents": {
+                "$ref": "#/$defs/settings/controlEvents"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "rawmessage"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "description": "A message's bytes as bits or hex, changed bits lit. Needs `message`, no signals. Default size 6x4 cells.",
+            "properties": {
+              "message": {
+                "$ref": "#/$defs/settings/message"
+              },
+              "view": {
+                "$ref": "#/$defs/settings/view"
+              },
+              "fadeMs": {
+                "$ref": "#/$defs/settings/fadeMs"
+              },
+              "bitOrder": {
+                "$ref": "#/$defs/settings/bitOrder"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "msgrate"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "description": "How often a message comes, and whether it went missing. Needs `message`, no signals. Default size 3x3 cells.",
+            "properties": {
+              "message": {
+                "$ref": "#/$defs/settings/message"
+              },
+              "decimals": {
+                "$ref": "#/$defs/settings/decimals"
+              },
+              "seconds": {
+                "$ref": "#/$defs/settings/seconds",
+                "default": 10
+              },
+              "missingPeriods": {
+                "$ref": "#/$defs/settings/missingPeriods"
+              },
+              "expectedMs": {
+                "$ref": "#/$defs/settings/expectedMs"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "flags"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "description": "One signal's bits, or several signals, as small lamps. Default size 4x2 cells.",
+            "properties": {
+              "labels": {
+                "$ref": "#/$defs/settings/labels"
+              },
+              "activeLow": {
+                "$ref": "#/$defs/settings/activeLow"
+              },
+              "columns": {
+                "$ref": "#/$defs/settings/columns"
+              },
+              "litColour": {
+                "$ref": "#/$defs/settings/litColour"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "cells"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "description": "Many alike signals (cell voltages) as a grid of small bars with min/max/avg/spread. Default size 8x4 cells.",
+            "properties": {
+              "decimals": {
+                "$ref": "#/$defs/settings/decimals"
+              },
+              "showUnit": {
+                "$ref": "#/$defs/settings/showUnit"
+              },
+              "unit": {
+                "$ref": "#/$defs/settings/unit"
+              },
+              "zones": {
+                "$ref": "#/$defs/settings/zones"
+              },
+              "min": {
+                "$ref": "#/$defs/settings/min"
+              },
+              "max": {
+                "$ref": "#/$defs/settings/max"
+              },
+              "pattern": {
+                "$ref": "#/$defs/settings/pattern"
+              },
+              "columns": {
+                "$ref": "#/$defs/settings/columns"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "xy"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "description": "Exactly two signals: the first on X, the second on Y, as a fading trail. Default size 5x4 cells.",
+            "properties": {
+              "decimals": {
+                "$ref": "#/$defs/settings/decimals"
+              },
+              "min": {
+                "$ref": "#/$defs/settings/min"
+              },
+              "max": {
+                "$ref": "#/$defs/settings/max"
+              },
+              "xMin": {
+                "$ref": "#/$defs/settings/xMin"
+              },
+              "xMax": {
+                "$ref": "#/$defs/settings/xMax"
+              },
+              "seconds": {
+                "$ref": "#/$defs/settings/seconds",
+                "default": 10
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "timeline"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "description": "Signals with states as coloured bands over time. Default size 8x3 cells.",
+            "properties": {
+              "decimals": {
+                "$ref": "#/$defs/settings/decimals"
+              },
+              "zones": {
+                "$ref": "#/$defs/settings/zones"
+              },
+              "seconds": {
+                "$ref": "#/$defs/settings/seconds",
+                "default": 30
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "histogram"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "description": "How often one signal had each value over a time span. Default size 4x3 cells.",
+            "properties": {
+              "decimals": {
+                "$ref": "#/$defs/settings/decimals"
+              },
+              "showUnit": {
+                "$ref": "#/$defs/settings/showUnit"
+              },
+              "unit": {
+                "$ref": "#/$defs/settings/unit"
+              },
+              "zones": {
+                "$ref": "#/$defs/settings/zones"
+              },
+              "seconds": {
+                "$ref": "#/$defs/settings/seconds",
+                "default": 60
+              },
+              "binWidth": {
+                "$ref": "#/$defs/settings/binWidth"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "label"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "description": "Text with no signal: a heading or a note. Default size 4x1 cells.",
+            "properties": {
+              "text": {
+                "$ref": "#/$defs/settings/text"
+              },
+              "textSize": {
+                "$ref": "#/$defs/settings/textSize"
+              },
+              "align": {
+                "$ref": "#/$defs/settings/align"
+              },
+              "textColour": {
+                "$ref": "#/$defs/settings/textColour"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "compass"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "description": "A dial that goes all the way round (heading, steering angle); zones in degrees clockwise from the top. Default size 3x3 cells.",
+            "properties": {
+              "decimals": {
+                "$ref": "#/$defs/settings/decimals"
+              },
+              "showUnit": {
+                "$ref": "#/$defs/settings/showUnit"
+              },
+              "unit": {
+                "$ref": "#/$defs/settings/unit"
+              },
+              "zones": {
+                "$ref": "#/$defs/settings/zones"
+              },
+              "smooth": {
+                "$ref": "#/$defs/settings/smooth"
+              },
+              "compassPoints": {
+                "$ref": "#/$defs/settings/compassPoints"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "button"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "description": "CONTROL: sends pressValue (and releaseValue when let go) into its signal's message. Default size 3x2 cells.",
+            "properties": {
+              "pressValue": {
+                "$ref": "#/$defs/settings/pressValue"
+              },
+              "releaseValue": {
+                "$ref": "#/$defs/settings/releaseValue"
+              },
+              "confirm": {
+                "$ref": "#/$defs/settings/confirm"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "toggle"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "description": "CONTROL: sends onValue and offValue in turn. Default size 3x2 cells.",
+            "properties": {
+              "decimals": {
+                "$ref": "#/$defs/settings/decimals"
+              },
+              "showUnit": {
+                "$ref": "#/$defs/settings/showUnit"
+              },
+              "unit": {
+                "$ref": "#/$defs/settings/unit"
+              },
+              "onValue": {
+                "$ref": "#/$defs/settings/onValue"
+              },
+              "offValue": {
+                "$ref": "#/$defs/settings/offValue"
+              },
+              "confirm": {
+                "$ref": "#/$defs/settings/confirm"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "slider"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "description": "CONTROL: sends a number from a range. Default size 4x2 cells.",
+            "properties": {
+              "decimals": {
+                "$ref": "#/$defs/settings/decimals"
+              },
+              "showUnit": {
+                "$ref": "#/$defs/settings/showUnit"
+              },
+              "unit": {
+                "$ref": "#/$defs/settings/unit"
+              },
+              "min": {
+                "$ref": "#/$defs/settings/min"
+              },
+              "max": {
+                "$ref": "#/$defs/settings/max"
+              },
+              "step": {
+                "$ref": "#/$defs/settings/step"
+              },
+              "sendWhileHeld": {
+                "$ref": "#/$defs/settings/sendWhileHeld"
+              },
+              "holdRate": {
+                "$ref": "#/$defs/settings/holdRate"
+              },
+              "confirm": {
+                "$ref": "#/$defs/settings/confirm"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "numberbox"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "description": "CONTROL: a number stepped with - and + or typed, sent into its signal. Default size 3x2 cells.",
+            "properties": {
+              "decimals": {
+                "$ref": "#/$defs/settings/decimals"
+              },
+              "showUnit": {
+                "$ref": "#/$defs/settings/showUnit"
+              },
+              "unit": {
+                "$ref": "#/$defs/settings/unit"
+              },
+              "min": {
+                "$ref": "#/$defs/settings/min"
+              },
+              "max": {
+                "$ref": "#/$defs/settings/max"
+              },
+              "step": {
+                "$ref": "#/$defs/settings/step"
+              },
+              "sendWhileHeld": {
+                "$ref": "#/$defs/settings/sendWhileHeld"
+              },
+              "holdRate": {
+                "$ref": "#/$defs/settings/holdRate"
+              },
+              "confirm": {
+                "$ref": "#/$defs/settings/confirm"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "periodic"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "description": "CONTROL (keep-alive): sends one message every intervalMs while started; signals all in that message. Default size 3x2 cells.",
+            "properties": {
+              "values": {
+                "$ref": "#/$defs/settings/values"
+              },
+              "intervalMs": {
+                "$ref": "#/$defs/settings/intervalMs"
+              },
+              "confirm": {
+                "$ref": "#/$defs/settings/confirm"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "signalRef": {
+      "description": "A signal: a DBC signal by file, message and signal name, or a derived signal by name.",
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "derived"
+          ],
+          "properties": {
+            "derived": {
+              "type": "string",
+              "description": "A derived signal's name (see top-level derived)."
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "file",
+            "message",
+            "signal"
+          ],
+          "properties": {
+            "file": {
+              "type": "string",
+              "description": "DBC file name with extension, as the DBC File Manager lists it (\"ev.dbc\")."
+            },
+            "message": {
+              "type": "string",
+              "description": "Message name (case ignored)."
+            },
+            "signal": {
+              "type": "string",
+              "description": "Signal name (exact case)."
+            },
+            "bus": {
+              "type": "integer",
+              "minimum": -1,
+              "default": -1,
+              "description": "-1: the bus the DBC file is attached to. 0 and up: only frames from that bus (controls: the bus they send on)."
+            }
+          }
+        }
+      ]
+    },
+    "messageRef": {
+      "type": "object",
+      "required": [
+        "id"
+      ],
+      "properties": {
+        "id": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 536870911,
+          "description": "Message ID as a JSON number (decimal): 0x123 is 291."
+        },
+        "bus": {
+          "type": "integer",
+          "minimum": -1,
+          "default": -1,
+          "description": "-1: any bus."
+        }
+      }
+    },
+    "zone": {
+      "type": "object",
+      "required": [
+        "from",
+        "to",
+        "colour"
+      ],
+      "properties": {
+        "from": {
+          "type": "number",
+          "description": "Low end, included."
+        },
+        "to": {
+          "type": "number",
+          "description": "High end, included. from == to marks one value (a value-table entry)."
+        },
+        "colour": {
+          "type": "string",
+          "description": "A colour: \"#rrggbb\", \"#aarrggbb\" or an SVG colour name such as \"red\"."
+        }
+      }
+    },
+    "settings": {
+      "decimals": {
+        "type": "integer",
+        "minimum": -1,
+        "maximum": 6,
+        "default": -1,
+        "description": "Decimal places. -1: worked out from the DBC factor and offset (3 for floating point signals)."
+      },
+      "showUnit": {
+        "type": "boolean",
+        "default": true,
+        "description": "Show the unit after the number."
+      },
+      "unit": {
+        "type": "string",
+        "default": "",
+        "description": "A unit shown instead of the DBC's. Empty: the DBC's unit."
+      },
+      "zones": {
+        "type": "array",
+        "items": {
+          "$ref": "#/$defs/zone"
+        },
+        "description": "Colour zones: ranges of the value, each with a colour. Where they overlap, the later one wins."
+      },
+      "min": {
+        "type": "number",
+        "description": "Low end of the range. Give min and max together; without them the DBC's range is used (graph: fitted to the lines)."
+      },
+      "max": {
+        "type": "number",
+        "description": "High end of the range (greater than min)."
+      },
+      "smooth": {
+        "type": "boolean",
+        "default": true,
+        "description": "Needle or bar eases to each new value."
+      },
+      "sweep": {
+        "type": "integer",
+        "minimum": 90,
+        "maximum": 330,
+        "default": 240,
+        "description": "How far round the dial goes, in degrees."
+      },
+      "orientation": {
+        "enum": [
+          "horizontal",
+          "vertical"
+        ],
+        "default": "horizontal"
+      },
+      "litColour": {
+        "type": "string",
+        "description": "Lamp colour when lit and no zone applies.",
+        "default": "#2eb84b"
+      },
+      "showValue": {
+        "type": "boolean",
+        "default": true,
+        "description": "Show the value under the lamp."
+      },
+      "seconds": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 3600,
+        "description": "Time span in seconds (graph, statistic, trail, sparkline, histogram, message rate)."
+      },
+      "sparkline": {
+        "type": "boolean",
+        "default": false,
+        "description": "A small line of the last `seconds` under the number."
+      },
+      "presentOnly": {
+        "type": "boolean",
+        "default": false,
+        "description": "List only codes still present."
+      },
+      "dtcSource": {
+        "enum": [
+          "all",
+          "obd",
+          "uds",
+          "kwp",
+          "j1939"
+        ],
+        "default": "all",
+        "description": "Which kinds of trouble codes to list."
+      },
+      "triggerEvents": {
+        "type": "boolean",
+        "default": true,
+        "description": "List triggers acting."
+      },
+      "dtcEvents": {
+        "type": "boolean",
+        "default": true,
+        "description": "List DTCs appearing and going."
+      },
+      "controlEvents": {
+        "type": "boolean",
+        "default": true,
+        "description": "List frames sent by controls, and arming."
+      },
+      "message": {
+        "$ref": "#/$defs/messageRef"
+      },
+      "view": {
+        "enum": [
+          "bits",
+          "hex"
+        ],
+        "default": "bits"
+      },
+      "fadeMs": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 10000,
+        "default": 1500,
+        "description": "How long a changed bit stays lit. 0: off."
+      },
+      "bitOrder": {
+        "enum": [
+          "msb",
+          "lsb"
+        ],
+        "default": "msb",
+        "description": "Bit 7 (msb) or bit 0 (lsb) on the left."
+      },
+      "missingPeriods": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 100,
+        "default": 3,
+        "description": "MISSING after this many periods without a frame."
+      },
+      "expectedMs": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 3600000,
+        "default": 0,
+        "description": "The expected period in ms. 0: the average seen."
+      },
+      "labels": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "A label per bit (one signal) or per signal, bit 0 first. Empty strings: from the DBC."
+      },
+      "activeLow": {
+        "type": "boolean",
+        "default": false,
+        "description": "Lamps light when the bit is 0."
+      },
+      "columns": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 32,
+        "default": 0,
+        "description": "Lamps or cells per row. 0: fitted to the widget."
+      },
+      "pattern": {
+        "type": "string",
+        "description": "Signal name pattern the cells come from: \"Cell_V_*\" (any message) or \"BMS_Cells.*\" (a message's signals). * and ? wildcards, case ignored."
+      },
+      "xMin": {
+        "type": "number",
+        "description": "X axis low end (with xMax); fitted to the points without them."
+      },
+      "xMax": {
+        "type": "number",
+        "description": "X axis high end."
+      },
+      "binWidth": {
+        "type": "number",
+        "minimum": 0,
+        "default": 0,
+        "description": "Width of each bar. 0: fitted to the values."
+      },
+      "text": {
+        "type": "string",
+        "description": "The label's text; may hold several lines."
+      },
+      "textSize": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 400,
+        "default": 0,
+        "description": "Text size in pixels. 0: as large as fits."
+      },
+      "align": {
+        "enum": [
+          "left",
+          "center",
+          "right"
+        ],
+        "default": "center"
+      },
+      "textColour": {
+        "type": "string",
+        "description": "Text colour. Absent: the theme's text colour."
+      },
+      "compassPoints": {
+        "type": "boolean",
+        "default": true,
+        "description": "N, E, S, W round the ring (else degrees every 30)."
+      },
+      "pressValue": {
+        "type": "string",
+        "default": "1",
+        "description": "Value a click sends: a number (\"12.5\") or a value-table name (\"On\")."
+      },
+      "releaseValue": {
+        "type": "string",
+        "default": "",
+        "description": "Given: the button is held, sending pressValue when pressed and this when let go."
+      },
+      "onValue": {
+        "type": "string",
+        "default": "1",
+        "description": "Value sent when switched on."
+      },
+      "offValue": {
+        "type": "string",
+        "default": "0",
+        "description": "Value sent when switched off."
+      },
+      "confirm": {
+        "type": "boolean",
+        "default": true,
+        "description": "Ask before sending."
+      },
+      "step": {
+        "type": "number",
+        "minimum": 0,
+        "default": 0,
+        "description": "Values snap to this step from the bottom of the range. 0: the DBC factor."
+      },
+      "sendWhileHeld": {
+        "type": "boolean",
+        "default": false,
+        "description": "Keep sending holdRate times a second while held (else once, when let go)."
+      },
+      "holdRate": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 10,
+        "default": 5,
+        "description": "Frames a second while held."
+      },
+      "intervalMs": {
+        "type": "integer",
+        "minimum": 100,
+        "maximum": 60000,
+        "default": 500,
+        "description": "How often the keep-alive sends, in ms."
+      },
+      "values": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "A value for each signal, in the order of signals. Empty string: the signal stays as the base frame has it. \"counter\": a rolling counter, one step up per frame, wrapping at the signal's range."
+      }
+    },
+    "derived": {
+      "type": "object",
+      "required": [
+        "name",
+        "expression"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Unique name; widgets refer to it as {\"derived\": name}."
+        },
+        "expression": {
+          "type": "string",
+          "description": "Formula over signals: + - * / % ^, comparisons, && || !, a ? b : c, & | << >>, abs min max sqrt pow round floor ceil clamp log log10 exp sin cos tan atan2 sign if, pi, e. Signals by name, Message.Signal, or [Any name]."
+        },
+        "unit": {
+          "type": "string"
+        },
+        "inputs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "name",
+              "file",
+              "message",
+              "signal"
+            ],
+            "properties": {
+              "name": {
+                "type": "string",
+                "description": "The name as written in the expression."
+              },
+              "file": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              },
+              "signal": {
+                "type": "string"
+              },
+              "bus": {
+                "type": "integer",
+                "minimum": -1,
+                "default": -1
+              }
+            }
+          },
+          "description": "Each name in the expression tied to a DBC signal. May be left out: SavvyCAN looks the names up when the layout is pasted."
+        },
+        "min": {
+          "type": "number",
+          "description": "Range for gauges and bars (with max)."
+        },
+        "max": {
+          "type": "number"
+        }
+      }
+    },
+    "trigger": {
+      "type": "object",
+      "required": [
+        "name"
+      ],
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "enabled": {
+          "type": "boolean",
+          "default": true
+        },
+        "condition": {
+          "enum": [
+            "formula",
+            "dtc",
+            "missing"
+          ],
+          "default": "formula"
+        },
+        "expression": {
+          "type": "string",
+          "description": "condition formula: acts while/when this is not 0."
+        },
+        "inputs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "name",
+              "file",
+              "message",
+              "signal"
+            ],
+            "properties": {
+              "name": {
+                "type": "string",
+                "description": "The name as written in the expression."
+              },
+              "file": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              },
+              "signal": {
+                "type": "string"
+              },
+              "bus": {
+                "type": "integer",
+                "minimum": -1,
+                "default": -1
+              }
+            }
+          }
+        },
+        "dtcPattern": {
+          "type": "string",
+          "description": "condition dtc: codes to watch, \"P03*, U0100\"; empty: any."
+        },
+        "dtcNewOnly": {
+          "type": "boolean",
+          "default": false
+        },
+        "missingMessage": {
+          "$ref": "#/$defs/messageRef"
+        },
+        "missingPeriods": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100,
+          "default": 3
+        },
+        "missingExpectedMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 3600000,
+          "default": 0
+        },
+        "when": {
+          "enum": [
+            "becomes",
+            "while"
+          ],
+          "default": "becomes",
+          "description": "Act once as it becomes true, or again and again (at most once a second) while true."
+        },
+        "holdMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 3600000,
+          "default": 0,
+          "description": "True for this long before acting."
+        },
+        "cooldownMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 86400000,
+          "default": 0,
+          "description": "Not again for this long after acting."
+        },
+        "alert": {
+          "type": "boolean",
+          "default": true
+        },
+        "severity": {
+          "enum": [
+            "info",
+            "warning",
+            "alarm"
+          ],
+          "default": "warning"
+        },
+        "message": {
+          "type": "string",
+          "description": "Alert text; empty: the name."
+        },
+        "alertSeconds": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 86400,
+          "default": 0,
+          "description": "Alert goes after this long; 0: until acknowledged."
+        },
+        "sound": {
+          "type": "boolean",
+          "default": false
+        },
+        "flash": {
+          "type": "boolean",
+          "default": true
+        },
+        "marker": {
+          "type": "boolean",
+          "default": false,
+          "description": "A marker in the log notes."
+        },
+        "showPage": {
+          "type": "string",
+          "description": "Switch to the page of this name."
+        },
+        "snapshotFile": {
+          "type": "string",
+          "description": "Append every dashboard signal's value to this CSV file."
+        },
+        "logging": {
+          "enum": [
+            "start",
+            "stop"
+          ],
+          "description": "Start or stop continuous logging."
+        },
+        "logFile": {
+          "type": "string",
+          "description": "Where logging start writes."
+        }
+      }
+    },
+    "dtcSettings": {
+      "type": "object",
+      "properties": {
+        "obd11Bit": {
+          "type": "boolean",
+          "default": true,
+          "description": "Read replies on 0x7E8-0x7EF."
+        },
+        "obd29Bit": {
+          "type": "boolean",
+          "default": true,
+          "description": "Read replies on 0x18DAF1xx."
+        },
+        "extraIds": {
+          "type": "string",
+          "description": "More reply IDs in hex: \"0x7A8-0x7AF, 0x6F1\"."
+        },
+        "extendedAddressing": {
+          "type": "boolean",
+          "default": false
+        },
+        "descriptions": {
+          "type": "string",
+          "description": "Path of a CSV file of code descriptions."
+        },
+        "j1939": {
+          "type": "boolean",
+          "default": true,
+          "description": "Read J1939 DM1 and DM2."
+        }
+      }
+    }
+  }
+}

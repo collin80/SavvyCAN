@@ -8,6 +8,8 @@
 #include "dashevents.h"
 #include "dashcontrols.h"
 #include "dashtriggerdialog.h"
+#include "dashimport.h"
+#include "pastelayoutdialog.h"
 #include "signalhub.h"
 #include "messagepickerdialog.h"
 #include "signalpickerdialog.h"
@@ -17,6 +19,7 @@
 #include <QHBoxLayout>
 #include <QHideEvent>
 #include <QApplication>
+#include <QClipboard>
 #include <QPushButton>
 #include <QTextStream>
 #include <QInputDialog>
@@ -116,6 +119,12 @@ DashboardWindow::DashboardWindow(const QVector<CommFrame> *frames, DBCHandler *h
     optionsMenu->addSeparator();
     QAction *dtcAction = optionsMenu->addAction(tr("DTC Settings..."), this, &DashboardWindow::editDtcSettings);
     dtcAction->setToolTip(tr("Which reply IDs DTC lists read, and a file of code descriptions"));
+    optionsMenu->addSeparator();
+    QAction *copyListAction = optionsMenu->addAction(tr("Copy Signal List for AI"), this, &DashboardWindow::copySignalList);
+    copyListAction->setToolTip(tr("Copy the loaded DBC files' signals, with a pointer to the layout format, for an AI "
+                                  "chat to write a dashboard from"));
+    QAction *pasteAction = optionsMenu->addAction(tr("Paste Layout..."), this, &DashboardWindow::pasteLayout);
+    pasteAction->setToolTip(tr("Add pages, or a whole dashboard, from layout JSON: checked and repaired first"));
     optionsMenu->setToolTipsVisible(true);
     optionsButton->setMenu(optionsMenu);
     toolbar->addWidget(optionsButton);
@@ -1046,6 +1055,83 @@ void DashboardWindow::setDerivedSignals(const QList<DerivedSignal> &list, const 
             if (changed) widget->setConfig(cfg);
         }
     }
+    setDirty(true);
+    reloadValues();
+    updateStatus();
+}
+
+// ---------- layouts written outside SavvyCAN ----------
+
+QString DashboardWindow::signalListText() const
+{
+    return DashAi::signalListText(dbcHandler, layout.derived);
+}
+
+void DashboardWindow::copySignalList()
+{
+    QApplication::clipboard()->setText(signalListText());
+    const int files = dbcHandler ? dbcHandler->getFileCount() : 0;
+    if (files == 0)
+    {
+        QMessageBox::information(this, tr("Copy Signal List for AI"),
+                                 tr("No DBC files are loaded, so the list has no signals. Load them in the DBC File "
+                                    "Manager first."));
+        return;
+    }
+    QMessageBox::information(this, tr("Copy Signal List for AI"),
+                             tr("The signals of %n DBC file(s) are on the clipboard. Paste them into an AI chat with "
+                                "what you'd like the dashboard to show, then copy its answer and use Paste Layout... "
+                                "to check it and add it.", nullptr, files));
+}
+
+void DashboardWindow::pasteLayout()
+{
+    PasteLayoutDialog dialog(dbcHandler, layout.derived, this);
+    if (dialog.exec() != QDialog::Accepted || !dialog.canApply()) return;
+    if (dialog.replaceChosen() && !maybeSave()) return;
+    addImportedLayout(dialog.result(), dialog.replaceChosen());
+}
+
+void DashboardWindow::addImportedLayout(const DashLayout &imported, bool replace)
+{
+    disarm(tr("a layout was pasted"));
+    if (replace)
+    {
+        setDashLayout(imported);
+        filePath.clear();
+        openError.clear();
+        setDirty(true);
+        return;
+    }
+    //derived signals and triggers join the dashboard's; where a name is taken, the dashboard's stays
+    QList<DerivedSignal> derived = layout.derived;
+    for (const DerivedSignal &d : imported.derived)
+    {
+        bool taken = false;
+        for (const DerivedSignal &have : derived) taken = taken || have.name == d.name;
+        if (!taken) derived.append(d);
+    }
+    if (derived != layout.derived) setDerivedSignals(derived);
+    if (!imported.triggers.isEmpty()) setTriggers(layout.triggers + imported.triggers);
+    if (layout.dtc.isEmpty() && !imported.dtc.isEmpty())
+    {
+        layout.dtc = imported.dtc;
+        applyDtcSettings(DtcSettings::fromJson(layout.dtc));
+    }
+
+    QStringList names;
+    for (int i = 0; i < pageCount(); i++) names << canvasAt(i)->pageName;
+    const int first = pageCount();
+    for (DashPage page : imported.pages)
+    {
+        if (page.widgets.isEmpty()) continue; //only derived signals or triggers were pasted
+        const QString base = page.name.isEmpty() ? tr("Pasted") : page.name;
+        page.name = base;
+        for (int n = 2; names.contains(page.name, Qt::CaseInsensitive); n++) page.name = QString("%1 (%2)").arg(base).arg(n);
+        names << page.name;
+        createPage(page);
+    }
+    if (pageCount() > first) tabs->setCurrentIndex(first);
     setDirty(true);
     reloadValues();
     updateStatus();

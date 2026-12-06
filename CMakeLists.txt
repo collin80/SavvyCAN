@@ -181,6 +181,8 @@ qt_add_executable(SavvyCAN WIN32 MACOSX_BUNDLE
     dashboard/dashwidget.cpp dashboard/dashwidget.h
     dashboard/dashwidgetdialog.cpp dashboard/dashwidgetdialog.h
     dashboard/deriveddialog.cpp dashboard/deriveddialog.h
+    dashboard/dashimport.cpp dashboard/dashimport.h
+    dashboard/pastelayoutdialog.cpp dashboard/pastelayoutdialog.h
     dashboard/signalhub.cpp dashboard/signalhub.h
     dashboard/signalpickerdialog.cpp dashboard/signalpickerdialog.h
     dashboard/signalref.cpp dashboard/signalref.h

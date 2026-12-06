@@ -1,0 +1,48 @@
+{
+  "format": "savvycan-dashboard",
+  "version": 1,
+  "dbcFiles": ["engine.dbc"],
+  "pages": [
+    {
+      "name": "Reverse engineering",
+      "columns": 12,
+      "widgets": [
+        {"type": "rawmessage", "x": 0, "y": 0, "w": 6, "h": 4, "title": "0x1A0 bits",
+         "signals": [],
+         "message": {"id": 416, "bus": 0},
+         "view": "bits", "fadeMs": 2000, "bitOrder": "msb"},
+
+        {"type": "msgrate", "x": 6, "y": 0, "w": 3, "h": 3, "title": "0x1A0 rate",
+         "signals": [],
+         "message": {"id": 416, "bus": 0},
+         "seconds": 10, "missingPeriods": 3, "expectedMs": 100},
+
+        {"type": "stats", "x": 9, "y": 0, "w": 3, "h": 3,
+         "signals": [{"file": "engine.dbc", "message": "ENGINE", "signal": "RPM"}],
+         "seconds": 60, "decimals": 0},
+
+        {"type": "label", "x": 6, "y": 3, "w": 3, "h": 1, "signals": [],
+         "text": "Press each switch, watch the bits", "align": "left"},
+
+        {"type": "xy", "x": 0, "y": 4, "w": 5, "h": 4, "title": "Torque against engine speed",
+         "signals": [
+           {"file": "engine.dbc", "message": "ENGINE", "signal": "RPM"},
+           {"file": "engine.dbc", "message": "ENGINE", "signal": "Torque"}
+         ],
+         "xMin": 0, "xMax": 8000, "min": -50, "max": 400, "seconds": 20},
+
+        {"type": "table", "x": 5, "y": 4, "w": 4, "h": 4, "title": "Engine",
+         "signals": [
+           {"file": "engine.dbc", "message": "ENGINE", "signal": "RPM"},
+           {"file": "engine.dbc", "message": "ENGINE", "signal": "Torque"},
+           {"file": "engine.dbc", "message": "ENGINE", "signal": "Coolant"},
+           {"file": "engine.dbc", "message": "ENGINE", "signal": "Gear"}
+         ]},
+
+        {"type": "graph", "x": 9, "y": 3, "w": 3, "h": 5, "title": "Coolant",
+         "signals": [{"file": "engine.dbc", "message": "ENGINE", "signal": "Coolant"}],
+         "seconds": 300, "min": -40, "max": 130}
+      ]
+    }
+  ]
+}
