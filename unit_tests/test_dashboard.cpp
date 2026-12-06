@@ -200,6 +200,7 @@ private slots:
     void testJ1939Transport();
     void testDtcJ1939Tracker();
     void testDtcJ1939List();
+    void testDtcClearCodes();
 
 private:
     void loadTestDbc(int bus = -1);
@@ -5698,6 +5699,45 @@ void TestDashboard::testDtcJ1939List()
     QVERIFY(!shot.isNull());
     const QString shots = qEnvironmentVariable("SAVVYCAN_SCREENSHOTS");
     if (!shots.isEmpty()) shot.save(QDir(shots).filePath("dashboard-dtc-j1939.png"));
+}
+
+// ---------- phase 5f: clearing DTCs from the list ----------
+
+void TestDashboard::testDtcClearCodes()
+{
+    frames = dtcFrames();
+    frames.append(frame(0x18FECA00, "44FF6E000001FFFF", 4000000)); //a J1939 code: not cleared from here
+    DashboardWindow window(&frames, dbc, 1);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    auto *list = qobject_cast<DtcListWidget *>(window.addDtcList());
+    QVERIFY(list);
+    QList<std::tuple<int, quint32, bool>> asked;
+    window.setClearCodesCallback([&](int bus, quint32 ecu, bool uds) { asked.append({bus, ecu, uds}); });
+
+    const QList<DtcEntry> rows = list->rows();
+    int obd = -1, uds = -1, j1939 = -1;
+    for (int i = 0; i < rows.size(); i++)
+    {
+        const QString source = DtcDecode::sourceOf(rows[i].dtc.kind);
+        if (source == "obd" && obd < 0) obd = i;
+        if (source == "uds" && uds < 0) uds = i;
+        if (source == "j1939" && j1939 < 0) j1939 = i;
+    }
+    QVERIFY(obd >= 0 && uds >= 0 && j1939 >= 0);
+    QVERIFY(list->canClear(obd));
+    QVERIFY(list->canClear(uds));
+    QVERIFY(!list->canClear(j1939));
+    QVERIFY(!list->canClear(-1));
+    QVERIFY(!list->canClear(rows.size()));
+
+    //the dashboard only passes the ECU on: the OBD-II Poller asks, and sends
+    list->requestClear(obd);
+    list->requestClear(uds);
+    list->requestClear(j1939);
+    QCOMPARE(asked.size(), 2);
+    QCOMPARE(asked[0], std::make_tuple(0, 0x7E8u, false));
+    QCOMPARE(asked[1], std::make_tuple(0, 0x7E9u, true));
 }
 
 QTEST_MAIN(TestDashboard)

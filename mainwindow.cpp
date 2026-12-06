@@ -3231,6 +3231,11 @@ void MainWindow::showDashboard()
         connect(dashboardWindow, &DashboardWindow::sendCenterTimeID, this, &MainWindow::gotCenterTimeID);
         //trigger actions: a log marker, and starting or stopping the continuous log
         dashboardWindow->setMarkerCallback([this](qint64 timeUs, const QString &text) { addMarkerAt(timeUs, text, false); });
+        //a DTC list's Clear Codes: the OBD-II Poller asks which ECU and to confirm, and sends it
+        dashboardWindow->setClearCodesCallback([this](int bus, quint32 ecu, bool uds) {
+            showObd2Window();
+            if (obd2Window) obd2Window->askToClear(bus, ecu, uds);
+        });
         dashboardWindow->setLoggingCallback([this](bool start, const QString &path) {
             if (!start)
             {

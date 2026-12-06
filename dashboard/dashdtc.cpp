@@ -7,6 +7,7 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMenu>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPushButton>
@@ -76,6 +77,36 @@ int DtcListWidget::rowAt(const QPoint &pos) const
     if (pos.y() < firstRowTop || rowHeight <= 0) return -1;
     int row = (pos.y() - firstRowTop) / rowHeight;
     return row < shown ? row : -1;
+}
+
+bool DtcListWidget::canClear(int row) const
+{
+    const QList<DtcEntry> list = rows();
+    if (row < 0 || row >= list.size()) return false;
+    const QString source = DtcDecode::sourceOf(list[row].dtc.kind);
+    return source == "obd" || source == "uds";
+}
+
+void DtcListWidget::requestClear(int row)
+{
+    if (!canClear(row)) return;
+    const DtcEntry e = rows().at(row);
+    emit clearRequested(e.bus, e.ecu, e.dtc.kind == DtcDecode::Kind::Uds);
+}
+
+void DtcListWidget::addMenuActions(QMenu *menu, const QPoint &pos)
+{
+    const int row = rowAt(pos);
+    if (row < 0) return;
+    const DtcEntry e = rows().value(row);
+    QAction *clear = menu->addAction(tr("Clear Codes in %1...").arg(e.ecuText()));
+    if (!canClear(row))
+    {
+        clear->setEnabled(false);
+        clear->setText(tr("Clear Codes: not for %1 codes").arg(DtcDecode::kindName(e.dtc.kind)));
+    }
+    clear->setToolTip(tr("Opens the OBD-II Poller's clear dialog for this ECU; the dashboard sends nothing"));
+    connect(clear, &QAction::triggered, this, [this, row]() { requestClear(row); });
 }
 
 void DtcListWidget::paintEvent(QPaintEvent *event)

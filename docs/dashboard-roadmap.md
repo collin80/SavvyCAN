@@ -24,8 +24,8 @@ playback graph fix.
 | 5b: triggers, alerts and the event log | Merged: #30 → `cf8aff3` (2026-12-04). 98/98; Fork Build CI passed (Linux, Windows, unit tests). Not yet tried with a live bus |
 | 5c: DTC polling in the OBD-II Poller | Merged: #31 → `43c5a5b` (2026-12-05). Fork Build CI passed (Linux, Windows, unit tests). Not yet tried on a car |
 | 5d: UDS DTC polling (in the OBD-II Poller, normal addressing) | Merged: #32 → `85e2b7c` (2026-12-05). Fork Build CI passed (Linux, Windows, unit tests). Not yet tried on a car |
-| 5e: J1939 DM1/DM2 and KWP2000 DTCs | Built on `dashboard-phase5e-j1939-kwp` (2026-12-05, from `fork-ci` `1531618`): `TestDashboard` 129/129 under ASan/UBSan; not yet tried with a live bus |
-| 5f: clearing DTCs | Planned (2026-12-04), section 5 |
+| 5e: J1939 DM1/DM2 and KWP2000 DTCs | Merged: #36 → `036f652` (2026-12-05). 129/129 under ASan/UBSan; Fork Build CI passed (Linux, Windows, unit tests). Not yet tried with a live bus |
+| 5f: clearing DTCs (OBD-II Poller, confirmed) | Built on `obd2-dtc-clear` (2026-12-05, from `fork-ci` `036f652`): `TestObd2Poller` 32, `TestObd2Window` 29, `TestDashboard` 130, under ASan/UBSan; not yet tried on a car |
 | 6a: raw message, message rate and bit flags widgets; "message missing" trigger | Merged: #33 → `3f28a31` (2026-12-05). 110/110 under ASan/UBSan; Fork Build CI passed (Linux, Windows, unit tests). Not yet tried with a live bus |
 | 6b: cell grid, XY plot, state timeline, histogram | Merged: #34 → `2e49396` (2026-12-05). 119/119 under ASan/UBSan; Fork Build CI passed (Linux, Windows, unit tests). Not yet tried with a live bus |
 | 6c: label, sparkline, several needles, compass | Merged: #35 → `1531618` (2026-12-05). 125/125 under ASan/UBSan; Fork Build CI passed (Linux, Windows, unit tests). Not yet tried with a live bus |
@@ -302,7 +302,7 @@ Planned as optional items depending on section 8; all were built.
   Signal, errors, renames); derived signals saved, reopened, renamed and deleted in the window. A fourth
   screenshot, `dashboard-phase4.png`.
 
-### Phase 5: DTCs and triggers (5a to 5d merged; 5e built; 5f planned)
+### Phase 5: DTCs and triggers (5a to 5e merged; 5f built)
 
 Two features that feed each other: the dashboard lists the diagnostic trouble codes (DTCs) it sees, and triggers
 react when a condition becomes true, "a new DTC" being one condition. Each part is its own branch and PR into
@@ -507,7 +507,7 @@ the dashboard picks them up with no link between the two.
   KWP2000 reply (stale, review, reload, the setting off, CSV descriptions); the list filtered by source, a click,
   trigger patterns and a screenshot.
 
-#### 5f (later): clearing DTCs
+#### 5f: clearing DTCs (`obd2-dtc-clear`)
 
 - The user wants clearing, later. It changes what the ECU has stored, so it's a deliberate, separate action, never
   automatic and never from a trigger: OBD-II Mode 04 and UDS ClearDiagnosticInformation (`14 FF FF FF`, or one
@@ -517,6 +517,32 @@ the dashboard picks them up with no link between the two.
   else, so only this one path can send it.
 - A "Clear..." in the DTC list's right-click menu could open the poller's clear dialog for that ECU, without
   sending anything itself.
+
+**As built (2026-12-05):**
+
+- `Obd2Poller::clearDtcs(replyId)` (Mode 04 to one ECU, or 0 for the functional address) and
+  `clearUdsDtcs(replyId, group = FFFFFF)` (`14` and a 3-byte group, to a listed UDS ECU at its own request ID) are
+  the only way either request is made. They queue a request of its own kind (`Clear`, `UdsClear`) at the front;
+  `sendRequest` checks the kind and the exact payload again. `isServiceAllowed` and `request()` still refuse Mode 04.
+  `dtcsCleared(ecu, cleared, code)` reports 44/54 or the negative response code, only for the poller's own request
+  (another tester's clear isn't reported); "response pending" waits as for any request; no answer is the usual
+  `requestTimedOut`.
+- The window: **Clear Codes in ECU...** in the DTCs tab opens `Obd2ClearDialog` (an ECU box: those found, all OBD-II
+  ECUs, the UDS ECUs listed; the warning for the one chosen; Cancel is the default button). Clear Codes sends it;
+  the answers ("0x7E8 cleared its codes", "refused: conditions not correct (is the engine running?)", "no ECU
+  answered") stay after the DTC status line, and a cleared ECU's codes are read again. Refused on a listen-only bus.
+- The dashboard: the DTC list's right-click menu has "Clear Codes in 0x7E8..." for OBD-II and UDS codes (disabled
+  for KWP2000 and J1939, which the poller doesn't clear). It emits `clearRequested`; `DashboardWindow`'s clear codes
+  callback (MainWindow: show the poller, `askToClear(bus, ecu, uds)`) opens the dialog with that ECU chosen, or says
+  in the DTCs tab why it can't be (another bus, a UDS ECU not listed, not an OBD-II reply ID). An OBD-II ECU not
+  found by discovery can still be chosen. `DashWidget::addMenuActions` is the new hook for a widget's own menu items.
+- Not done: clearing J1939 (DM3/DM11) and KWP2000 codes; one UDS group from the dialog (the poller takes a group,
+  the dialog always sends FFFFFF).
+- Tests: `TestObd2Poller` 32 (1 more): only the two calls send a clear, one ECU and functional, pending then refused,
+  a timeout, another tester's 44 ignored, UDS with every code and one group, polling and reads never clearing.
+  `TestObd2Window` 29 (1 more): targets and their names and warnings, the dialog sending nothing until confirmed,
+  the answers shown, the re-read, askToClear's refusals and choices, listen-only. `TestDashboard` 130 (1 more): which
+  rows can be cleared and what the list passes on.
 
 ### Phase 6: widget pack (planned, 2026-12-04)
 

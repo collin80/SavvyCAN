@@ -481,6 +481,8 @@ DashWidget *DashWidget::create(const DashWidgetConfig &config, SignalHub *hub, Q
 void DashWidget::contextMenuEvent(QContextMenuEvent *event)
 {
     QMenu menu(this);
+    addMenuActions(&menu, event->pos());
+    if (!menu.isEmpty()) menu.addSeparator();
     QAction *props = menu.addAction(tr("Properties..."));
     QAction *dup = menu.addAction(tr("Duplicate"));
     menu.addSeparator();

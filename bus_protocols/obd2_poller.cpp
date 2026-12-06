@@ -219,6 +219,36 @@ bool Obd2Poller::isUdsDtcRequest(const QByteArray &payload)
     return payload.size() == 3 && quint8(payload[0]) == 0x19 && quint8(payload[1]) == 0x02;
 }
 
+bool Obd2Poller::isUdsClearRequest(const QByteArray &payload)
+{
+    return payload.size() == 4 && quint8(payload[0]) == 0x14;
+}
+
+bool Obd2Poller::clearDtcs(quint32 ecuReplyId)
+{
+    if (ecuReplyId != 0 && !isReplyId(ecuReplyId)) return false;
+    queue.prepend({ecuReplyId, QByteArray(1, char(OBD2::CLEAR_DTCS)), Kind::Clear}); //before anything else waiting
+    refreshFrameFilter();
+    service();
+    return true;
+}
+
+bool Obd2Poller::clearUdsDtcs(quint32 udsReplyId, quint32 group)
+{
+    if (group > 0xFFFFFF) return false;
+    for (const UdsEcu &ecu : udsList)
+    {
+        if (ecu.replyId != udsReplyId) continue;
+        QByteArray payload(1, char(0x14));
+        payload.append(char((group >> 16) & 0xFF)).append(char((group >> 8) & 0xFF)).append(char(group & 0xFF));
+        queue.prepend({ecu.replyId, payload, Kind::UdsClear, ecu.requestId});
+        refreshFrameFilter();
+        service();
+        return true;
+    }
+    return false;
+}
+
 bool Obd2Poller::isUdsReplyId(quint32 id) const
 {
     for (const UdsEcu &ecu : udsList)
@@ -393,11 +423,18 @@ int Obd2Poller::nextDuePollItem(qint64 now) const
 bool Obd2Poller::sendRequest(const Request &req, qint64 now)
 {
     //checked again here so nothing that bypasses request() can send a writing service: an OBD-II read, or 19 02 to a
-    //UDS ECU the user listed, at its own request ID
+    //UDS ECU the user listed, at its own request ID. The clear requests only as clearDtcs() and clearUdsDtcs() make
+    //them.
     if (req.payload.isEmpty()) return false;
-    const bool uds = req.kind == Kind::UdsDtc;
-    if (uds && !(isUdsDtcRequest(req.payload) && isUdsReplyId(req.ecuReplyId) && req.requestId != 0)) return false;
-    if (!uds && !isServiceAllowed(static_cast<quint8>(req.payload[0]))) return false;
+    const bool uds = req.kind == Kind::UdsDtc || req.kind == Kind::UdsClear;
+    if (req.kind == Kind::UdsDtc && !isUdsDtcRequest(req.payload)) return false;
+    if (req.kind == Kind::UdsClear && !isUdsClearRequest(req.payload)) return false;
+    if (uds && !(isUdsReplyId(req.ecuReplyId) && req.requestId != 0)) return false;
+    if (req.kind == Kind::Clear)
+    {
+        if (req.payload != QByteArray(1, char(OBD2::CLEAR_DTCS))) return false;
+    }
+    else if (!uds && !isServiceAllowed(static_cast<quint8>(req.payload[0]))) return false;
 
     outstanding.active = true;
     outstanding.request = req;
@@ -461,6 +498,7 @@ bool Obd2Poller::replyMatchesOutstanding(quint32 ecuReplyId, const QByteArray &p
     const QByteArray &req = outstanding.request.payload;
     if (outstanding.request.ecuReplyId != 0 && outstanding.request.ecuReplyId != ecuReplyId) return false;
     if (static_cast<quint8>(payload[0]) != static_cast<quint8>(req[0]) + OBD2::POSITIVE_REPLY_OFFSET) return false;
+    if (outstanding.request.kind == Kind::Clear || outstanding.request.kind == Kind::UdsClear) return true; //44, 54
     //the first PID of the reply is the first one asked for
     if (req.size() >= 2 && (payload.size() < 2 || payload[1] != req[1])) return false;
     return true;
@@ -500,6 +538,10 @@ void Obd2Poller::gotISOTPMessage(const ISOTP_MESSAGE &msg)
                  || (replyService == 0x59 && payload.size() >= 2 && quint8(payload[1]) == 0x02)) //UDS 19 02
         {
             emit dtcsRead(id, payload);
+        }
+        else if (matches && (outstanding.request.kind == Kind::Clear || outstanding.request.kind == Kind::UdsClear))
+        {
+            emit dtcsCleared(id, true, 0); //only for our own request: another tester's clear isn't ours to report
         }
         else if (replyService == OBD2::VEHICLE_INFO + OBD2::POSITIVE_REPLY_OFFSET && payload.size() >= 2)
         {
@@ -601,6 +643,10 @@ void Obd2Poller::handleNegative(quint32 ecuReplyId, const QByteArray &payload, q
     {
         udsRefused.insert(ecuReplyId);
         publish();
+    }
+    else if (outstanding.request.kind == Kind::Clear || outstanding.request.kind == Kind::UdsClear)
+    {
+        emit dtcsCleared(ecuReplyId, false, code);
     }
 
     outstanding.gotReply = true;

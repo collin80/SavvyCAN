@@ -4,6 +4,7 @@
 #include <QCheckBox>
 #include <QCloseEvent>
 #include <QComboBox>
+#include <QDialogButtonBox>
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -69,6 +70,7 @@ Obd2Window::Obd2Window(Obd2Poller *poller, int numBuses, QWidget *parent)
     connect(poller, &Obd2Poller::requestTimedOut, this, &Obd2Window::requestTimedOut);
     connect(poller, &Obd2Poller::vehicleInfoRead, this, &Obd2Window::vehicleInfoRead);
     connect(poller, &Obd2Poller::dtcsRead, this, &Obd2Window::dtcsRead);
+    connect(poller, &Obd2Poller::dtcsCleared, this, &Obd2Window::dtcsCleared);
     connect(poller, &Obd2Poller::stateChanged, this, &Obd2Window::stateUpdated);
 
     state = poller->state();
@@ -203,6 +205,9 @@ void Obd2Window::buildLayout(int numBuses)
     btnReadDtcs->setToolTip(tr("Ask each ECU found for its codes once (discover the ECUs first)"));
     btnClearDtcs = new QPushButton(tr("Clear List"));
     btnClearDtcs->setToolTip(tr("Empty this list. Nothing is sent: the codes stay in the ECUs."));
+    btnClearCodes = new QPushButton(tr("Clear Codes in ECU..."));
+    btnClearCodes->setToolTip(tr("Erase the trouble codes in an ECU (Mode 04, or UDS 14). Asks which ECU, and to "
+                                 "confirm, first."));
     dtcTableWidget = new QTableWidget(0, DTC_COL_COUNT);
     dtcTableWidget->setHorizontalHeaderLabels({tr("ECU"), tr("Code"), tr("Kind"), tr("Present"), tr("Times"),
                                                tr("First seen"), tr("Last seen")});
@@ -222,12 +227,13 @@ void Obd2Window::buildLayout(int numBuses)
     dtcControls->addWidget(btnReadDtcs);
     dtcControls->addStretch(1);
     dtcControls->addWidget(btnClearDtcs);
+    dtcControls->addWidget(btnClearCodes);
     dtcLayout->addLayout(dtcControls);
     dtcLayout->addWidget(dtcTableWidget, 1);
     dtcLayout->addWidget(lblDtcStatus);
     QLabel *dtcNote = new QLabel(tr("Stored codes (Mode 03), pending codes (07) and permanent codes (0A) from the "
                                      "OBD-II ECUs found, and 19 02 from the UDS ECUs listed, read only. "
-                                     "Codes aren't cleared from here."));
+                                     "Clear Codes in ECU... is the one thing here that erases them, after asking."));
     dtcNote->setWordWrap(true);
     dtcNote->setStyleSheet("color: gray;");
     //UDS ECUs: their DTCs come from ReadDTCInformation (19 02), asked of each at its own request ID
@@ -333,6 +339,7 @@ void Obd2Window::buildLayout(int numBuses)
     connect(spinDtcSeconds, &QSpinBox::valueChanged, this, &Obd2Window::dtcSettingsChanged);
     connect(btnReadDtcs, &QPushButton::clicked, this, &Obd2Window::readDtcs);
     connect(btnClearDtcs, &QPushButton::clicked, this, &Obd2Window::clearDtcList);
+    connect(btnClearCodes, &QPushButton::clicked, this, &Obd2Window::clearCodesDialog);
 }
 
 void Obd2Window::setListenOnlyCheck(std::function<bool(int bus)> check)
@@ -749,6 +756,12 @@ void Obd2Window::pidUnsupported(quint32 ecuReplyId, quint8 pid)
 
 void Obd2Window::requestTimedOut(quint32 ecuReplyId, const QByteArray &request)
 {
+    if (!request.isEmpty() && (quint8(request[0]) == OBD2::CLEAR_DTCS || Obd2Poller::isUdsClearRequest(request)))
+    {
+        clearAnswers << (ecuReplyId == 0 ? tr("no ECU answered") : tr("no answer from %1").arg(ecuText(ecuReplyId)));
+        setClearNote(tr("Clear: %1; codes may not be cleared.").arg(clearAnswers.join("; ")));
+        return;
+    }
     if (request.size() < 2 || static_cast<quint8>(request[0]) != OBD2::SHOW_CURRENT_DATA) return;
     int row = rowFor(ecuReplyId, static_cast<quint8>(request[1]));
     if (row < 0) return;
@@ -1066,6 +1079,7 @@ void Obd2Window::updateDtcStatus()
     for (quint32 id : state.udsRefused) refused << tr("%1 doesn't support 19 02").arg(ecuText(id));
     refused.sort();
     if (!refused.isEmpty()) text += " " + refused.join("; ") + ".";
+    if (!clearNote.isEmpty()) text += " " + clearNote;
     lblDtcStatus->setText(text);
 }
 
@@ -1163,4 +1177,214 @@ void Obd2Window::udsEcusChanged()
         p->setUdsEcus(ecus);
     });
 
+}
+
+// ---------- clearing DTCs ----------
+
+QString Obd2Window::functionalText() const
+{
+    return addressingMode() == Obd2Poller::Addressing::Standard11Bit ? QString("0x7DF") : QString("0x18DB33F1");
+}
+
+bool Obd2Window::isObdReplyId(quint32 id) const
+{
+    if (addressingMode() == Obd2Poller::Addressing::Standard11Bit) return id >= 0x7E8 && id <= 0x7EF;
+    return (id & 0x1FFFFF00) == 0x18DAF100;
+}
+
+QList<Obd2Window::ClearTarget> Obd2Window::clearTargets() const
+{
+    QList<ClearTarget> list;
+    for (const Obd2Poller::Ecu &ecu : state.ecus) list.append({false, ecu.replyId});
+    if (hasAskedTarget && !askedTarget.uds && !list.contains(askedTarget)) list.append(askedTarget);
+    std::sort(list.begin(), list.end(), [](const ClearTarget &a, const ClearTarget &b) { return a.replyId < b.replyId; });
+    list.append({false, 0});
+    for (const Obd2Poller::UdsEcu &ecu : udsEcus()) list.append({true, ecu.replyId});
+    return list;
+}
+
+QString Obd2Window::clearTargetName(const ClearTarget &t) const
+{
+    if (!t.uds && t.replyId == 0) return tr("All OBD-II ECUs (%1)").arg(functionalText());
+    if (!t.uds) return tr("OBD-II ECU %1").arg(ecuText(t.replyId));
+    for (const Obd2Poller::UdsEcu &ecu : udsEcus())
+    {
+        if (ecu.replyId != t.replyId) continue;
+        const QString ids = tr("%1 to %2").arg(hex(ecu.requestId, ecu.requestId > 0x7FF ? 8 : 3),
+                                               hex(ecu.replyId, ecu.replyId > 0x7FF ? 8 : 3));
+        return ecu.name.trimmed().isEmpty() ? tr("UDS ECU %1").arg(ids) : tr("UDS ECU %1 (%2)").arg(ecu.name.trimmed(), ids);
+    }
+    return tr("UDS ECU %1").arg(hex(t.replyId, t.replyId > 0x7FF ? 8 : 3));
+}
+
+QString Obd2Window::clearWarning(const ClearTarget &t) const
+{
+    const QString name = clearTargetName(t).toHtmlEscaped();
+    if (t.uds)
+        return tr("<b>This erases every trouble code in %1.</b> It sends ClearDiagnosticInformation (14 FF FF FF), "
+                  "which tells the ECU to delete all its codes with their snapshot and extended data. It can't be "
+                  "undone.<br><br>Some ECUs only accept it with the engine off, or in an extended diagnostic session.")
+            .arg(name);
+    const QString who = t.replyId == 0 ? tr("every OBD-II ECU that answers %1").arg(functionalText())
+                                       : name;
+    return tr("<b>This erases the trouble codes in %1.</b> It sends Mode 04, which tells the ECU to delete its stored "
+              "and pending codes, their freeze frames and test results, and to reset its readiness monitors: the car "
+              "may fail an emissions or roadworthiness check until it has been driven enough to complete them again. "
+              "Permanent codes stay until the ECU sees the fault gone. It can't be undone.<br><br>"
+              "Do it with the ignition on and the engine off; most ECUs refuse otherwise.")
+        .arg(who.toHtmlEscaped());
+}
+
+QString Obd2Window::nrcText(quint8 code)
+{
+    switch (code)
+    {
+    case 0x11: return tr("service not supported");
+    case 0x12: return tr("sub-function not supported");
+    case 0x13: return tr("wrong length");
+    case 0x22: return tr("conditions not correct (is the engine running?)");
+    case 0x31: return tr("request out of range");
+    case 0x33: return tr("security access denied");
+    case 0x72: return tr("general programming failure");
+    case 0x7F: return tr("not in this diagnostic session");
+    default: return tr("negative response 0x%1").arg(QString::number(code, 16).toUpper().rightJustified(2, '0'));
+    }
+}
+
+bool Obd2Window::clearCodes(const ClearTarget &t)
+{
+    if (listenOnlyCheck && listenOnlyCheck(currentBus()))
+    {
+        setClearNote(tr("Bus %1 is listen-only, so the clear request can't be sent.").arg(currentBus()));
+        return false;
+    }
+    if (t.uds)
+    {
+        bool listed = false;
+        for (const Obd2Poller::UdsEcu &ecu : udsEcus()) listed = listed || ecu.replyId == t.replyId;
+        if (!listed) return false;
+        call([p = poller, id = t.replyId]() { p->clearUdsDtcs(id); });
+    }
+    else
+    {
+        if (t.replyId != 0 && !isObdReplyId(t.replyId)) return false;
+        call([p = poller, id = t.replyId]() { p->clearDtcs(id); });
+    }
+    clearAnswers.clear();
+    setClearNote(tr("Clearing the codes in %1...").arg(clearTargetName(t)));
+    return true;
+}
+
+void Obd2Window::setClearNote(const QString &text)
+{
+    clearNote = text;
+    if (lastDtcRead.isValid()) updateDtcStatus();
+    else lblDtcStatus->setText(text);
+}
+
+void Obd2Window::dtcsCleared(quint32 ecuReplyId, bool cleared, quint8 code)
+{
+    clearAnswers << (cleared ? tr("%1 cleared its codes").arg(ecuText(ecuReplyId))
+                             : tr("%1 refused: %2").arg(ecuText(ecuReplyId), nrcText(code)));
+    setClearNote(tr("Clear: %1.").arg(clearAnswers.join("; ")));
+    //read them again (read-only), so the list shows what's left
+    if (cleared && (!state.ecus.isEmpty() || !udsEcus().isEmpty())) call([p = poller]() { p->readDtcs(); });
+}
+
+void Obd2Window::clearCodesDialog()
+{
+    openClearDialog(ClearTarget{false, state.ecus.size() == 1 ? state.ecus.first().replyId : 0});
+}
+
+void Obd2Window::askToClear(int bus, quint32 replyId, bool uds)
+{
+    tabs->setCurrentIndex(1); //DTCs
+    if (bus != currentBus())
+    {
+        setClearNote(tr("That code came from bus %1, and the poller is on bus %2: choose bus %1 here to clear it.")
+                         .arg(bus).arg(currentBus()));
+        return;
+    }
+    if (uds)
+    {
+        bool listed = false;
+        for (const Obd2Poller::UdsEcu &ecu : udsEcus()) listed = listed || ecu.replyId == replyId;
+        if (!listed)
+        {
+            setClearNote(tr("List %1 under UDS ECUs, with its request ID, to clear its codes from here.")
+                             .arg(hex(replyId, replyId > 0x7FF ? 8 : 3)));
+            return;
+        }
+    }
+    else if (!isObdReplyId(replyId))
+    {
+        setClearNote(tr("%1 isn't an OBD-II reply ID with this addressing, so its codes can't be cleared from here.")
+                         .arg(hex(replyId, replyId > 0x7FF ? 8 : 3)));
+        return;
+    }
+    else
+    {
+        hasAskedTarget = true;
+        askedTarget = {false, replyId};
+    }
+    openClearDialog({uds, replyId});
+}
+
+void Obd2Window::openClearDialog(const ClearTarget &chosen)
+{
+    if (openDialog) openDialog->close();
+    const QList<ClearTarget> targets = clearTargets();
+    QStringList names, warnings;
+    for (const ClearTarget &t : targets)
+    {
+        names << clearTargetName(t);
+        warnings << clearWarning(t);
+    }
+    const int index = std::max(0, int(targets.indexOf(chosen)));
+    openDialog = new Obd2ClearDialog(targets, names, warnings, index, this);
+    openDialog->setAttribute(Qt::WA_DeleteOnClose);
+    Obd2ClearDialog *d = openDialog;
+    connect(d, &QDialog::accepted, this, [this, d]() { clearCodes(d->target()); });
+    connect(d, &QDialog::finished, this, [this, d]() { if (openDialog == d) openDialog = nullptr; }); //closing deletes it
+    d->open();
+}
+
+Obd2ClearDialog::Obd2ClearDialog(const QList<Obd2Window::ClearTarget> &targets, const QStringList &names,
+                                 const QStringList &warnings, int chosen, QWidget *parent)
+    : QDialog(parent), targetList(targets), warningList(warnings)
+{
+    setWindowTitle(tr("Clear Trouble Codes"));
+    box = new QComboBox;
+    box->addItems(names);
+    warning = new QLabel;
+    warning->setWordWrap(true);
+    warning->setTextFormat(Qt::RichText);
+    warning->setMinimumWidth(460);
+    auto *buttons = new QDialogButtonBox;
+    clearBtn = buttons->addButton(tr("Clear Codes"), QDialogButtonBox::AcceptRole);
+    QPushButton *cancel = buttons->addButton(QDialogButtonBox::Cancel);
+    clearBtn->setAutoDefault(false);
+    cancel->setDefault(true); //Enter doesn't clear anything
+    connect(buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
+    auto *form = new QHBoxLayout;
+    form->addWidget(new QLabel(tr("ECU:")));
+    form->addWidget(box, 1);
+    auto *layout = new QVBoxLayout(this);
+    layout->addLayout(form);
+    layout->addWidget(warning);
+    layout->addWidget(buttons);
+    connect(box, &QComboBox::currentIndexChanged, this, [this](int i) { warning->setText(warningList.value(i)); });
+    box->setCurrentIndex(qBound(0, chosen, int(targets.size()) - 1));
+    warning->setText(warningList.value(box->currentIndex()));
+}
+
+Obd2Window::ClearTarget Obd2ClearDialog::target() const
+{
+    return targetList.value(box->currentIndex());
+}
+
+QString Obd2ClearDialog::warningText() const
+{
+    return warning->text();
 }

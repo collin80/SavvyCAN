@@ -39,6 +39,7 @@ private slots:
     void testReadDtcsOnce();
     void testUdsDtcs();
     void testUdsFilterHook();
+    void testClearDtcs();
 
 signals:
     void framesReceived(void*, const QVector<CommFrame>& frames);
@@ -877,6 +878,94 @@ void TestObd2Poller::testUdsFilterHook()
     poller->setUdsEcus({});
     QCOMPARE(calls, QStringList({"remove 0 7e8 7f8", "remove 0 7a8 7ff", "remove 0 18daf140 1fffffff", "add 0 7e8 7f8"}));
     poller.reset(); //its hook uses calls, which ends with this test
+}
+
+// Clearing DTCs: only through clearDtcs() and clearUdsDtcs(), one request each; request() still refuses Mode 04
+void TestObd2Poller::testClearDtcs()
+{
+    QVERIFY(Obd2Poller::isUdsClearRequest(QByteArray::fromHex("14FFFFFF")));
+    QVERIFY(!Obd2Poller::isUdsClearRequest(QByteArray::fromHex("14FFFF")));
+    QVERIFY(!Obd2Poller::isUdsClearRequest(QByteArray::fromHex("1902FFFF")));
+    QVERIFY(!Obd2Poller::isServiceAllowed(0x04));
+    QVERIFY(!poller->request(0x7E8, QByteArray::fromHex("04")));
+    QVERIFY(!poller->clearDtcs(0x7A8));    //not an OBD-II reply ID
+    QVERIFY(!poller->clearUdsDtcs(0x7A8)); //not a listed UDS ECU
+    QVERIFY(sentFrames.empty());
+
+    QList<std::tuple<quint32, bool, quint8>> answers;
+    connect(poller.get(), &Obd2Poller::dtcsCleared, this,
+            [&](quint32 ecu, bool cleared, quint8 code) { answers.append({ecu, cleared, code}); });
+
+    //one ECU: Mode 04 at its request ID, answered with 44
+    QVERIFY(poller->clearDtcs(0x7E8));
+    QCOMPARE(sentFrames.size(), 1u);
+    QCOMPARE(sentFrames[0].frameId(), 0x7E0u);
+    QCOMPARE(sentPayload(0), QByteArray::fromHex("0104AAAAAAAAAAAA"));
+    receive(0x7E8, "0144");
+    QCOMPARE(answers.size(), 1);
+    QCOMPARE(answers[0], std::make_tuple(0x7E8u, true, quint8(0)));
+
+    //"response pending" waits longer; then refused with the engine running
+    advance(1);
+    QVERIFY(poller->clearDtcs(0x7E8));
+    receive(0x7E8, "037F0478");
+    advance(200);
+    QCOMPARE(answers.size(), 1);
+    receive(0x7E8, "037F0422");
+    QCOMPARE(answers.size(), 2);
+    QCOMPARE(answers[1], std::make_tuple(0x7E8u, false, quint8(0x22)));
+
+    //all ECUs at once: every answer counts, and nobody answering is a timeout
+    advance(1);
+    QSignalSpy timedOut(poller.get(), &Obd2Poller::requestTimedOut);
+    QVERIFY(poller->clearDtcs(0));
+    QCOMPARE(sentFrames.back().frameId(), 0x7DFu);
+    QCOMPARE(sentFrames.back().payload(), QByteArray::fromHex("0104AAAAAAAAAAAA"));
+    receive(0x7E8, "0144");
+    receive(0x7E9, "037F0422");
+    advance(100);
+    QCOMPARE(answers.size(), 4);
+    QCOMPARE(answers[2], std::make_tuple(0x7E8u, true, quint8(0)));
+    QCOMPARE(answers[3], std::make_tuple(0x7E9u, false, quint8(0x22)));
+    QCOMPARE(timedOut.count(), 0);
+    QVERIFY(poller->clearDtcs(0));
+    advance(100);
+    QCOMPARE(timedOut.count(), 1);
+    QCOMPARE(timedOut.first().at(1).toByteArray(), QByteArray::fromHex("04"));
+
+    //another tester's clear isn't ours to report
+    receive(0x7E8, "0144");
+    QCOMPARE(answers.size(), 4);
+
+    //UDS: 14 and the group, at the listed ECU's own request ID, answered with 54
+    poller->setUdsEcus({{0x7A0, 0x7A8, "Gateway"}});
+    QVERIFY(!poller->clearUdsDtcs(0x7A8, 0x1000000)); //over 24 bits
+    advance(1);
+    QVERIFY(poller->clearUdsDtcs(0x7A8));
+    QCOMPARE(sentFrames.back().frameId(), 0x7A0u);
+    QCOMPARE(sentFrames.back().payload(), QByteArray::fromHex("0414FFFFFFAAAAAA"));
+    receive(0x7A8, "0154");
+    QCOMPARE(answers.size(), 5);
+    QCOMPARE(answers[4], std::make_tuple(0x7A8u, true, quint8(0)));
+    advance(1);
+    QVERIFY(poller->clearUdsDtcs(0x7A8, 0x000123)); //one group
+    QCOMPARE(sentFrames.back().payload(), QByteArray::fromHex("0414000123AAAAAA"));
+    receive(0x7A8, "037F1433");
+    QCOMPARE(answers.size(), 6);
+    QCOMPARE(answers[5], std::make_tuple(0x7A8u, false, quint8(0x33)));
+
+    //reading DTCs and polling never clear anything
+    const size_t start = sentFrames.size();
+    poller->setDtcInterval(100);
+    poller->start();
+    for (int i = 0; i < 50; i++) advance(20);
+    poller->stop();
+    for (size_t i = start; i < sentFrames.size(); i++)
+    {
+        const quint8 service = quint8(sentFrames[i].payload()[1]);
+        QVERIFY(service != 0x04 && service != 0x14);
+    }
+    QVERIFY(sentFrames.size() > start);
 }
 
 QTEST_MAIN(TestObd2Poller)

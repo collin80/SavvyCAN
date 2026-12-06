@@ -2,6 +2,7 @@
 #define DASHWIDGET_H
 
 #include <QFrame>
+class QMenu;
 #include "dashlayout.h"
 #include "signalhub.h"
 
@@ -105,6 +106,7 @@ protected:
     virtual QString tooltipText() const;
     virtual void configChanged() {}
     virtual void aboutToDetach() {} //before its signals leave the hub
+    virtual void addMenuActions(QMenu *menu, const QPoint &pos) { Q_UNUSED(menu); Q_UNUSED(pos); } //above Properties
     void resizeEvent(QResizeEvent *event) override;
 
     //painting helpers shared by the widget types

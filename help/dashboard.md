@@ -187,7 +187,9 @@ Trouble Codes (DTCs)
 
 **Add > DTC List** adds a list of the diagnostic trouble codes (DTCs) the ECUs report. The dashboard only listens:
 it reads the replies to requests that something else sends, such as the OBD-II Poller, the UDS Scanner or a
-workshop tester on the bus. It never asks the ECUs itself, and it never clears codes.
+workshop tester on the bus. It never asks the ECUs itself, and it never clears codes: **Clear Codes in ...** in a
+code's right-click menu (OBD-II and UDS codes) opens the OBD-II Poller with that ECU chosen in its clear dialog,
+where you confirm.
 
 It reads:
 

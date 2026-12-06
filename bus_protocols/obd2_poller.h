@@ -26,8 +26,11 @@
  *   every so often while polling, or once on request. Modes an ECU refuses aren't asked of it again. UDS ECUs the
  *   user lists (request and reply IDs, normal addressing) are asked with ReadDTCInformation by status mask (19 02)
  *   at the same times.
- * - Only read-only requests are ever sent: OBD-II Mode 01, 03, 07, 09 and 0A, and UDS 19 02 to a listed UDS ECU;
- *   anything else is refused. Clearing DTCs (Mode 04, UDS 14) is never sent from here.
+ * - Polling, discovery, DTC reading and request() only send read-only requests: OBD-II Mode 01, 03, 07, 09 and 0A,
+ *   and UDS 19 02 to a listed UDS ECU; anything else is refused.
+ * - Clearing DTCs (OBD-II Mode 04, UDS ClearDiagnosticInformation 14) goes only through clearDtcs() and
+ *   clearUdsDtcs(), one request per call, which the window makes after the user confirms. Nothing in the poller
+ *   calls them, and request() still refuses Mode 04.
  *
  * The poller sets the ISO-TP handler's filters, flow control and reception, so give it a handler of its own. It
  * doesn't take ownership of the handler. Timing comes from the clock passed in (milliseconds, only differences
@@ -147,6 +150,13 @@ public:
     bool readDtcs();
     //One request outside the poll list, sent before the next poll; false for a service that isn't read-only
     bool request(quint32 ecuReplyId, const QByteArray &payload);
+    //Clears DTCs: OBD-II Mode 04 to one ECU (its reply ID) or to all (0, a functional request). Changes what the ECU
+    //holds, so only after the user confirms. False for a reply ID that isn't an OBD-II one.
+    bool clearDtcs(quint32 ecuReplyId);
+    //Clears DTCs in a listed UDS ECU: ClearDiagnosticInformation (14) for a group (FFFFFF: every code). False for
+    //an ECU that isn't listed or a group over 24 bits.
+    bool clearUdsDtcs(quint32 udsReplyId, quint32 group = 0xFFFFFF);
+    static bool isUdsClearRequest(const QByteArray &payload); //14 and a 3-byte group
 
 public slots:
     void service();
@@ -160,6 +170,8 @@ signals:
     void pidUnsupported(quint32 ecuReplyId, quint8 pid);
     void vehicleInfoRead(quint32 ecuReplyId, quint8 pid, const QString &text);
     void dtcsRead(quint32 ecuReplyId, const QByteArray &payload); //a positive Mode 03, 07, 0A or UDS 19 02 reply, whole
+    //the answer to clearDtcs() or clearUdsDtcs(): cleared (44 or 54), or refused with this negative response code
+    void dtcsCleared(quint32 ecuReplyId, bool cleared, quint8 code);
     void requestTimedOut(quint32 ecuReplyId, const QByteArray &request);
     void negativeReply(quint32 ecuReplyId, quint8 service, quint8 code);
     void replyReceived(quint32 ecuReplyId, const QByteArray &payload); //every reply, positive or negative
@@ -167,7 +179,7 @@ signals:
     void stateChanged(const Obd2Poller::State &state);
 
 private:
-    enum class Kind { Discovery, Bitmap, Poll, OneOff, Dtc, UdsDtc };
+    enum class Kind { Discovery, Bitmap, Poll, OneOff, Dtc, UdsDtc, Clear, UdsClear };
 
     struct Request
     {

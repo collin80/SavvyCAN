@@ -8,9 +8,10 @@ battery voltage and so on) over and over, and shows the answers. The requests an
 like any other traffic, so a log saved while polling holds them next to whatever else was captured, for example
 another bus you're logging at the same time.
 
-The poller only reads. It sends nothing but Mode 01 (current data), Mode 09 (vehicle information), trouble code
-(Mode 03, 07 and 0A) requests, and UDS ReadDTCInformation (19 02) to the UDS ECUs you list: it never clears fault
-codes or sends anything that changes the vehicle.
+The poller reads. It sends nothing but Mode 01 (current data), Mode 09 (vehicle information), trouble code
+(Mode 03, 07 and 0A) requests, and UDS ReadDTCInformation (19 02) to the UDS ECUs you list. The one exception is
+**Clear Codes in ECU...** in the DTCs tab, which erases an ECU's trouble codes only after you pick the ECU and
+confirm (see Clearing Trouble Codes). Nothing else it does changes the vehicle.
 
 
 Before You Start
@@ -67,8 +68,8 @@ was in, and when it was first and last seen. A code that's gone from the ECU's l
 list, and isn't asked for that mode again. **Clear List** empties the list only: nothing is sent, and the codes stay
 in the ECUs.
 
-The poller never clears trouble codes (Mode 04). The replies are in the capture like everything else, so the
-Dashboard's DTC List (see the Dashboard help) shows the same codes, and its triggers can act when one appears.
+The replies are in the capture like everything else, so the Dashboard's DTC List (see the Dashboard help) shows
+the same codes, and its triggers can act when one appears.
 
 **UDS ECUs:** ECUs that don't answer OBD-II requests, or have more codes than OBD-II shows, can be read with UDS.
 Click **Add UDS ECU** and give its name, request ID and reply ID in hex (for example 7A0 and 7A8; 29-bit IDs work
@@ -78,6 +79,29 @@ warning lamp). A UDS code counts as present while it's failing, pending or confi
 the request: FF (the default) reports every code the ECU has stored, 09 only those failing now or confirmed. An ECU
 that refuses 19 02 is named under the list and not asked again. Only normal addressing works for now: ECUs that put
 an address byte before the data (extended addressing, as BMW uses) can't be read yet.
+
+Clearing Trouble Codes
+----------------------
+
+**Clear Codes in ECU...** erases the trouble codes in an ECU. It changes what the ECU holds and can't be undone, so
+it's never automatic: nothing else in SavvyCAN sends it, not polling, not Read DTCs, not the dashboard's triggers.
+
+1. Click **Clear Codes in ECU...**. Pick the ECU: one found by discovery, **All OBD-II ECUs** (one request to the
+   functional address, 0x7DF or 0x18DB33F1, which every OBD-II ECU acts on), or a UDS ECU you listed.
+2. The dialog says what will happen to that ECU. Press **Clear Codes** to send it; **Cancel** (the default, so Enter
+   does nothing) sends nothing.
+
+- An OBD-II ECU gets Mode 04. It deletes its stored and pending codes, their freeze frames and test results, and
+  resets its readiness monitors, so the car may fail an emissions or roadworthiness check until it has been driven
+  enough to complete them again. Permanent codes (Mode 0A) stay until the ECU sees the fault gone.
+- A UDS ECU gets ClearDiagnosticInformation for every code (14 FF FF FF).
+- Do it with the ignition on and the engine off. ECUs refuse otherwise, and the answer is shown under the list, for
+  example "0x7E8 refused: conditions not correct (is the engine running?)". After an ECU clears its codes they're
+  read again, so the list shows what's left.
+- On a listen-only bus nothing can be sent, and the dialog's request is refused.
+
+The Dashboard's DTC List has **Clear Codes in ...** in a code's right-click menu. It opens this window with that ECU
+chosen in the dialog: the dashboard itself never sends anything.
 
 Save Poll Set... keeps whether DTCs are read while polling, how often, the UDS ECUs and the status mask.
 

@@ -4,6 +4,7 @@
 #include <QDialog>
 #include <QHash>
 #include <QJsonObject>
+#include <QPointer>
 #include <functional>
 
 #include "bus_protocols/obd2_poller.h"
@@ -18,12 +19,14 @@ class QPushButton;
 class QSpinBox;
 class QTableWidget;
 class QTabWidget;
+class Obd2ClearDialog;
 
 /*
  * Send Frames > OBD-II Poller: discovers the ECUs on a bus, polls the PIDs ticked in the table and shows their
  * values. Its DTCs tab reads the ECUs' stored, pending and permanent trouble codes (Mode 03, 07, 0A), once or
- * every few seconds while polling; it never clears them. The requests and replies go into the capture like any
- * other traffic, so the log holds them next to the other buses.
+ * every few seconds while polling. Clear Codes... erases them in one ECU (Mode 04, or UDS 14), only after the user
+ * picks the ECU and confirms in Obd2ClearDialog. The requests and replies go into the capture like any other
+ * traffic, so the log holds them next to the other buses.
  *
  * The window drives an Obd2Poller it's given (and takes ownership of). What it needs from the rest of SavvyCAN
  * comes in through setters, so the unit tests can build it without a MainWindow.
@@ -120,6 +123,23 @@ public:
     QTableWidget *udsTable() const { return udsTableWidget; }
     bool isDtcPolling() const;
 
+    //Clearing DTCs changes what the ECU holds. A target is an OBD-II ECU by its reply ID (0: all of them, with a
+    //functional request) or a listed UDS ECU.
+    struct ClearTarget
+    {
+        bool uds = false;
+        quint32 replyId = 0;
+        bool operator==(const ClearTarget &o) const { return uds == o.uds && replyId == o.replyId; }
+    };
+    //the ECUs found, all OBD-II ECUs, and the UDS ECUs listed (and one asked for from the dashboard)
+    QList<ClearTarget> clearTargets() const;
+    QString clearTargetName(const ClearTarget &t) const;
+    QString clearWarning(const ClearTarget &t) const; //what clearing does, for the confirmation
+    //sends the clear request without asking: what the dialog does once the user confirms
+    bool clearCodes(const ClearTarget &t);
+    Obd2ClearDialog *clearDialog() const { return openDialog; } //the one open, if any
+    static QString nrcText(quint8 code); //a negative response code in words
+
 public slots:
     void discover();
     void startPolling();
@@ -127,6 +147,9 @@ public slots:
     void readVin();
     void readDtcs();
     void clearDtcList(); //the list only: nothing is sent
+    void clearCodesDialog(); //asks which ECU, and to confirm
+    //from the dashboard's DTC list: the clear dialog with this ECU chosen, or a line saying why it can't be
+    void askToClear(int bus, quint32 replyId, bool uds);
     void graphPolledPids();
 
 protected:
@@ -153,6 +176,7 @@ private slots:
     void dtcsRead(quint32 ecuReplyId, const QByteArray &payload);
     void dtcSettingsChanged();
     void udsEcusChanged();
+    void dtcsCleared(quint32 ecuReplyId, bool cleared, quint8 code);
 
 private:
     struct RowKey
@@ -174,6 +198,10 @@ private:
     void rebuildDtcTable();
     void updateDtcStatus();
     int currentBus() const;
+    bool isObdReplyId(quint32 id) const;
+    QString functionalText() const; //the functional request ID, "0x7DF"
+    void openClearDialog(const ClearTarget &chosen);
+    void setClearNote(const QString &text);
     //Runs f on the poller's thread: at once when that's this thread, else queued
     template <typename F> void call(F f) { QMetaObject::invokeMethod(poller, f, Qt::AutoConnection); }
 
@@ -213,6 +241,12 @@ private:
     QSpinBox *spinDtcSeconds;
     QPushButton *btnReadDtcs;
     QPushButton *btnClearDtcs;
+    QPushButton *btnClearCodes;
+    QPointer<Obd2ClearDialog> openDialog;
+    bool hasAskedTarget = false;
+    ClearTarget askedTarget;     //an OBD-II ECU not found by discovery, asked for from the dashboard
+    QString clearNote;           //how the last clear went, after the DTC status
+    QStringList clearAnswers;
     QTableWidget *dtcTableWidget;
     QLabel *lblDtcStatus;
     QTableWidget *udsTableWidget;
@@ -229,6 +263,27 @@ private:
     };
     QList<DtcRow> dtcRows;
     QDateTime lastDtcRead;
+};
+
+//Asks which ECU to clear the codes of, says what it does, and only clears when the user presses Clear Codes (the
+//default button is Cancel)
+class Obd2ClearDialog : public QDialog
+{
+    Q_OBJECT
+public:
+    Obd2ClearDialog(const QList<Obd2Window::ClearTarget> &targets, const QStringList &names, const QStringList &warnings,
+                    int chosen, QWidget *parent = nullptr);
+    Obd2Window::ClearTarget target() const;
+    QString warningText() const;
+    QComboBox *ecuBox() const { return box; }
+    QPushButton *clearButton() const { return clearBtn; }
+
+private:
+    QList<Obd2Window::ClearTarget> targetList;
+    QStringList warningList;
+    QComboBox *box;
+    QLabel *warning;
+    QPushButton *clearBtn;
 };
 
 #endif // OBD2WINDOW_H

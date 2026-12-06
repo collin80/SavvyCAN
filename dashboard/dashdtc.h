@@ -22,12 +22,20 @@ public:
     QList<DtcEntry> rows() const; //as shown: filtered and in order
     int rowAt(const QPoint &pos) const; //-1 when not on a row (as last painted)
     static constexpr qint64 NewUs = 5000000; //"new" for this long after it was first seen
+    //an OBD-II or UDS code, whose ECU the OBD-II Poller can clear
+    bool canClear(int row) const;
+    //asks for the OBD-II Poller's clear dialog for that row's ECU; nothing is sent from the dashboard
+    void requestClear(int row);
+
+signals:
+    void clearRequested(int bus, quint32 ecu, bool uds);
 
 protected:
     void paintEvent(QPaintEvent *event) override;
     void mousePressEvent(QMouseEvent *event) override;
     QString tooltipText() const override;
     void aboutToDetach() override;
+    void addMenuActions(QMenu *menu, const QPoint &pos) override;
 
 private:
     int firstRowTop = 0; //as last painted

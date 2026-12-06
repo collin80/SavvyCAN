@@ -88,6 +88,8 @@ public:
     //what a trigger's log marker and continuous log actions call (MainWindow sets them)
     void setMarkerCallback(std::function<void(qint64 timeUs, const QString &text)> callback) { markerCallback = std::move(callback); }
     void setLoggingCallback(std::function<bool(bool start, const QString &path)> callback) { loggingCallback = std::move(callback); }
+    //a DTC list's "Clear Codes in ECU...": opens the OBD-II Poller's clear dialog (the dashboard never sends)
+    void setClearCodesCallback(std::function<void(int bus, quint32 ecu, bool uds)> callback) { clearCodesCallback = std::move(callback); }
     int alertCount() const { return openAlerts.size(); } //alerts shown and not acknowledged
     QString alertText() const; //the banner's text
 
@@ -195,6 +197,7 @@ private:
     QList<TriggerHit> openAlerts;
     std::function<void(qint64, const QString &)> markerCallback;
     std::function<bool(bool, const QString &)> loggingCallback;
+    std::function<void(int, quint32, bool)> clearCodesCallback;
 
     QSplitter *splitter;
     QWidget *signalPanel;

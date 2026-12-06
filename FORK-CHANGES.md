@@ -28,7 +28,8 @@ README notice again (`e56f5a3`); they stay on `fork-ci` only.
 | Signal dashboard, phase 6a: raw message (bit grid with fading changes and the DBC's signals), message rate (with "missing") and bit flags widgets; a "message missing" trigger | `dashboard-phase6a-re`, merged as `3f28a31` (#33) | not offered yet |
 | Signal dashboard, phase 6b: cell grid (signals by pattern, min/max/avg/spread), XY plot with a fading trail, state timeline, histogram | `dashboard-phase6b-analysis`, merged as `2e49396` (#34) | not offered yet |
 | Signal dashboard, phase 6c: label widget, sparkline under a value, up to three needles on a gauge, compass | `dashboard-phase6c-polish`, merged as `1531618` (#35) | not offered yet |
-| Signal dashboard, phase 5e: J1939 DM1/DM2 and KWP2000 (18) trouble codes in the DTC list, with the J1939 transport protocol and a stale DM1 | `dashboard-phase5e-j1939-kwp` | not offered yet |
+| Signal dashboard, phase 5e: J1939 DM1/DM2 and KWP2000 (18) trouble codes in the DTC list, with the J1939 transport protocol and a stale DM1 | `dashboard-phase5e-j1939-kwp`, merged as `036f652` (#36) | not offered yet |
+| OBD-II Poller clears trouble codes (dashboard phase 5f): Clear Codes in ECU... sends Mode 04 or UDS 14 FF FF FF to one ECU after a confirmation; the dashboard's DTC list opens it for a code's ECU | `obd2-dtc-clear` | not offered yet |
 | This file and the README notice | `fork-ci` only | removed upstream (`e56f5a3`) |
 
 **Builds:** every push to `fork-ci` builds a Linux x64 AppImage and a Windows x64 package. Download them from the
@@ -166,6 +167,19 @@ LilyGO T-2CAN-FD hardware.
 ---
 
 ## Change log
+
+### 2026-12-05: OBD-II Poller clears trouble codes, after asking (`obd2-dtc-clear`, dashboard phase 5f)
+
+- **Clear Codes in ECU...** in the OBD-II Poller's DTCs tab: pick an ECU found, all OBD-II ECUs, or a listed UDS ECU;
+  the dialog says what clearing does (codes, freeze frames, readiness monitors; can't be undone) and only sends
+  Mode 04 or UDS `14 FF FF FF` when you press Clear Codes. Cancel is the default.
+- The ECU's answer is shown under the list (cleared, or refused with the reason), and its codes are read again.
+- The poller's safety list is unchanged: polling, Read DTCs and one-off requests still refuse Mode 04; only the two
+  clear calls the dialog makes can send it.
+- The Dashboard's DTC list has **Clear Codes in ...** in a code's right-click menu, which opens the poller's dialog
+  for that ECU; the dashboard still never sends.
+- **Checked:** `TestObd2Poller` 32, `TestObd2Window` 29 and `TestDashboard` 130 under AddressSanitizer and UBSan, in
+  the `savvycan-test:qt6.10` image. Help pages and roadmaps updated (5e marked merged). Not yet tried on a car.
 
 ### 2026-12-05: Dashboard reads J1939 and KWP2000 trouble codes (`dashboard-phase5e-j1939-kwp`, dashboard phase 5e)
 

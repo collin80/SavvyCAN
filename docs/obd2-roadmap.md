@@ -28,7 +28,7 @@ timeline (Tom-evnut fork). Written against `fork-ci` (2026-10-25). Each phase br
 |---|---|
 | New feature or an extension | An extension of the existing ISO-TP/UDS stack, with a new poll engine and window. No new connection type, frame type or graph source |
 | How replies are decoded for graphs | A DBC that SavvyCAN generates, attached to the OBD bus. Graphs, the signal viewer and saved logs then work unchanged, and a saved log can be decoded again later |
-| What gets sent | Read-only services only: Mode 01, Mode 09, the DTC reads Mode 03, 07 and 0A (added 2026-12-05 for the dashboard's DTC list, `dashboard-roadmap.md` 5c) UDS ReadDTCInformation by status mask (`19 02 <mask>`) to UDS ECUs the user lists, at their own request IDs (dashboard roadmap 5d), and (phase 5) Mode 22. Mode 04 (clear DTCs) and every writing or control service are never sent by the poller; clearing, when it comes (dashboard roadmap 5f), will be a separate, confirmed action |
+| What gets sent | Read-only services only: Mode 01, Mode 09, the DTC reads Mode 03, 07 and 0A (added 2026-12-05 for the dashboard's DTC list, `dashboard-roadmap.md` 5c) UDS ReadDTCInformation by status mask (`19 02 <mask>`) to UDS ECUs the user lists, at their own request IDs (dashboard roadmap 5d), and (phase 5) Mode 22. Every writing or control service is refused by the safety list. Clearing DTCs (added 2026-12-05, dashboard roadmap 5f) is the one exception: Mode 04 or UDS `14 <group>`, only through `clearDtcs()`/`clearUdsDtcs()`, which only the window's confirmed Clear Codes dialog calls; `request()` and polling still refuse Mode 04 |
 | One PID per request | Yes by default, so every Mode 01 reply fits in one frame and the DBC can decode it. Several PIDs per request (allowed up to 6) is an option for later |
 | Open (needed from the user, section 8) | One adapter with two buses or two adapters; 11-bit or 29-bit OBD on the target cars; whether manufacturer Mode 22 DIDs are needed; the polling rate wanted |
 | Defaults until the user answers (phase 2) | 11-bit addressing (29-bit is a setting); 50 ms reply wait, 5 s after "response pending"; at most 20 requests a second; Mode 01 and 09 only. One adapter or two both work; with two, phase 4's clock warning applies |
@@ -206,7 +206,8 @@ ignored multiplexing, so a multiplexed signal took values from every frame with 
 - `unit_tests/test_obd2_poller.cpp` (`TestObd2Poller`): a fake send callback and fake replies, as in
   `TestIsoTpHandler`. Covers discovery with one and with several ECUs, 11 and 29-bit IDs, one request outstanding at
   a time, timeouts, 0x7F 0x78 then a real reply, negative replies marking a PID unsupported, the rate limit, and that
-  the engine refuses Mode 04 and other services outside the safety list.
+  the engine refuses Mode 04 and other services outside the safety list (except through the confirmed clear calls,
+  5f).
 - Phase 4: the generated DBC saved and loaded again gives the same messages and signals, and decoding a recorded
   reply through the DBC gives the same value as the PID table.
 - Builds and tests in the `savvycan-test:qt6.10` Docker image, as the other fork work.

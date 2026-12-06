@@ -44,6 +44,7 @@ private slots:
     void testDiscoveryWithTheCarsAnswers();
     void testDtcTab();
     void testUdsEcus();
+    void testClearCodes();
     void testScreenshot();
 
 signals:
@@ -711,6 +712,116 @@ void TestObd2Window::testUdsEcus()
     QVERIFY(window->pollSetFromJson(json)); //an older poll set: none
     QVERIFY(window->udsEcus().isEmpty());
     QCOMPARE(window->obd2Poller()->udsStatusMask(), quint8(0xFF));
+}
+
+// Clear Codes in ECU...: which ECU, what it does, nothing sent until confirmed, and how the ECU answered
+void TestObd2Window::testClearCodes()
+{
+    QList<Obd2Window::ClearTarget> targets = window->clearTargets();
+    QCOMPARE(targets.size(), 1); //before discovery: all OBD-II ECUs at once
+    QCOMPARE(window->clearTargetName(targets[0]), QString("All OBD-II ECUs (0x7DF)"));
+
+    window->discover();
+    receive(0x7E8, "06410080000000");
+    advance(50);
+    window->setUdsEcus({{0x7A0, 0x7A8, "Gateway"}});
+    targets = window->clearTargets();
+    QCOMPARE(targets.size(), 3);
+    QCOMPARE(window->clearTargetName(targets[0]), QString("OBD-II ECU 0x7E8"));
+    QCOMPARE(window->clearTargetName(targets[1]), QString("All OBD-II ECUs (0x7DF)"));
+    QCOMPARE(window->clearTargetName(targets[2]), QString("UDS ECU Gateway (0x7A0 to 0x7A8)"));
+    QVERIFY(window->clearWarning(targets[0]).contains("Mode 04"));
+    QVERIFY(window->clearWarning(targets[0]).contains("readiness monitors"));
+    QVERIFY(window->clearWarning(targets[0]).contains("can't be undone"));
+    QVERIFY(window->clearWarning(targets[1]).contains("every OBD-II ECU"));
+    QVERIFY(window->clearWarning(targets[2]).contains("14 FF FF FF"));
+    QCOMPARE(Obd2Window::nrcText(0x22), QString("conditions not correct (is the engine running?)"));
+    QCOMPARE(Obd2Window::nrcText(0x99), QString("negative response 0x99"));
+
+    //the dialog sends nothing until Clear Codes is pressed; Cancel is the default button
+    const size_t start = sentFrames.size();
+    window->clearCodesDialog();
+    Obd2ClearDialog *d = window->clearDialog();
+    QVERIFY(d);
+    QVERIFY(d->target() == targets[0]); //the one ECU found
+    QVERIFY(d->warningText().contains("0x7E8"));
+    QVERIFY(!d->clearButton()->isDefault());
+    d->ecuBox()->setCurrentIndex(2);
+    QVERIFY(d->warningText().contains("Gateway"));
+    QVERIFY(d->target() == targets[2]);
+    d->reject();
+    QCOMPARE(sentFrames.size(), start);
+    QTRY_VERIFY(!window->clearDialog());
+
+    //confirmed: Mode 04 to that ECU, the answer shown, and its codes read again
+    window->clearCodesDialog();
+    d = window->clearDialog();
+    const QString shots = qEnvironmentVariable("SAVVYCAN_SCREENSHOTS");
+    if (!shots.isEmpty()) d->grab().save(shots + "/obd2-clear-codes.png");
+    d->clearButton()->click();
+    QCOMPARE(sentFrames.size(), start + 1);
+    QCOMPARE(sentFrames.back().frameId(), 0x7E0u);
+    QCOMPARE(sentFrames.back().payload(), QByteArray::fromHex("0104AAAAAAAAAAAA"));
+    QVERIFY(window->dtcStatusText().contains("Clearing the codes in OBD-II ECU 0x7E8"));
+    receive(0x7E8, "0144");
+    QVERIFY(window->dtcStatusText().contains("0x7E8 cleared its codes"));
+    advance(50);
+    QCOMPARE(sentFrames.back().payload(), QByteArray::fromHex("0103AAAAAAAAAAAA")); //read again
+    receive(0x7E8, "024300");
+    QVERIFY(window->dtcStatusText().contains("No DTCs present"));
+    QVERIFY(window->dtcStatusText().contains("0x7E8 cleared its codes"));
+    for (int i = 0; i < 4; i++) advance(60); //07, 0A and 19 02 go unanswered
+
+    //a UDS ECU that refuses
+    QVERIFY(window->clearCodes({true, 0x7A8}));
+    QCOMPARE(sentFrames.back().frameId(), 0x7A0u);
+    QCOMPARE(sentFrames.back().payload(), QByteArray::fromHex("0414FFFFFFAAAAAA"));
+    receive(0x7A8, "037F1422");
+    QVERIFY(window->dtcStatusText().contains("Gateway (0x7A8) refused: conditions not correct"));
+
+    //nobody answering
+    advance(60);
+    QVERIFY(window->clearCodes({false, 0}));
+    QCOMPARE(sentFrames.back().frameId(), 0x7DFu);
+    advance(60);
+    QVERIFY(window->dtcStatusText().contains("no ECU answered"));
+    QVERIFY(!window->clearCodes({true, 0x7B8})); //not listed
+    QVERIFY(!window->clearCodes({false, 0x123}));
+
+    //from the dashboard: the dialog with that ECU chosen, or why it can't be
+    window->tabWidget()->setCurrentIndex(0);
+    window->askToClear(1, 0x7E8, false);
+    QCOMPARE(window->tabWidget()->currentIndex(), 1);
+    QVERIFY(!window->clearDialog());
+    QVERIFY(window->dtcStatusText().contains("bus 1"));
+    window->askToClear(0, 0x7B8, true);
+    QVERIFY(!window->clearDialog());
+    QVERIFY(window->dtcStatusText().contains("List 0x7B8 under UDS ECUs"));
+    window->askToClear(0, 0x123, false);
+    QVERIFY(!window->clearDialog());
+    QVERIFY(window->dtcStatusText().contains("isn't an OBD-II reply ID"));
+    window->askToClear(0, 0x7E9, false); //not found by discovery, but it can still be asked
+    d = window->clearDialog();
+    QVERIFY(d);
+    QVERIFY(d->target() == (Obd2Window::ClearTarget{false, 0x7E9}));
+    QCOMPARE(d->ecuBox()->count(), 4);
+    d->reject();
+    QTRY_VERIFY(!window->clearDialog());
+    window->askToClear(0, 0x7A8, true);
+    d = window->clearDialog();
+    QVERIFY(d);
+    QVERIFY(d->target() == (Obd2Window::ClearTarget{true, 0x7A8}));
+    d->reject();
+    QTRY_VERIFY(!window->clearDialog());
+
+    //a listen-only bus: nothing goes out
+    window->setListenOnlyCheck([](int) { return true; });
+    const size_t before = sentFrames.size();
+    advance(60);
+    QVERIFY(!window->clearCodes({false, 0x7E8}));
+    QVERIFY(window->dtcStatusText().contains("listen-only"));
+    advance(60);
+    QCOMPARE(sentFrames.size(), before);
 }
 
 QTEST_MAIN(TestObd2Window)

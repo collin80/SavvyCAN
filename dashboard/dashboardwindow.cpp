@@ -376,6 +376,10 @@ DashWidget *DashboardWindow::createWidget(const DashWidgetConfig &config, Dashbo
         reviewAt(seconds);
         emit sendCenterTimeID(id, seconds); //the frame list picks the frame there
     });
+    if (auto *list = qobject_cast<DtcListWidget *>(widget))
+        connect(list, &DtcListWidget::clearRequested, this, [this](int bus, quint32 ecu, bool uds) {
+            if (clearCodesCallback) clearCodesCallback(bus, ecu, uds);
+        });
     return widget;
 }
 
