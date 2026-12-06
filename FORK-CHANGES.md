@@ -31,7 +31,8 @@ README notice again (`e56f5a3`); they stay on `fork-ci` only.
 | Signal dashboard, phase 5e: J1939 DM1/DM2 and KWP2000 (18) trouble codes in the DTC list, with the J1939 transport protocol and a stale DM1 | `dashboard-phase5e-j1939-kwp`, merged as `036f652` (#36) | not offered yet |
 | OBD-II Poller clears trouble codes (dashboard phase 5f): Clear Codes in ECU... sends Mode 04 or UDS 14 FF FF FF to one ECU after a confirmation; the dashboard's DTC list opens it for a code's ECU | `obd2-dtc-clear`, merged as `df1d038` (#37) | not offered yet |
 | DBC signal encoder (dashboard phase 7a): writes signal values into a payload, the inverse of decoding; Intel float signals now decode right in graphs and gauges; signal attribute values (such as `GenSigStartValue`) load | `dbc-signal-encoder`, merged as `a9d26b1` (#39) | not offered yet |
-| DBC editor: deleting a signal or message deletes it (it was released with `free()` although made with `new`) and leaves nothing pointing at it | `dbc-handler-delete-fix` | not offered yet |
+| DBC editor: deleting a signal or message deletes it (it was released with `free()` although made with `new`) and leaves nothing pointing at it | `dbc-handler-delete-fix`, merged as `105f8fd` (#42) | not offered yet |
+| Send Frames: double-click a row's MsgName to set its data by DBC signal value (multiplexed signals included) | `sender-signal-values` | not offered yet |
 | Signal dashboard, phase 7b: buttons and toggles that send a DBC signal's value, behind an Arm Controls switch, with confirmations, rate limits and every frame in the event log | `dashboard-phase7b-controls`, merged as `f263cbf` (#40) | not offered yet |
 | Signal dashboard, phase 7c: sliders and number boxes that send a value (once when let go, or while held), and a keep-alive that sends a message every N ms | `dashboard-phase7c-values`, merged as `de68944` (#41) | not offered yet |
 | Dashboard keep-alive rolling counter: a signal's value `counter` goes up one step with each frame sent | `keepalive-counter` | not offered yet |
@@ -193,6 +194,15 @@ LilyGO T-2CAN-FD hardware.
   limits, and a frame the connection won't take stops a keep-alive.
 - **Checked:** `TestDashboard` 147 tests under AddressSanitizer and UBSan, in the `savvycan-test:qt6.10` image.
   Not yet tried on a bus.
+
+### 2026-12-06: Send Frames rows set by signal value (`sender-signal-values`)
+
+- In **Send Frames**, double-clicking a row's **MsgName** (its ID must be in a loaded DBC) opens **Signal Values**:
+  each signal with its value decoded from the row's data. Change any of them and the data is encoded from them
+  (multiplexors first, so a multiplexed signal goes in the right place); a value out of range or not a number is
+  shown in red and OK waits until it's fixed. Remote frames have no data, so they're refused.
+- **Checked:** `TestDbcEncode` gains a test of the dialog (decode, encode, multiplexing, errors) under
+  AddressSanitizer and UBSan, in the `savvycan-test:qt6.10` image.
 
 ### 2026-12-06: Dashboard buttons and toggles that send frames (`dashboard-phase7b-controls`, dashboard phase 7b)
 

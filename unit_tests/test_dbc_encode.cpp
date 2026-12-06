@@ -7,6 +7,7 @@
 #include <memory>
 
 #include "dbc/dbc_encode.h"
+#include "dbc/signalvaluesdialog.h"
 #include "dbc/dbchandler.h"
 #include "utility.h"
 
@@ -38,6 +39,7 @@ private slots:
     void testStartPayload();
     void testRoundTripExampleDbcs();
     void testRemoveSignalsAndMessages();
+    void testSignalValuesDialog();
 
 private:
     static DBC_SIGNAL makeSignal(int startBit, int size, bool intel, DBC_SIG_VAL_TYPE type = UNSIGNED_INT,
@@ -748,6 +750,79 @@ BO_ 768 OTHER: 8 ECU
     QVERIFY(!messages->removeMessage(256u));
     QVERIFY(messages->removeMessage(512u)); //the rest of MUXED: SigB and Plain
     QCOMPARE(messages->getCount(), before - 3);
+}
+
+// The Send Frames window's Signal Values dialog: the frame's data set by signal value with the encoder
+void TestDbcEncode::testSignalValuesDialog()
+{
+    auto file = load(R"(VERSION ""
+
+BU_: ECU
+
+BO_ 256 ENGINE: 8 ECU
+ SG_ RPM : 0|16@1+ (0.25,0) [0|16000] "rpm" Vector__XXX
+ SG_ Gear : 16|8@1+ (1,0) [0|5] "" Vector__XXX
+ SG_ Coolant : 24|8@1+ (1,-40) [-40|215] "degC" Vector__XXX
+
+BO_ 512 MUXED: 8 ECU
+ SG_ Mux M : 0|8@1+ (1,0) [0|255] "" Vector__XXX
+ SG_ SigA m1 : 8|8@1+ (1,0) [0|255] "" Vector__XXX
+ SG_ SigB m2 : 8|8@1+ (1,0) [0|255] "" Vector__XXX
+
+VAL_ 256 Gear 0 "Park" 1 "Reverse" 2 "Neutral" 3 "Drive" ;
+)");
+    QVERIFY(file);
+    DBC_MESSAGE *engine = file->messageHandler->findMsgByID(256);
+    QVERIFY(engine);
+    const QByteArray start = QByteArray::fromHex("a00f0182"); //RPM 1000, Reverse, 90 degC (only 4 bytes)
+    SignalValuesDialog dialog(engine, start);
+    QCOMPARE(dialog.rowCount(), 3);
+    const int rpm = dialog.rowOf("RPM"), gear = dialog.rowOf("Gear"), coolant = dialog.rowOf("Coolant");
+    QCOMPARE(rpm, 0); //by start bit
+    QCOMPARE(dialog.valueText(rpm), QString("1000"));
+    QCOMPARE(dialog.valueText(gear), QString("Reverse"));
+    QCOMPARE(dialog.valueText(coolant), QString("90"));
+    QCOMPARE(dialog.payload(), start); //nothing changed, nothing touched
+    QCOMPARE(dialog.rowOf("Nope"), -1);
+
+    //a value name; the frame grows to the message's 8 bytes and the rest stays
+    dialog.setValueText(gear, "Drive");
+    QVERIFY(dialog.isChanged(gear));
+    QVERIFY(!dialog.isChanged(rpm));
+    QCOMPARE(dialog.payload().toHex(), QByteArray("a00f038200000000"));
+    QVERIFY(dialog.errorText().isEmpty());
+
+    //a value the signal can't hold: an error until it's put right
+    dialog.setValueText(coolant, "300");
+    QVERIFY2(dialog.errorText().startsWith("Coolant: "), qPrintable(dialog.errorText()));
+    dialog.setValueText(coolant, "warm");
+    QVERIFY2(dialog.errorText().contains("\"warm\" isn't a number"), qPrintable(dialog.errorText()));
+    dialog.setValueText(coolant, "100");
+    QVERIFY(dialog.errorText().isEmpty());
+    QCOMPARE(quint8(dialog.payload()[3]), quint8(140));
+
+    //outside the DBC's min/max but in its bits: written, with a warning
+    dialog.setValueText(rpm, "16100");
+    QVERIFY(dialog.errorText().isEmpty());
+    QVERIFY2(dialog.warningText().startsWith("RPM: "), qPrintable(dialog.warningText()));
+    QCOMPARE(quint8(dialog.payload()[0]) | (quint8(dialog.payload()[1]) << 8), 64400);
+    const QString shots = qEnvironmentVariable("SAVVYCAN_SCREENSHOTS");
+    if (!shots.isEmpty())
+    {
+        dialog.show();
+        QTest::qWait(50);
+        dialog.grab().save(shots + "/signal-values-dialog.png");
+    }
+
+    //multiplexed: setting a signal sets its multiplexor, which then shows the new value
+    DBC_MESSAGE *muxed = file->messageHandler->findMsgByID(512);
+    QVERIFY(muxed);
+    SignalValuesDialog mux(muxed, QByteArray::fromHex("0105000000000000"));
+    QCOMPARE(mux.signalName(0), QString("Mux")); //multiplexors first
+    QCOMPARE(mux.valueText(mux.rowOf("SigA")), QString("5"));
+    mux.setValueText(mux.rowOf("SigB"), "9");
+    QCOMPARE(mux.payload().toHex(), QByteArray("0209000000000000"));
+    QCOMPARE(mux.valueText(0), QString("2"));
 }
 
 QTEST_MAIN(TestDbcEncode)

@@ -244,6 +244,7 @@ target_link_libraries(TestFlexRaySchedule
 add_executable(TestDbcEncode
     test_dbc_encode.cpp
     ../dbc/dbc_encode.cpp  # the code under test
+    ../dbc/signalvaluesdialog.cpp  # the Send Frames window's signal values
     ../dbc/dbchandler.cpp
     ../dbc/dbc_classes.cpp
     ../utility.cpp

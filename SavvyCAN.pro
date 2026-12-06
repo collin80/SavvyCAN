@@ -89,6 +89,7 @@ SOURCES += main.cpp\
     dbc/dbcmessageeditor.cpp \
     dbc/dbc_classes.cpp \
     dbc/dbc_encode.cpp \
+    dbc/signalvaluesdialog.cpp \
     dbc/dbchandler.cpp \
     dbc/dbcloadsavewindow.cpp \
     dbc/dbcmaineditor.cpp \
@@ -237,6 +238,7 @@ HEADERS  += mainwindow.h \
     re/sniffer/snifferwindow.h \
     dbc/dbc_classes.h \
     dbc/dbc_encode.h \
+    dbc/signalvaluesdialog.h \
     dbc/dbchandler.h \
     dbc/dbcloadsavewindow.h \
     dbc/dbcmaineditor.h \

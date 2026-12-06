@@ -80,6 +80,7 @@ qt_add_executable(SavvyCAN WIN32 MACOSX_BUNDLE
     connections/socketcand.cpp connections/socketcand.h
     dbc/dbc_classes.cpp dbc/dbc_classes.h
     dbc/dbc_encode.cpp dbc/dbc_encode.h
+    dbc/signalvaluesdialog.cpp dbc/signalvaluesdialog.h
     dbc/dbchandler.cpp dbc/dbchandler.h
     dbc/dbcloadsavewindow.cpp dbc/dbcloadsavewindow.h
     dbc/dbcmaineditor.cpp dbc/dbcmaineditor.h
