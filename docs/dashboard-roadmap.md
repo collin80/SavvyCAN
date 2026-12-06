@@ -2,14 +2,14 @@
 
 Scope: a new window where the user lays out widgets (numeric values, gauges, bars, indicators and live graphs),
 each showing one or more DBC signals, and saves the layout to a file so it can be opened again with the same DBCs
-(Tom-evnut fork). Written against `fork-ci` (2026-11-29). Each phase branched from and merged into `fork-ci`; all
-four are merged (2026-12-04). What's left is in section 9.
+(Tom-evnut fork). Written against `fork-ci` (2026-11-29). Each phase branched from and merged into `fork-ci`;
+phases 1 to 6 are merged (2026-12-05), and phase 7 was decided on 2026-12-06. What's left is in section 9.
 
 ---
 
-## 1. Where it stands (2026-12-04)
+## 1. Where it stands (2026-12-06)
 
-All four phases are built and squash-merged into `fork-ci`, in order. Fork Build CI (Linux and Windows) passed
+Phases 1 to 6 are built and squash-merged into `fork-ci`, in order. Fork Build CI (Linux and Windows) passed
 on the phase 1, 3 and 4 branches before merging; the user tried the phase 3 build on Windows and confirmed the
 playback graph fix.
 
@@ -25,11 +25,11 @@ playback graph fix.
 | 5c: DTC polling in the OBD-II Poller | Merged: #31 → `43c5a5b` (2026-12-05). Fork Build CI passed (Linux, Windows, unit tests). Not yet tried on a car |
 | 5d: UDS DTC polling (in the OBD-II Poller, normal addressing) | Merged: #32 → `85e2b7c` (2026-12-05). Fork Build CI passed (Linux, Windows, unit tests). Not yet tried on a car |
 | 5e: J1939 DM1/DM2 and KWP2000 DTCs | Merged: #36 → `036f652` (2026-12-05). 129/129 under ASan/UBSan; Fork Build CI passed (Linux, Windows, unit tests). Not yet tried with a live bus |
-| 5f: clearing DTCs (OBD-II Poller, confirmed) | Built on `obd2-dtc-clear` (2026-12-05, from `fork-ci` `036f652`): `TestObd2Poller` 32, `TestObd2Window` 29, `TestDashboard` 130, under ASan/UBSan; not yet tried on a car |
+| 5f: clearing DTCs (OBD-II Poller, confirmed) | Merged: #37 → `df1d038` (2026-12-05). `TestObd2Poller` 32, `TestObd2Window` 29, `TestDashboard` 130, under ASan/UBSan; Fork Build CI passed (Linux, Windows, unit tests). Not yet tried on a car |
 | 6a: raw message, message rate and bit flags widgets; "message missing" trigger | Merged: #33 → `3f28a31` (2026-12-05). 110/110 under ASan/UBSan; Fork Build CI passed (Linux, Windows, unit tests). Not yet tried with a live bus |
 | 6b: cell grid, XY plot, state timeline, histogram | Merged: #34 → `2e49396` (2026-12-05). 119/119 under ASan/UBSan; Fork Build CI passed (Linux, Windows, unit tests). Not yet tried with a live bus |
 | 6c: label, sparkline, several needles, compass | Merged: #35 → `1531618` (2026-12-05). 125/125 under ASan/UBSan; Fork Build CI passed (Linux, Windows, unit tests). Not yet tried with a live bus |
-| 7: controls that send frames | Not planned: written up in section 5 for a decision after phase 5 (question 10) |
+| 7: controls that send frames | Decided 2026-12-06 (question 10): build it as 7a (DBC signal encoder), 7b (arming, sender, buttons and toggles) and 7c (sliders, number boxes, keep-alive), CAN and CAN FD. Not started |
 
 ---
 
@@ -302,7 +302,7 @@ Planned as optional items depending on section 8; all were built.
   Signal, errors, renames); derived signals saved, reopened, renamed and deleted in the window. A fourth
   screenshot, `dashboard-phase4.png`.
 
-### Phase 5: DTCs and triggers (5a to 5e merged; 5f built)
+### Phase 5: DTCs and triggers (merged)
 
 Two features that feed each other: the dashboard lists the diagnostic trouble codes (DTCs) it sees, and triggers
 react when a condition becomes true, "a new DTC" being one condition. Each part is its own branch and PR into
@@ -315,7 +315,7 @@ broadcast anyway (J1939 DM1). Asking ECUs for their codes is the OBD-II Poller's
 a read-only safety rule, a rate limit and ISO-TP. The poller's replies land in the frame list like any frames, so
 the dashboard picks them up with no link between the two.
 
-#### 5a: DTC decoding, tracker and DTC list widget (`dashboard-phase5a-dtc`, built 2026-12-04)
+#### 5a: DTC decoding, tracker and DTC list widget (`dashboard-phase5a-dtc`, merged 2026-12-04 as #29)
 
 - **Decoding** (`bus_protocols/dtc_decode.{h,cpp}`, no GUI, so the OBD-II Poller can use it too):
 
@@ -476,7 +476,7 @@ the dashboard picks them up with no link between the two.
   per UDS ECU. `TestObd2Window` 28 (1 more): the list read, named rows, status words, present and cleared, a refusal
   named, bad rows named, poll sets old and new.
 
-#### 5e: J1939 and KWP2000 DTCs (`dashboard-phase5e-j1939-kwp`)
+#### 5e: J1939 and KWP2000 DTCs (`dashboard-phase5e-j1939-kwp`, merged 2026-12-05 as #36)
 
 - J1939 DM1 (active) and DM2 (previously active), PGN 65226/65227: broadcast, so no requests are needed. Lamp
   status, then 4-byte SPN/FMI/occurrence records, shown as `SPN 110 FMI 0`. Single frames and the multi-packet
@@ -507,7 +507,7 @@ the dashboard picks them up with no link between the two.
   KWP2000 reply (stale, review, reload, the setting off, CSV descriptions); the list filtered by source, a click,
   trigger patterns and a screenshot.
 
-#### 5f: clearing DTCs (`obd2-dtc-clear`)
+#### 5f: clearing DTCs (`obd2-dtc-clear`, merged 2026-12-05 as #37)
 
 - The user wants clearing, later. It changes what the ECU has stored, so it's a deliberate, separate action, never
   automatic and never from a trigger: OBD-II Mode 04 and UDS ClearDiagnosticInformation (`14 FF FF FF`, or one
@@ -544,7 +544,7 @@ the dashboard picks them up with no link between the two.
   the answers shown, the re-read, askToClear's refusals and choices, listen-only. `TestDashboard` 130 (1 more): which
   rows can be cleared and what the list passes on.
 
-### Phase 6: widget pack (planned, 2026-12-04)
+### Phase 6: widget pack (merged)
 
 The widgets suggested alongside phase 5, in three parts by how much new plumbing they need. Each widget is one
 Add menu entry, a type in the properties dialog, a `.sdash` type name, help text and tests. Question 5 can add to
@@ -643,7 +643,7 @@ These need nothing new in the hub beyond the history it keeps already.
   review and a click; histogram bin widths and bins; the Properties rows and settings round trip; the window (add,
   drop, save and reopen). A screenshot, `dashboard-analysis.png`.
 
-#### 6c: smaller additions (`dashboard-phase6c-polish`, built 2026-12-05)
+#### 6c: smaller additions (`dashboard-phase6c-polish`, merged 2026-12-05 as #35)
 
 - **Label** (`label`): text with no signal, for headings and notes on a page (size, alignment, colour). The first
   widget without a signal, so the properties dialog stops requiring one for this type.
@@ -677,31 +677,98 @@ These need nothing new in the hub beyond the history it keeps already.
   turn; three needles easing apart, colours, the fourth ignored, Properties and dropping signals; sparkline span,
   points, review and the hub releasing history; settings round trips. A screenshot, `dashboard-polish.png`.
 
-### Phase 7: controls that send frames (not planned yet; needs a decision)
+### Phase 7: controls that send frames (decided 2026-12-06: build it, encoder first)
 
-Buttons, toggles, sliders and number boxes on the dashboard that write values into a DBC message and send it.
-Useful on a bench (switch a fan, set a target, wake an ECU), but **these send frames to a real vehicle**, so they
-only get built if the user decides they're wanted after phase 5. The design below is what that decision would be
-about.
+Buttons, toggles, sliders and number boxes on the dashboard that write values into a DBC message and send it, for
+bench work. **These send frames to a real bus**, which nothing else on the dashboard does, so the parts land one at
+a time, each its own branch and PR into `fork-ci`.
 
-- **Prerequisite: a DBC signal encoder.** SavvyCAN decodes signals but can't write them into a payload. An
-  encoder has to be the exact inverse of `processAsDouble`: Intel and Motorola byte order, signed and unsigned,
-  floats, factor and offset with rounding, multiplexed signals (the multiplexor set too), and the other bits left as
-  they were. It is tested by encoding then decoding every signal type at its limits, and against frames from real
-  logs. It would be its own PR, useful elsewhere too (the Send Frames window, scripting).
-- **What gets sent:** the message's other signals keep the values from the last frame of that message seen on the
-  bus. If none has been seen, they use the DBC's start values or 0, and the dialog says which.
-- **Controls:** a button (sends once, with an optional "release" value), a toggle (sends on each change), a slider
-  and a number box (send on release, or at a set rate while held). Each shows the value it last sent.
-- **Safety:**
-  - An **Arm controls** switch that is off every time the window opens, with a clear armed state (a coloured
-    bar). Nothing sends while disarmed.
-  - Optional confirmation per control, on by default.
-  - A rate limit per control and for the whole dashboard.
-  - Periodic sending (for keep-alives) stops on disarm, on closing the window, and when the connection drops.
-  - Every frame sent goes into phase 5's event log.
-  - Sends go through `CANConManager::sendFrame` on the bus the control names. No hidden defaults.
+The user's answers (question 10, 2026-12-06):
+
+- **Build it, encoder first.** The DBC signal encoder is a PR of its own (7a); the controls come after it.
+- **First jobs: all four.** Switch things on and off; set a target value; keep an ECU awake with a periodic message;
+  momentary commands (a value while pressed, another on release).
+- **Safety as planned.** An Arm switch that is off every time the window opens, a coloured bar while armed, a
+  confirmation per control (on by default, can be turned off per control), rate limits, and every frame sent in the
+  event log.
+- **Buses: CAN and CAN FD.** A message the DBC marks as CAN FD goes out as an FD frame (with bit rate switching
+  when the DBC says so). LIN and FlexRay aren't part of phase 7.
+
+Rules for all of phase 7:
+
+- Sends go through `CANConManager::sendFrame` on the bus the control names. No hidden defaults: a control without
+  a bus, message and signal can't be armed.
+- Nothing sends while disarmed. Disarming, closing the window, loading another `.sdash` file, entering edit mode
+  and losing the connection all disarm and stop periodic sending. The armed state is never saved.
+- A bus that is listen-only, or not open, refuses to send, and the control says why.
 - Triggers still can't send frames. "When X, send Y" would be a later, separately designed step, if ever.
+
+#### 7a: DBC signal encoder (`dbc-signal-encoder`)
+
+SavvyCAN decodes signals but can't write them into a payload. The encoder is the exact inverse of
+`DBC_SIGNAL::processAsDouble` and `Utility::processIntegerSignal`, so a value encoded then decoded comes back the
+same (to the signal's resolution).
+
+- `dbc/dbc_encode.h/.cpp`: encode a physical value into a payload for one signal, leaving every other bit as it
+  was. Intel and Motorola byte order, with the same start-bit numbering the decoder uses; signed (two's complement)
+  and unsigned; 1 to 64 bits; single and double floats.
+- `raw = round((value - offset) / factor)`. A value outside what the bits can hold is refused with a reason
+  ("300 is over the 255 that 8 bits hold at factor 1"), never wrapped. A value outside the DBC's min/max is
+  allowed but reported, since many DBCs have min/max wrong or 0/0.
+- Value names: a name from the signal's value table ("On", "Auto") encodes as its raw value.
+- Multiplexed signals: encoding one also sets its multiplexor (and, with extended multiplexing, each multiplexor up
+  the chain) to a value that selects it. A signal no multiplexor value can select is refused.
+- The payload is grown to the message's DBC length (up to 64 bytes for CAN FD) with zeros, never shrunk.
+- String signals aren't encoded (the decoder doesn't decode them either).
+- Floats: the decoder reads float signals as Motorola whatever the DBC says. 7a checks this against a log with a
+  float signal; if the decoder is wrong it's fixed in the same PR (a decoding change, called out in the PR), and
+  the encoder matches the fixed decoder.
+- Start values: the message's other signals can be filled from the DBC's `GenSigStartValue` attributes (raw values)
+  or 0, for 7b.
+- Tests (a new `TestDbcEncode`): every byte order, sign and size at its limits, start bits that cross bytes and the
+  64-byte end of an FD frame, factors and offsets that need rounding, refusals, multiplexors, and a round trip over
+  frames from the test logs: decode every signal, encode the values into a zeroed payload, and the covered bits
+  match the original frame.
+
+#### 7b: arming, the sender, buttons and toggles (`dashboard-phase7b-controls`)
+
+- `dashboard/dashsender.*`: the one place the dashboard sends from. It holds the armed state, applies the rate
+  limits (per control, default 10 frames a second; for the dashboard, 50), builds each frame, sends it, and writes
+  a line to the event log ("sent 0x3B4 FanRequest = On on bus 0").
+- **What gets sent:** the message's ID, ID type, length and FD/BRS from the DBC; the control's signal set by the
+  encoder; the message's other signals keep the bytes of the last frame of that message seen on that bus. If none
+  has been seen, they use the DBC's start values or 0, and the properties dialog says which ("no frame of this
+  message seen yet: other signals will be 0").
+- **Arm switch:** in the dashboard toolbar, off on every open. While armed, a coloured bar across the window says
+  "Controls armed: frames will be sent on bus 0" (every bus a control uses).
+- **Button** (`button`): sends a value on click; with a release value set, it sends the press value while pressed
+  and the release value on release (momentary commands).
+- **Toggle** (`toggle`): two values (off and on, from the value table when there is one), sends on each change.
+- Each control shows the value it last sent and when, and a confirmation ("Send FanRequest = On to 0x3B4 on bus
+  0?") unless turned off for that control.
+- Disabled while disarmed or in edit mode. In log review and playback (no live connection) they can't be armed.
+- `.sdash`: the controls' settings are saved; the armed state isn't.
+- Tests: frames built from the last seen frame and from start values, the rate limits, arming and every way of
+  disarming, refusal on a listen-only bus and with no connection, confirmations, the event log lines, FD frames,
+  save and reload; a fake connection collects what's sent, so nothing reaches a bus.
+
+#### 7c: sliders, number boxes and keep-alive (`dashboard-phase7c-values`)
+
+- **Slider** (`slider`) and **number box** (`numberbox`): range from the signal's min/max (or set by hand), a step,
+  and either send on release or send at a set rate while held.
+- **Keep-alive** (`periodic`): sends a message every N ms while armed (an ECU wake-up or network message on the
+  bench), with its signals set from the properties dialog. Shows a running count. Stops on disarm, closing the
+  window, edit mode and losing the connection; counts against the dashboard rate limit.
+- Open question for 7c: an ECU that checks a rolling counter or checksum in the message it needs to stay awake.
+  Not handled unless a bench job needs it; a "counter" signal that goes up by one on each send would be the first
+  step.
+- Tests: values clamped to the range and step, send on release and while held at the right rate, periodic timing
+  and every way it stops, save and reload.
+
+Testing on hardware (section 7): the T2-CANFD bench with a second adapter listening (`tools/canfd_bench.py`) for
+classic and FD frames and the rate limits, then the HVAC bench's CAN side.
+
+Not planned: signal values in the Send Frames window (it could use 7a's encoder later, as its own PR).
 
 
 ---
@@ -758,10 +825,9 @@ For phase 5 (answered 2026-12-04):
 
 For phases 6 and 7:
 
-10. **Controls that send frames (phase 7):** wanted at all? If so, for which jobs on the bench? That decides which
-    controls come first, and whether the encoder is worth building on its own for the Send Frames window.
-11. **Order within phase 6:** reverse-engineering widgets first (6a), or the battery cell grid and analysis widgets
-    (6b)?
+10. ~~Controls that send frames (phase 7)?~~ **Yes, encoder first** (answered 2026-12-06): all four bench jobs
+    (on/off, target values, keep-alive, momentary), safety as planned, CAN and CAN FD. See phase 7 in section 5.
+11. ~~Order within phase 6?~~ Settled: 6a, 6b, then 6c, all merged.
 
 ---
 
@@ -771,19 +837,20 @@ In order:
 
 1. **Try it on hardware and on Windows** (section 7). This is the one thing standing between "built and tested
    in Docker" and done. Anything found becomes a fix PR into `fork-ci`.
-2. **Phase 5:** 5a to 5d merged. Next, try them on a car: the OBD-II Poller reading codes, with the dashboard's
-   DTC list and a DTC trigger watching. Then 5e (J1939, KWP2000) and 5f (clearing).
-3. **Phase 6:** 6a (raw message, message rate, bit flags, "message missing") and 6b (cell grid, XY plot, state
-   timeline, histogram) merged, 6c (label, sparkline, several needles, compass) built; try them on a live bus
-   (press buttons with a Raw Message open, pull an ECU's fuse with a Message Rate open, watch a pack's cells on a
-   Cell Grid).
-4. **Decide on phase 7** (question 10). Nothing in it gets built without that decision.
-5. **Tidy up:** delete the merged branches `dashboard-phase1`, `dashboard-phase2-widgets`,
-   `dashboard-phase3-layout` and `dashboard-phase4` (GitHub and local), and the dashboard worktree.
+2. **Phase 5 (merged):** try it on a car: the OBD-II Poller reading codes, with the dashboard's DTC list and a
+   DTC trigger watching; then clearing a code set on purpose (a sensor unplugged). J1939 needs a truck, a J1939
+   log or a test log made on the CAN bench.
+3. **Phase 6 (merged):** try the widgets on a live bus (press buttons with a Raw Message open, pull an ECU's fuse
+   with a Message Rate open, watch a pack's cells on a Cell Grid).
+4. **Phase 7 (decided):** 7a, the DBC signal encoder, then 7b and 7c. Hardware tests can run alongside: 7a sends
+   nothing.
+5. **Tidy up:** delete the merged branches of phases 1 to 6 (`dashboard-phase1` to `dashboard-phase6c-polish`,
+   `obd2-dtc-polling`, `obd2-uds-dtcs`, `obd2-dtc-clear`; GitHub and local) and their worktrees.
 
 Follow-ups left out on purpose, each small enough for its own PR if wanted:
 
 - A derived signal that uses another derived signal (needs an evaluation order and a loop check).
+- Clearing J1939 (DM3/DM11) and KWP2000 codes; choosing one UDS group in the clear dialog (5f).
 - A click on a dashboard graph moves the main frame list, but not graph or flow windows. Forwarding it would
   mean MainWindow passing its own `sendCenterTimeID` on, which changes how those windows sync with each other.
 - Several Dashboard windows at once (question 4), if one window with pages turns out not to be enough.
