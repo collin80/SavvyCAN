@@ -28,6 +28,8 @@ public:
     bool canApply() const { return ok; }
     bool replaceChosen() const;
     void setReplace(bool replace);
+    //the dashboard's "obd2" poll set: the report says what Add as pages does with a pasted one
+    void setCurrentPollSet(const QJsonObject &obd2);
     DashLayout result() const { return importer.layout(); }
     QString reportText() const;
     const DashLayoutImport &import() const { return importer; }
@@ -35,6 +37,7 @@ public:
 private:
     DBCHandler *dbcHandler;
     QList<DerivedSignal> currentDerived;
+    QJsonObject currentPollSet;
     DashLayoutImport importer;
     bool ok = false;
 

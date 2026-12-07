@@ -26,9 +26,27 @@ public:
     bool canClear(int row) const;
     //asks for the OBD-II Poller's clear dialog for that row's ECU; nothing is sent from the dashboard
     void requestClear(int row);
+    //lines shown under the list when it can't show what the OBD-II Poller reads: its source filter leaves those
+    //codes out, or DTC Settings doesn't read the poller's OBD-II replies
+    QStringList pollerHints() const;
+    static QStringList pollerHints(const QString &dtcSource, const PollerStatus &poller, const DtcSettings &settings);
+
+    //Reading DTCs through the OBD-II Poller (it sends; the dashboard doesn't), from the right-click menu and the
+    //empty list's links: offered when the window has a poller to ask, and not while reviewing a log
+    void setPollerActions(bool available);
+    bool canAskPoller() const;
+    QString emptyText() const; //shown while the list is empty
+    void requestReadDtcs();
+    void requestDtcPolling(bool on);
+    static constexpr int DtcPollSeconds = 5; //"Read DTCs Every 5 s" when the poller has no interval of its own
+    void populateMenu(QMenu *menu, const QPoint &pos) { addMenuActions(menu, pos); } //what right-click adds
+    QRect readNowLink() const { return readNowRect; } //the empty list's links, as last painted (empty when not shown)
+    QRect everyLink() const { return everyRect; }
 
 signals:
     void clearRequested(int bus, quint32 ecu, bool uds);
+    void readDtcsRequested();
+    void dtcPollingRequested(bool on);
 
 protected:
     void paintEvent(QPaintEvent *event) override;
@@ -38,6 +56,8 @@ protected:
     void addMenuActions(QMenu *menu, const QPoint &pos) override;
 
 private:
+    bool pollerActions = false;
+    QRect readNowRect, everyRect;
     int firstRowTop = 0; //as last painted
     int rowHeight = 1;
     int shown = 0;
@@ -54,6 +74,11 @@ public:
     void setExtraIdsText(const QString &text); //for tests
     void setDescriptionsFile(const QString &path);
     QString descriptionsStatus() const; //"312 descriptions", or why the file can't be read
+    //the reply IDs read from the OBD-II Poller's UDS ECUs (not saved); hidden before the poller window exists
+    void setPollerStatus(const PollerStatus &poller);
+    QString pollerText() const;
+    //"From the OBD-II Poller (bus 1, not saved): BCM 0x7EA, 0x18DAF158"; empty before the poller window exists
+    static QString pollerIdsText(const PollerStatus &poller);
 
 public slots:
     void accept() override;
@@ -66,6 +91,7 @@ private:
     QLineEdit *extraEdit;
     QCheckBox *extendedCheck;
     QCheckBox *j1939Check;
+    QLabel *pollerLabel;
     QLineEdit *fileEdit;
     QLabel *fileStatus;
     QLabel *errorLabel;

@@ -3047,6 +3047,13 @@ void MainWindow::showUDSScanWindow()
 
 void MainWindow::showObd2Window()
 {
+    obd2WindowCreate();
+    raiseChildWindow(obd2Window);
+    obd2Window->raise();
+}
+
+void MainWindow::obd2WindowCreate()
+{
     if (!obd2Window)
     {
         //The poller runs in a thread of its own and gets its answers straight from the connections' threads
@@ -3089,9 +3096,16 @@ void MainWindow::showObd2Window()
         obd2Window->setGraphOpener([this](int bus, const QList<Obd2Window::GraphSignal> &sigs, QString *error) {
             return graphObd2Signals(bus, sigs, error);
         });
+        //the dashboard follows what the poller does (it reads the UDS ECUs listed here); it never sends
+        connect(obd2Window, &Obd2Window::linkStateChanged, this, &MainWindow::obd2LinkChanged);
+        obd2LinkChanged();
     }
-    raiseChildWindow(obd2Window);
-    obd2Window->raise();
+}
+
+//What the OBD-II Poller is doing, for the dashboard's DTC lists (docs/dashboard-poller-plan.md)
+void MainWindow::obd2LinkChanged()
+{
+    if (dashboardWindow && obd2Window) dashboardWindow->pollerChanged(obd2Window->linkState());
 }
 
 //Loads the DBC file the OBD-II Poller wrote and attaches it to its bus. A copy already loaded from that file is used
@@ -3325,6 +3339,62 @@ void MainWindow::showDashboard()
             }
             return startContinuousLogging(path);
         });
+        //a DTC list's Read DTCs: the OBD-II Poller asks (read-only), made if needed; the dashboard never sends
+        PollerLink link;
+        link.readDtcsNow = [this]() {
+            obd2WindowCreate();
+            return obd2Window->readDtcsForDashboard();
+        };
+        link.setDtcPolling = [this](bool on, int seconds, const QString &dashboardPath) {
+            obd2WindowCreate();
+            const QString text = obd2Window->setDtcPollingForDashboard(on, seconds, dashboardPath);
+            //a poll started from the dashboard: the poller window opens behind it, to be seen and stopped there
+            if (on && !obd2Window->isVisible())
+            {
+                obd2Window->show();
+                if (dashboardWindow)
+                {
+                    dashboardWindow->raise();
+                    dashboardWindow->activateWindow();
+                }
+            }
+            return text;
+        };
+        //phase 9c: the dashboard's own poll set. Loading or starting it opens the poller window behind the dashboard.
+        auto showPollerBehind = [this]() {
+            if (obd2Window->isVisible()) return;
+            obd2Window->show();
+            if (dashboardWindow)
+            {
+                dashboardWindow->raise();
+                dashboardWindow->activateWindow();
+            }
+        };
+        link.usePollSet = [this, showPollerBehind](const QJsonObject &obd2, PollerLink::Use use, const QString &path) {
+            obd2WindowCreate();
+            const QString text = obd2Window->usePollSetForDashboard(obd2, use, path);
+            showPollerBehind();
+            return text;
+        };
+        link.stopPolling = [this](const QString &path) {
+            return obd2Window ? obd2Window->stopPollingForDashboard(path) : QString();
+        };
+        link.showPoller = [this]() { showObd2Window(); };
+        link.currentPollSet = [this]() {
+            return obd2Window ? obd2Window->currentPollSet().toJson() : QJsonObject();
+        };
+        link.renameOwner = [this](const QString &from, const QString &to) {
+            if (obd2Window) obd2Window->renamePollOwner(from, to);
+        };
+        //phase 9f: the dashboard's missing OBD DBC, written and loaded by the poller's Make DBC (sends nothing)
+        link.makeDbc = [this](const QString &path, int bus, const QList<quint32> &ecus) {
+            obd2WindowCreate();
+            QString error;
+            if (obd2Window->makeDbc(path, bus, ecus, &error)) return QString();
+            return error.isEmpty() ? tr("The DBC file couldn't be written.") : error;
+        };
+        dashboardWindow->setPollerLink(link);
+        obd2LinkChanged(); //a poller opened before the dashboard
     }
     raiseChildWindow(dashboardWindow);
 }

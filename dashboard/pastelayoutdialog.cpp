@@ -1,4 +1,5 @@
 #include "pastelayoutdialog.h"
+#include "dashpollset.h"
 #include <QApplication>
 #include <QClipboard>
 #include <QDialogButtonBox>
@@ -98,6 +99,12 @@ void PasteLayoutDialog::setReplace(bool replace)
     (replace ? replaceRadio : addRadio)->setChecked(true);
 }
 
+void PasteLayoutDialog::setCurrentPollSet(const QJsonObject &obd2)
+{
+    currentPollSet = obd2;
+    check();
+}
+
 QString PasteLayoutDialog::reportText() const
 {
     return report->toPlainText();
@@ -115,7 +122,11 @@ void PasteLayoutDialog::check()
     else
     {
         ok = importer.read(input->toPlainText().toUtf8());
-        report->setPlainText(ok ? importer.reportText() : tr("Can't use this: %1").arg(importer.errorString()));
+        QString text = ok ? importer.reportText() : tr("Can't use this: %1").arg(importer.errorString());
+        QString pollNote;
+        if (ok && !replaceChosen()) DashPollSet::joined(currentPollSet, importer.layout().obd2, &pollNote);
+        if (!pollNote.isEmpty()) text += "\n" + pollNote;
+        report->setPlainText(text);
     }
     buttons->button(QDialogButtonBox::Ok)->setEnabled(ok);
 }

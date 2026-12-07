@@ -541,7 +541,12 @@ void DashTriggerDialog::updateStatus()
         return;
     }
     DashTrigger t = rows[currentRow];
-    if (t.onDtc) return;
+    if (t.onDtc)
+    {
+        statusLabel->setText(dtcNote);
+        statusLabel->setStyleSheet(QString());
+        return;
+    }
     if (t.onMissing)
     {
         if (!t.missingMessage.isValid())

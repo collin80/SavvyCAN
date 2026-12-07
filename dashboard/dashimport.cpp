@@ -2,6 +2,8 @@
 #include "dashwidget.h"
 #include "deriveddialog.h"
 #include "dbc/dbchandler.h"
+#include "dashpollset.h"
+#include "bus_protocols/obd2_pollset.h"
 #include <QColor>
 #include <QFileInfo>
 #include <QJsonArray>
@@ -112,7 +114,7 @@ const QHash<QString, QStringList> &typeSettings()
 }
 
 const QStringList widgetKeys = {"type", "x", "y", "w", "h", "title", "signals", "staleMs"};
-const QStringList layoutKeys = {"format", "version", "dbcFiles", "pages", "derived", "dtc", "triggers"};
+const QStringList layoutKeys = {"format", "version", "dbcFiles", "pages", "derived", "dtc", "triggers", "obd2"};
 const QStringList pageKeys = {"name", "columns", "widgets"};
 
 QString normalized(const QString &name)
@@ -257,6 +259,41 @@ QString DashAi::signalListText(DBCHandler *handler, const QList<DerivedSignal> &
                .arg(specUrl(), DashWidget::types().join(", "));
 
     const int fileCount = handler ? handler->getFileCount() : 0;
+    //an OBD DBC (made by the OBD-II Poller's Make DBC): how to have the dashboard offer polling, with a real example
+    for (int i = 0; i < fileCount; i++)
+    {
+        DBCFile *file = handler->getFileByIdx(i);
+        if (!file || !file->messageHandler) continue;
+        DashPollSet::Pid pid;
+        bool found = false;
+        for (const DBC_MESSAGE *msg : file->messageHandler->getMsgsAsList())
+        {
+            if (!msg || !msg->sigHandler || !DashPollSet::isObdMessage(msg->name)) continue;
+            for (const DBC_SIGNAL *sig : msg->sigHandler->getSignalsAsList())
+            {
+                SignalRef ref;
+                ref.file = file->getFilename();
+                ref.message = msg->name;
+                ref.signal = sig ? sig->name : QString();
+                if (sig && DashPollSet::pidOf(ref, handler, &pid))
+                {
+                    found = true;
+                    break;
+                }
+            }
+            if (found) break;
+        }
+        if (!found) continue;
+        out += QStringLiteral(
+            "OBD-II: messages named OBD2_ECU_<reply ID> are the OBD-II Poller's answers, and their PID_xx_ signals are "
+            "Mode 01 PIDs, which a car sends only when asked. To have SavvyCAN offer to poll the PIDs the dashboard "
+            "shows when it opens, add a top-level \"obd2\": {\"bus\": %1, \"items\": [{\"ecu\": \"%2\", \"pid\": "
+            "\"%3\"}], \"dtcIntervalMs\": 5000} (one item per PID; dtcIntervalMs only for a DTC list); SavvyCAN asks "
+            "the user before it polls. Leave it out and SavvyCAN works it out from the PID_xx_ signals.\n\n")
+                   .arg(pid.bus)
+                   .arg(OBD2PollSet::hexId(pid.ecu), "0x" + QString::number(pid.pid, 16).toUpper().rightJustified(2, '0'));
+        break;
+    }
     int listed = 0;
     for (int i = 0; i < fileCount; i++)
     {
@@ -471,7 +508,7 @@ bool DashLayoutImport::read(const QByteArray &text)
         }
     }
     readLayoutObject(layoutObj);
-    if (widgets == 0 && result.derived.isEmpty() && result.triggers.isEmpty())
+    if (widgets == 0 && result.derived.isEmpty() && result.triggers.isEmpty() && result.obd2.isEmpty())
     {
         error = QObject::tr("There are no widgets in it.");
         return false;
@@ -520,6 +557,7 @@ void DashLayoutImport::readLayoutObject(const QJsonObject &obj)
     if (result.pages.isEmpty()) result.pages = DashLayout::blank().pages;
 
     result.dtc = obj.value("dtc").toObject();
+    readPollSet(obj.value("obd2"));
     readTriggers(obj.value("triggers").toArray());
     QJsonObject rest = obj;
     for (const QString &key : layoutKeys) rest.remove(key);
@@ -1127,6 +1165,82 @@ void DashLayoutImport::readDerived(const QJsonArray &list)
     for (const DerivedSignal &d : result.derived) derivedNames << d.name;
     for (const DerivedSignal &k : known)
         if (!derivedNames.contains(k.name)) derivedNames << k.name;
+}
+
+QStringList DashLayoutImport::pollSetKeys()
+{
+    return {"bus", "addressing", "maxRequestRate", "items", "dtcIntervalMs", "udsEcus", "udsStatusMask", "onOpen"};
+}
+
+void DashLayoutImport::readPollSet(const QJsonValue &value)
+{
+    if (value.isUndefined() || value.isNull()) return;
+    if (!value.isObject())
+    {
+        note(DashImportNote::Problem, QObject::tr("The OBD-II poll set (\"obd2\") isn't an object; left out."));
+        return;
+    }
+    QJsonObject obj = value.toObject();
+    QStringList read;
+    //"pids": ["0C", "0D"]: those PIDs from every ECU
+    if (obj.contains("pids"))
+    {
+        const QJsonValue pids = obj.take("pids");
+        const QJsonArray list = pids.isArray() ? pids.toArray() : QJsonArray{pids};
+        QJsonArray items = obj.value("items").toArray();
+        for (const QJsonValue &pid : list)
+        {
+            if (pid.isObject()) items.append(pid); //an item written in the wrong list
+            else items.append(QJsonObject{{"ecu", "all"}, {"pid", pid}});
+        }
+        obj["items"] = items;
+        read << (list.size() == 1 ? QObject::tr("\"pids\" as 1 PID from all ECUs")
+                                  : QObject::tr("\"pids\" as %1 PIDs from all ECUs").arg(list.size()));
+    }
+    //"dtcSeconds": 5 for "dtcIntervalMs": 5000
+    if (obj.contains("dtcSeconds"))
+    {
+        const QJsonValue seconds = obj.take("dtcSeconds");
+        const double s = seconds.isString() ? seconds.toString().toDouble() : seconds.toDouble();
+        if (!obj.contains("dtcIntervalMs") && s > 0)
+        {
+            obj["dtcIntervalMs"] = qRound(s * 1000);
+            read << QObject::tr("\"dtcSeconds\" as dtcIntervalMs %1").arg(qRound(s * 1000));
+        }
+    }
+    //"ask" or "off" only: nothing a file says can start polling without asking
+    if (obj.contains("onOpen"))
+    {
+        const QString onOpen = obj.value("onOpen").toString().trimmed().toLower();
+        if (onOpen == "ask" || onOpen == "off") obj["onOpen"] = onOpen;
+        else
+        {
+            const QJsonValue bad = obj.take("onOpen");
+            note(DashImportNote::Problem,
+                 QObject::tr("The OBD-II poll set's \"onOpen\": %1 left out: only \"ask\" and \"off\" are allowed, "
+                             "and SavvyCAN always asks before it polls.")
+                     .arg(QString::fromUtf8(QJsonDocument(QJsonArray{bad}).toJson(QJsonDocument::Compact)).mid(1).chopped(1)));
+        }
+    }
+    OBD2PollSet::PollSet set;
+    QString error;
+    if (!OBD2PollSet::PollSet::fromJson(obj, &set, &error))
+    {
+        note(DashImportNote::Problem, QObject::tr("OBD-II poll set left out: %1").arg(error));
+        return;
+    }
+    if (!read.isEmpty()) note(DashImportNote::Info, QObject::tr("OBD-II poll set: read %1.").arg(read.join(", ")));
+    QStringList unknown;
+    for (const QString &key : obj.keys())
+        if (!pollSetKeys().contains(key)) unknown << key;
+    if (!unknown.isEmpty())
+        note(DashImportNote::Info, QObject::tr("The OBD-II poll set's %1 isn't used by this version; kept.")
+                                       .arg(unknown.join(", ")));
+    result.obd2 = obj;
+    if (set.isEmpty()) return;
+    //pasting never starts anything: the set is offered when the saved file is opened, or from Options
+    note(DashImportNote::Info, QObject::tr("Polls %1 with the OBD-II Poller; you'll be asked before it starts "
+                                           "(Options > OBD-II Polling...).").arg(set.describe()));
 }
 
 void DashLayoutImport::readTriggers(const QJsonArray &list)

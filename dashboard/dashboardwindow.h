@@ -11,10 +11,13 @@
 #include "dashlayout.h"
 #include "signalhub.h" //TriggerHit
 #include "dtctracker.h"
+#include "dashpollset.h"
 #include "dashsender.h"
 
 class QAction;
+class QCheckBox;
 class QLabel;
+class QPushButton;
 class QSplitter;
 class QTabWidget;
 class DashboardCanvas;
@@ -79,6 +82,54 @@ public:
     void setDtcSettings(const DtcSettings &settings);
     DtcSettings dtcSettings() const;
     DashWidget *addDtcList(); //what Add > DTC List does: no signal to pick
+    //what the OBD-II Poller is doing (MainWindow passes on Obd2Window::linkState()): the DTC lists read the UDS ECUs
+    //listed there and say when they can't show what it reads. Not saved; the dashboard sends nothing.
+    PollerStatus pollerStatus() const;
+    //what the DTC lists may ask of the poller (MainWindow sets it): Read DTCs Now, and reading them while polling.
+    //Each returns what the poller does, in words, which the status line shows for PollerNoteMs; refused in log review.
+    void setPollerLink(PollerLink link);
+    bool hasPollerLink() const { return pollerLink.isSet(); }
+    QString readDtcsNow();
+    QString setDtcPolling(bool on);
+    QString pollerNote() const { return pollerNoteText; }
+    static constexpr int PollerNoteMs = 10000;
+
+    //The dashboard's own poll set: the file's "obd2" object (bus_protocols/obd2_pollset.h, plus "onOpen": "ask" or
+    //"off"). Opening a file with one shows a bar offering it to the OBD-II Poller (Start Polling, Load Only, or Add to
+    //Current Poll / Replace when the poller is busy); nothing starts without a click, or the user's own "always"
+    //choice for that file on this computer. Not offered in log review. The poller does the sending.
+    QJsonObject pollSet() const { return layout.obd2; }
+    void setPollSet(const QJsonObject &obd2); //what OK in Options > OBD-II Polling does; marks the dashboard changed
+    enum class PollAnswer { Start, LoadOnly, Add, Replace, NotNow };
+    void answerPollOffer(PollAnswer answer); //the bar's buttons
+    void offerPollSet(); //shows the bar again (Options > OBD-II Polling > Offer)
+    bool isPollOfferPending() const { return offerPending; }
+    bool isPollBarShown() const;
+    QString pollBarText() const;
+    QStringList pollBarButtons() const; //the bar's buttons on show, by their text
+    void stopPolling();                 //the polling line's Stop: any poll, whoever started it
+    //"Always start this file's polling on this computer": in QSettings, under a hash of the file's path, holding a
+    //hash of its poll set; never in the file. A changed poll set or a moved file asks again.
+    bool alwaysStartsPolling() const;
+    void setAlwaysStartPolling(bool on);
+    static QString pollSetHash(const QJsonObject &obd2); //onOpen left out
+    QString pollOwnerPath() const; //what the poller's startedBy holds while this dashboard owns the poll
+
+    //Phase 9d: OBD-II PID signals (from a DBC made by the poller's Make DBC) that the poller doesn't ask for while
+    //it could (live, the bus can send, no fresh value): their widgets say "not polled", and the bar counts them
+    //with Poll Them. A file with PID signals and no poll set offers the one worked out from them; nothing is
+    //written to the file unless it's saved from Options > OBD-II Polling....
+    void updatePollHints();
+    int notPolledCount() const { return notPolledPids; }
+    QJsonObject pollThemSet() const; //the file's poll set, with the PIDs its widgets show added; else those PIDs
+    QJsonObject offeredPollSet() const { return offeredSet; } //what the bar offers now
+    QString dtcTriggerNote() const; //under a DTC trigger in Triggers...: when nothing asks for codes
+
+    //Phase 9f: OBD DBC files the layout's signals name that aren't loaded. The bar offers Make DBC... (with the poller
+    //linked), which writes the file for the ECUs the signals name and loads it; it sends nothing.
+    QList<DashPollSet::MissingDbc> missingObdDbcs() const { return missingDbcs; }
+    void makeObdDbc();                          //asks where to save the first one, then makeObdDbcAt
+    QString makeObdDbcAt(const QString &path);  //the empty text when written and loaded, else why not
     DashWidget *addEventLog();
     DashWidget *addWidgetOfType(const QString &type); //default size, first free space, no signal
 
@@ -154,6 +205,7 @@ public slots:
     void editTriggers();
     void acknowledgeAlerts();
     void editDtcSettings();
+    void editPollSet(); //Options > OBD-II Polling...
     void copySignalList(); //Options > Copy Signal List for AI (also in MainWindow's Dashboard menu)
     void pasteLayout();    //Options > Paste Layout...
     void updatedFrames(int numFrames); //MainWindow::framesUpdated
@@ -163,6 +215,7 @@ public slots:
     void gotCenterTimeID(uint32_t id, double seconds);
     //CANConManager::connectionStatusUpdated: a control's bus that can no longer send disarms the controls
     void connectionsChanged();
+    void pollerChanged(const PollerStatus &status);
 
 signals:
     //a click on one of the dashboard's graphs, for the frame list and other windows to follow
@@ -226,6 +279,26 @@ private:
     std::function<void(qint64, const QString &)> markerCallback;
     std::function<bool(bool, const QString &)> loggingCallback;
     std::function<void(int, quint32, bool)> clearCodesCallback;
+    PollerLink pollerLink;
+    QString pollerNoteText; //what the poller said about the last request from here, while pollerNoteTimer runs
+    QTimer pollerNoteTimer;
+    QString showPollerNote(const QString &text);
+    enum class PollOffer { None, Start, Covered, AddOrReplace, Replace };
+    PollOffer pollOffer(OBD2PollSet::PollSet *set) const; //what the bar offers for the file's poll set now
+    void offerPollSetOnOpen(const QString &previousOwner);
+    void updatePollBar();
+    void releaseOrphan(); //the previous file's poll stops, unless this file took it over
+    bool offerPending = false;    //the file's poll set waits for the user's answer
+    bool autoStartedPoll = false; //started on open by the "always" choice
+    QString orphanOwner;          //the previous file, whose poll runs until this file's offer is answered
+    QJsonObject offeredSet;       //what the offer is for: the file's poll set, or one worked out from the layout
+    QStringList offerNotes;       //PIDs left out of a worked-out set (other buses)
+    bool offerFromFile() const { return !layout.obd2.isEmpty() && offeredSet == layout.obd2; }
+    void setOffer(const QJsonObject &set);
+    int notPolledPids = 0;
+    bool hintDismissed = false; //Not Now on the "not polled" line, until another file opens
+    QList<DashPollSet::MissingDbc> missingDbcs;
+    QString missingDbcText() const;
 
     QSplitter *splitter;
     QWidget *signalPanel;
@@ -236,6 +309,19 @@ private:
     QLabel *reviewLabel;
     QWidget *alertBanner;
     QLabel *alertLabel;
+    QWidget *pollBanner;
+    QLabel *pollLabel;
+    QPushButton *pollStartButton;
+    QPushButton *pollLoadButton;
+    QPushButton *pollAddButton;
+    QPushButton *pollReplaceButton;
+    QPushButton *pollNotNowButton;
+    QPushButton *pollStopButton;
+    QPushButton *pollShowButton;
+    QPushButton *pollForgetButton;
+    QPushButton *pollThemButton;
+    QPushButton *pollMakeDbcButton;
+    QCheckBox *pollAlwaysCheck;
     QAction *pauseAction;
     QAction *armAction;
     QWidget *armedBanner;

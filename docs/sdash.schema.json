@@ -46,6 +46,9 @@
     },
     "dtc": {
       "$ref": "#/$defs/dtcSettings"
+    },
+    "obd2": {
+      "$ref": "#/$defs/obd2"
     }
   },
   "$defs": {
@@ -1515,6 +1518,115 @@
           "type": "boolean",
           "default": true,
           "description": "Read J1939 DM1 and DM2."
+        }
+      }
+    },
+    "obd2": {
+      "type": "object",
+      "description": "What the OBD-II Poller should poll for this dashboard: offered when the file opens, never started without asking. Paste Layout also reads \"pids\" (a list of PIDs, from all ECUs) for items and \"dtcSeconds\" for dtcIntervalMs, and saves them as those.",
+      "additionalProperties": true,
+      "properties": {
+        "bus": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 0
+        },
+        "addressing": {
+          "enum": [
+            "11-bit",
+            "29-bit"
+          ],
+          "default": "11-bit"
+        },
+        "maxRequestRate": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100,
+          "description": "The most requests a second; left out: the poller's own."
+        },
+        "items": {
+          "type": "array",
+          "description": "Mode 01 PIDs to poll.",
+          "items": {
+            "type": "object",
+            "required": [
+              "pid"
+            ],
+            "properties": {
+              "ecu": {
+                "type": [
+                  "string",
+                  "integer"
+                ],
+                "description": "The reply ID of the ECU to ask (\"0x7E8\"), or \"all\" (also when left out) for every ECU.",
+                "default": "all"
+              },
+              "pid": {
+                "type": [
+                  "string",
+                  "integer"
+                ],
+                "description": "The PID, 0x00-0xFF."
+              },
+              "intervalMs": {
+                "type": "integer",
+                "minimum": 0,
+                "default": 0,
+                "description": "How often; 0: as often as the rate allows."
+              }
+            }
+          }
+        },
+        "dtcIntervalMs": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 0,
+          "description": "Read trouble codes this often while polling; 0: not at all."
+        },
+        "udsEcus": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "request",
+              "reply"
+            ],
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "request": {
+                "type": [
+                  "string",
+                  "integer"
+                ],
+                "description": "Hex with or without 0x (\"0x7E8\", \"7E8\"), or a number."
+              },
+              "reply": {
+                "type": [
+                  "string",
+                  "integer"
+                ],
+                "description": "Hex with or without 0x (\"0x7E8\", \"7E8\"), or a number."
+              }
+            }
+          }
+        },
+        "udsStatusMask": {
+          "type": [
+            "string",
+            "integer"
+          ],
+          "description": "The status mask for UDS 19 02.",
+          "default": "0xFF"
+        },
+        "onOpen": {
+          "enum": [
+            "ask",
+            "off"
+          ],
+          "default": "ask",
+          "description": "ask: offered in a bar when the file opens; off: not offered."
         }
       }
     }

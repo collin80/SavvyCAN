@@ -10,7 +10,7 @@ namespace {
 //fields read into named members; everything else stays in extra
 const QStringList widgetKeys = {"type", "x", "y", "w", "h", "title", "signals", "staleMs"};
 const QStringList pageKeys = {"name", "columns", "widgets"};
-const QStringList layoutKeys = {"format", "version", "dbcFiles", "pages", "derived", "dtc", "triggers"};
+const QStringList layoutKeys = {"format", "version", "dbcFiles", "pages", "derived", "dtc", "triggers", "obd2"};
 const QStringList derivedKeys = {"name", "expression", "unit", "inputs", "min", "max"};
 const QStringList triggerKeys = {"name", "enabled", "condition", "expression", "inputs", "dtcPattern", "dtcNewOnly",
                                   "missingMessage", "missingPeriods", "missingExpectedMs",
@@ -389,6 +389,7 @@ QByteArray DashLayout::toJson() const
     for (const DashPage &page : pages) list.append(page.toJson());
     obj["pages"] = list;
     if (!dtc.isEmpty()) obj["dtc"] = dtc;
+    if (!obd2.isEmpty()) obj["obd2"] = obd2;
     if (!triggers.isEmpty())
     {
         QJsonArray list;
@@ -449,6 +450,7 @@ bool DashLayout::fromJson(const QByteArray &data, QString *error)
         if (!d.name.isEmpty() && !taken) loaded.derived.append(d); //names are what widgets refer to them by
     }
     loaded.dtc = obj.value("dtc").toObject();
+    loaded.obd2 = obj.value("obd2").toObject();
     for (const QJsonValue &v : obj.value("triggers").toArray())
         if (v.isObject()) loaded.triggers.append(DashTrigger::fromJson(v.toObject()));
     loaded.extra = without(obj, layoutKeys);

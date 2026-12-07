@@ -201,6 +201,14 @@ QString DtcEntry::ecuText() const
 
 // ---------- tracker ----------
 
+bool DtcTracker::isLinkedReplyId(int bus, quint32 id, bool extendedFrame) const
+{
+    if (!pollerState.exists || bus != pollerState.bus) return false;
+    for (const PollerStatus::UdsEcu &ecu : pollerState.udsEcus)
+        if (ecu.replyId == id && (ecu.replyId > 0x7FF) == extendedFrame) return true;
+    return false;
+}
+
 void DtcTracker::setSettings(const DtcSettings &s)
 {
     config = s;
@@ -264,9 +272,11 @@ bool DtcTracker::feed(const CommFrame &frame, qint64 frameUs)
     if (j1939) return changed;
     const quint32 id = frame.frameId();
     const bool ext = frame.hasExtendedFrameFormat();
-    if (!config.isReplyId(id, ext)) return false;
+    const bool linked = isLinkedReplyId(frame.getBus(), id, ext);
+    if (!linked && !config.isReplyId(id, ext)) return false;
     QByteArray message;
-    IsoTpListener &listener = config.usesExtendedAddressing(id, ext) ? addressed : plain;
+    //the poller's UDS ECUs use normal addressing, whatever DTC Settings says about the extra IDs
+    IsoTpListener &listener = !linked && config.usesExtendedAddressing(id, ext) ? addressed : plain;
     if (!listener.feed(frame.getBus(), id, frame.payload(), &message)) return false;
     DtcDecode::Reply reply;
     if (!DtcDecode::decode(message, &reply)) return false;

@@ -117,6 +117,7 @@ SOURCES += main.cpp\
     dashboard/dashtriggerdialog.cpp \
     dashboard/dtctracker.cpp \
     bus_protocols/dtc_decode.cpp \
+    bus_protocols/obd2_pollset.cpp \
     dashboard/dashexpr.cpp \
     dashboard/dashgauges.cpp \
     dashboard/dashgraph.cpp \
@@ -131,6 +132,8 @@ SOURCES += main.cpp\
     dashboard/deriveddialog.cpp \
     dashboard/dashimport.cpp \
     dashboard/pastelayoutdialog.cpp \
+    dashboard/pollsetdialog.cpp \
+    dashboard/dashpollset.cpp \
     dashboard/signalhub.cpp \
     dashboard/signalpickerdialog.cpp \
     dashboard/signalref.cpp \
@@ -267,7 +270,9 @@ HEADERS  += mainwindow.h \
     dashboard/dashcontrols.h \
     dashboard/dashtriggerdialog.h \
     dashboard/dtctracker.h \
+    dashboard/pollerlink.h \
     bus_protocols/dtc_decode.h \
+    bus_protocols/obd2_pollset.h \
     dashboard/dashexpr.h \
     dashboard/dashgauges.h \
     dashboard/dashgraph.h \
@@ -282,6 +287,8 @@ HEADERS  += mainwindow.h \
     dashboard/deriveddialog.h \
     dashboard/dashimport.h \
     dashboard/pastelayoutdialog.h \
+    dashboard/pollsetdialog.h \
+    dashboard/dashpollset.h \
     dashboard/signalhub.h \
     dashboard/signalpickerdialog.h \
     dashboard/signalref.h \

@@ -10,6 +10,7 @@
 #include <algorithm>
 #include "bus_protocols/dtc_decode.h"
 #include "can_structs.h"
+#include "pollerlink.h"
 
 //Where the dashboard looks for diagnostic replies, saved in the .sdash file ("dtc")
 struct DtcSettings
@@ -94,6 +95,11 @@ public:
     void setSettings(const DtcSettings &s);
     const DtcSettings &settings() const { return config; }
     void setDescriptions(const DtcDescriptions &d) { descriptions = d; }
+    //What the OBD-II Poller is doing. The UDS ECUs listed in it are read too, on its bus (normal addressing), as
+    //long as they're listed: not saved, and nothing already in the list changes.
+    void setPoller(const PollerStatus &status) { pollerState = status; }
+    const PollerStatus &poller() const { return pollerState; }
+    bool isLinkedReplyId(int bus, quint32 id, bool extendedFrame) const;
     const DtcDescriptions &descriptionTable() const { return descriptions; }
 
     void addUser() { users++; }
@@ -130,6 +136,7 @@ private:
     void addEvent(const DtcEvent &event);
 
     DtcSettings config;
+    PollerStatus pollerState;
     DtcDescriptions descriptions;
     int users = 0;
     IsoTpListener plain;

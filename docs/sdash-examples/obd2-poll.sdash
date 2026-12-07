@@ -1,0 +1,55 @@
+{
+  "format": "savvycan-dashboard",
+  "version": 1,
+  "dbcFiles": ["OBD2_bus0.dbc"],
+  "dtc": {"obd11Bit": true, "obd29Bit": false, "j1939": false},
+  "obd2": {
+    "bus": 0,
+    "addressing": "11-bit",
+    "maxRequestRate": 20,
+    "items": [
+      {"ecu": "0x7E8", "pid": "0x0C", "intervalMs": 0},
+      {"ecu": "0x7E8", "pid": "0x0D", "intervalMs": 0},
+      {"ecu": "0x7E8", "pid": "0x11", "intervalMs": 0},
+      {"ecu": "0x7E8", "pid": "0x04", "intervalMs": 500},
+      {"ecu": "0x7E8", "pid": "0x05", "intervalMs": 2000}
+    ],
+    "dtcIntervalMs": 5000,
+    "udsStatusMask": "0xFF",
+    "onOpen": "ask"
+  },
+  "pages": [
+    {
+      "name": "OBD-II",
+      "columns": 12,
+      "widgets": [
+        {"type": "gauge", "x": 0, "y": 0, "w": 3, "h": 3, "title": "Engine speed",
+         "signals": [{"file": "OBD2_bus0.dbc", "message": "OBD2_ECU_7E8", "signal": "PID_0C_EngineSpeed"}],
+         "min": 0, "max": 7000, "decimals": 0,
+         "zones": [{"from": 6000, "to": 7000, "colour": "#d03030"}]},
+
+        {"type": "value", "x": 3, "y": 0, "w": 3, "h": 2, "title": "Speed",
+         "signals": [{"file": "OBD2_bus0.dbc", "message": "OBD2_ECU_7E8", "signal": "PID_0D_VehicleSpeed"}],
+         "decimals": 0},
+
+        {"type": "indicator", "x": 3, "y": 2, "w": 3, "h": 1, "title": "Coolant",
+         "signals": [{"file": "OBD2_bus0.dbc", "message": "OBD2_ECU_7E8", "signal": "PID_05_CoolantTemp"}],
+         "zones": [
+           {"from": -40, "to": 104, "colour": "#2eb84b"},
+           {"from": 105, "to": 215, "colour": "#d03030"}
+         ]},
+
+        {"type": "bar", "x": 6, "y": 0, "w": 3, "h": 3, "title": "Throttle",
+         "signals": [{"file": "OBD2_bus0.dbc", "message": "OBD2_ECU_7E8", "signal": "PID_11_ThrottlePosition"}],
+         "min": 0, "max": 100, "decimals": 0, "orientation": "vertical"},
+
+        {"type": "bar", "x": 9, "y": 0, "w": 3, "h": 3, "title": "Engine load",
+         "signals": [{"file": "OBD2_bus0.dbc", "message": "OBD2_ECU_7E8", "signal": "PID_04_EngineLoad"}],
+         "min": 0, "max": 100, "decimals": 0, "orientation": "vertical"},
+
+        {"type": "dtclist", "x": 0, "y": 3, "w": 12, "h": 3, "signals": [],
+         "dtcSource": "obd", "presentOnly": false}
+      ]
+    }
+  ]
+}

@@ -38,7 +38,14 @@ README notice again (`e56f5a3`); they stay on `fork-ci` only.
 | Dashboard keep-alive rolling counter: a signal's value `counter` goes up one step with each frame sent | `keepalive-counter`, merged as `2b3fc1b` (#43) | not offered yet |
 | Signal dashboard, phase 8: layouts written by AI: the `.sdash` format written down (spec, JSON Schema, examples), Copy Signal List for AI, and Paste Layout, a forgiving import that repairs and reports before applying | `dashboard-ai-layouts`, merged as `5ef4589` (#45) | not offered yet |
 | Dashboard clock steady against bad timestamps: a lone far-off frame (garbled serial data) doesn't move it, sent frames never jump it, and an adapter clock jump during a capture is taken out instead of blanking graphs and firing Message Missing | `dashboard-clock-fix`, merged as `61ca3d0` (#47) | not offered yet |
-| GVRET timestamps: the device's 32-bit clock carried on through its 71.6-minute wrap, the time offset in 64 bits (it overflowed when a device had been on for over 36 minutes), garbled timestamps stamped on arrival, and a device clock that jumps or starts again followed within half a second | `gvret-timestamps` | not offered yet |
+| GVRET timestamps: the device's 32-bit clock carried on through its 71.6-minute wrap, the time offset in 64 bits (it overflowed when a device had been on for over 36 minutes), garbled timestamps stamped on arrival, and a device clock that jumps or starts again followed within half a second | `gvret-timestamps`, merged as `99e811b` (#50) | not offered yet |
+| FlexRay slot×cycle matrix: a grid of FlexRay slots against cycle counts for reverse engineering: a snapshot grid (P1), activity and multiplexing (P2), then live updates, click-to-filter, a graph and CSV export (P3); analysis only, it sends nothing | `claude/flexray-slot-cycle-matrix-7beb43` merged as `c43fa6f` (#17), `claude/flexray-matrix-p2` as `6927953` (#18), `claude/flexray-matrix-p3-8d3d42` as `29184ab` (#52) | not offered yet |
+| Signal dashboard, phase 9a: the dashboard follows the OBD-II Poller: DTC lists read the UDS ECUs listed in the poller (on its bus, not saved, shown in DTC Settings) and say when their filter or DTC Settings hides what the poller reads | `dashboard-poller-link` | not offered yet |
+| Signal dashboard, phase 9b: Read DTCs from the dashboard: the DTC list's right-click menu and empty-list links have the OBD-II Poller read the codes now or every 5 s (finding the ECUs first); the poller sends | `dashboard-read-dtcs` | not offered yet |
+| Signal dashboard, phase 9c: the poll set in the `.sdash` (`obd2` key): offered in a bar when the file opens (Start Polling, Load Only, Add to Current Poll / Replace), an opt-in "always start" kept on this computer only, a polling line with Stop, a poll the dashboard started stops when it closes; Options > OBD-II Polling... | `dashboard-poll-set` | not offered yet |
+| Signal dashboard, phase 9d: hints when the dashboard's OBD-II PIDs aren't polled ("not polled" tags, a count with Poll Them), a poll set worked out from the PID signals (offered for files without one, never written unless saved; From Layout in Options > OBD-II Polling...), "nothing is asking for trouble codes" in DTC lists and the Triggers dialog | `dashboard-poll-hints` | not offered yet |
+| Signal dashboard, phase 9e: poll sets written by an AI: Copy Signal List for AI tells it how to add `obd2` when an OBD DBC is loaded (an example from that DBC); Paste Layout reads `"pids"` and `"dtcSeconds"` shorthands, drops `onOpen` values other than ask/off, and joins a pasted poll set to the dashboard's on Add | `dashboard-poll-ai` | not offered yet |
+| Signal dashboard, phase 9f: Make DBC from the dashboard: when its OBD-II signals name a DBC file that isn't loaded, the bar offers Make DBC..., which has the OBD-II Poller write it for the ECUs the signals name and load it (writes a file, sends nothing) | `dashboard-make-obd-dbc` | not offered yet |
 | This file and the README notice | `fork-ci` only | removed upstream (`e56f5a3`) |
 
 **Builds:** every push to `fork-ci` builds a Linux x64 AppImage and a Windows x64 package. Download them from the
@@ -176,6 +183,110 @@ LilyGO T-2CAN-FD hardware.
 ---
 
 ## Change log
+
+### 2026-12-07: Make DBC from the dashboard (`dashboard-make-obd-dbc`, dashboard phase 9f)
+
+- `DashPollSet::missingDbcs()` finds the DBC files a layout's `OBD2_ECU_` signals name that aren't loaded (widgets,
+  derived signals' and triggers' inputs), with the ECUs their message names give and the bus a signal names.
+- The dashboard's bar says which file is missing, with **Make DBC...** and Not Now. It comes before the "not polled"
+  line (nothing decodes until the file is loaded) and shows in log review too. The polling line adds it while a
+  poll runs. Make DBC... asks where to save (suggesting the file name the signals give, in the folder the poller's
+  Make DBC last used), then `PollerLink::makeDbc` has `Obd2Window::makeDbc(path, bus, ecus)` write and attach it:
+  the bus a signal names, else the dashboard's poll set's, else the poller's, else 0. A file saved under another
+  name is loaded but the status line says the signals still don't find it. Writes a file; sends nothing.
+- `Obd2Window::makeDbc` has an overload for given ECUs and bus; the poller's own Make DBC... uses it too.
+- Tests: `TestDashboard` 176 (`testMakeObdDbc`), `TestObd2Window` 36 (`testMakeDbcForEcus`), under ASan/UBSan.
+  Docs: `help/dashboard.md`, `help/obd2.md`.
+
+### 2026-12-06: Poll sets written by an AI (`dashboard-poll-ai`, dashboard phase 9e)
+
+- **Copy Signal List for AI**, with an OBD DBC loaded (`OBD2_ECU_*` messages from Make DBC), adds a paragraph after
+  the preamble: how to add a top-level `obd2` poll set, with an example from that DBC (its bus, its first ECU and
+  PID), that SavvyCAN asks before it polls, and that leaving it out is fine (the dashboard works it out from the
+  `PID_xx_` signals).
+- **Paste Layout** reads an `obd2` poll set more forgivingly: `"pids": ["0C", 13]` (items from all ECUs, added to
+  any `items`), `"dtcSeconds"` (when there's no `dtcIntervalMs`), `onOpen` in any case. An `onOpen` other than ask
+  or off is left out and reported as a problem; keys it doesn't use are kept and named.
+  `DashLayoutImport::pollSetKeys()` lists the keys, and the schema test checks `$defs/obd2` against it.
+- Add as pages joins a pasted poll set to the dashboard's when both are on the same bus and addressing (the
+  dashboard's `onOpen` and other keys stay), else keeps the dashboard's; the paste report says which before Apply.
+  Replace takes the pasted one. Nothing starts polling.
+- Tests: `TestDashboard` 175 (`testAiPollSetSignalList`, `testAiPollSetImport`, `testAiPollSetJoin`, and the
+  schema test) under ASan/UBSan. Docs: `docs/sdash-format.md` (Paste, Asking an AI), `docs/sdash.schema.json`,
+  `help/dashboard.md`.
+
+### 2026-12-06: The dashboard says when its OBD-II PIDs aren't polled (`dashboard-poll-hints`, dashboard phase 9d)
+
+- A new `dashboard/dashpollset.*` works out which OBD-II PIDs a layout shows from its signals' names (messages
+  `OBD2_ECU_7E8` or `OBD2_ECU_18DAF110`, signals `PID_0C_...`, as Make DBC writes them; supported-PID bitmaps
+  skipped), over widgets, derived signals' inputs and triggers' inputs, so it works without the DBC loaded. One
+  poller polls one bus: PIDs on other buses or addressing are left out and reported. DTC widgets and DTC triggers
+  add reading DTCs every 5 s.
+- Live, with the poller linked: a widget whose PID isn't polled shows "not polled" (tooltip: which PID, which ECU);
+  the bar counts them with **Poll Them** and **Not Now**, and the polling line says how many the running poll misses.
+  Poll Them offers the worked-out set, or the file's own with the missing PIDs added. Nothing in log review or while
+  the bus can't send.
+- A file with PID signals and no `obd2` key is offered the worked-out set on open; it's never written to the file
+  and never "always started". Read DTCs Now with the poller stopped loads it too.
+- **From Layout** in Options > OBD-II Polling... fills the form from the layout, keeping its UDS ECUs and mask.
+- DTC lists and the Triggers dialog say "Nothing is asking for trouble codes" when the poller isn't reading DTCs; a
+  missing `OBD2_ECU_` message's tooltip points to Make DBC....
+- Tests: `TestDashboard` 172 (`testDashPollSetFromLayout`, `testPollHints`, `testDtcCodesHint`,
+  `testPollSetDialogFromLayout`) under ASan/UBSan. Docs: `help/dashboard.md`, `docs/sdash-format.md`.
+
+### 2026-12-06: The dashboard brings its OBD-II polling with it (`dashboard-poll-set`, dashboard phase 9c)
+
+- A dashboard file can hold what the OBD-II Poller should poll for it: a new top-level `obd2` object with the keys
+  of a `.obd` poll set (bus, addressing, rate, PIDs and intervals, DTC interval, UDS ECUs, status mask) and
+  `"onOpen": "ask"` or `"off"`. **Options > OBD-II Polling...** edits it (From Poller, Import .obd..., Clear, PID
+  names from the PID table). Format version stays 1; older builds keep the key.
+- Opening such a file shows a bar: **Start Polling**, **Load Only**, **Not Now**, and "Always start this file's
+  polling on this computer", kept in QSettings under a hash of the file's path with a hash of its poll set (never in
+  the file), so a changed poll set or a moved file asks again. When the poller already runs: nothing to ask if it
+  covers the dashboard; **Add to Current Poll** (union, shorter interval wins) or **Replace** on the same bus;
+  **Replace** only on another bus or addressing. Start waits with the reason while the bus can't send; the offer
+  waits in log review.
+- While the poller runs, the bar shows what it polls with **Stop** and **Show Poller**. Closing the dashboard
+  (not minimising) stops a poll it started, unless the user changed it in the poller since; another file opened
+  keeps it until that file's offer is answered. New and Paste Layout (replace) stop it; pasting a poll set only
+  stores it. Read DTCs Now with the poller stopped loads the dashboard's poll set first.
+- Poll sets are read forgivingly (hex with or without `0x`, numbers, `ecu` left out meaning all ECUs), in a new
+  `bus_protocols/obd2_pollset.*` that the poller window's Save/Load Poll Set now uses too. A poll set can only tick
+  PIDs, set DTC reading and list UDS ECUs, so it can't ask for anything outside the poller's read-only requests;
+  the dashboard still sends nothing.
+- Docs: `docs/sdash-format.md` (OBD-II polling), `docs/sdash.schema.json` (`$defs/obd2`), a new example
+  `docs/sdash-examples/obd2-poll.sdash`, `help/dashboard.md`, `help/obd2.md`.
+- **Checked:** `TestDashboard` 168, `TestObd2Window` 35 and `TestObd2Poller` 32 tests under AddressSanitizer and
+  UBSan in the `savvycan-test:qt6.10` image; the app's changed files (MainWindow included) compile. Not yet tried on
+  a car.
+
+### 2026-12-06: Read DTCs from the dashboard (`dashboard-read-dtcs`, dashboard phase 9b)
+
+- Found on the Astra J test: the dashboard's DTC list stayed empty until DTC reading was started by hand in the
+  OBD-II Poller. Now the list's right-click menu (on a code or on empty space) has **Read DTCs Now (OBD-II Poller)**
+  and **Read DTCs Every 5 s**, and an empty list that nothing has replied to shows both as links.
+- The poller does the asking with its usual read-only requests. With no ECU found and no UDS ECU listed it finds
+  them first (Mode 01 PID 00). Every 5 s starts the poll if it isn't running, for that dashboard, and opens the
+  poller window behind the dashboard; unticking it stops a poll left with no PIDs. The dashboard's status line shows
+  what the poller says for 10 seconds. Not offered while reviewing a log. The dashboard still sends nothing.
+- **Checked:** `TestDashboard` 163 (with the clock fix merged in), `TestObd2Window` 32 and `TestObd2Poller` 32 tests under AddressSanitizer and
+  UBSan in the `savvycan-test:qt6.10` image; the app's changed files (MainWindow included) compile. Not yet tried on
+  a car.
+
+### 2026-12-06: The dashboard follows the OBD-II Poller (`dashboard-poller-link`, dashboard phase 9a)
+
+- Found on the Astra J test: a UDS ECU's reply ID had to be typed in the poller's UDS ECUs table and again in the
+  dashboard's DTC Settings. Now the dashboard's DTC lists read the UDS ECUs listed in the poller, on the poller's
+  bus, while they're listed. They aren't saved with the dashboard, and **Options > DTC Settings** shows them.
+- A DTC list says so in a grey line when its **Codes from** leaves out codes the poller reads, or when DTC Settings
+  doesn't read the poller's OBD-II replies (0x7E8-0x7EF or 0x18DAF1xx unticked).
+- Underneath: the poller window reports its state (`Obd2Window::linkState()`, `linkStateChanged()`, coalesced, not
+  sent for every reply) and remembers when a dashboard started the poll (`startPollingFor()`) until the user changes
+  it; MainWindow passes the state to `DashboardWindow::pollerChanged()`. The dashboard still sends nothing. The plan
+  for the rest (Read DTCs from the dashboard, the poll set in the `.sdash`) is `docs/dashboard-poller-plan.md`.
+- **Checked:** `TestDashboard` 162 (after merging the clock fix), `TestObd2Window` 30 and `TestObd2Poller` 32 tests under AddressSanitizer and
+  UBSan in the `savvycan-test:qt6.10` image; the app's changed files (MainWindow included) compile. Not yet tried on
+  a car.
 
 ### 2026-12-06: GVRET timestamps that wrap, jump and get garbled (`gvret-timestamps`)
 

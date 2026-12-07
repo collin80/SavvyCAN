@@ -168,7 +168,9 @@ qt_add_executable(SavvyCAN WIN32 MACOSX_BUNDLE
     dashboard/dashcontrols.cpp dashboard/dashcontrols.h
     dashboard/dashtriggerdialog.cpp dashboard/dashtriggerdialog.h
     dashboard/dtctracker.cpp dashboard/dtctracker.h
+    dashboard/pollerlink.h
     bus_protocols/dtc_decode.cpp bus_protocols/dtc_decode.h
+    bus_protocols/obd2_pollset.cpp bus_protocols/obd2_pollset.h
     dashboard/dashexpr.cpp dashboard/dashexpr.h
     dashboard/dashgauges.cpp dashboard/dashgauges.h
     dashboard/dashgraph.cpp dashboard/dashgraph.h
@@ -183,6 +185,8 @@ qt_add_executable(SavvyCAN WIN32 MACOSX_BUNDLE
     dashboard/deriveddialog.cpp dashboard/deriveddialog.h
     dashboard/dashimport.cpp dashboard/dashimport.h
     dashboard/pastelayoutdialog.cpp dashboard/pastelayoutdialog.h
+    dashboard/pollsetdialog.cpp dashboard/pollsetdialog.h
+    dashboard/dashpollset.cpp dashboard/dashpollset.h
     dashboard/signalhub.cpp dashboard/signalhub.h
     dashboard/signalpickerdialog.cpp dashboard/signalpickerdialog.h
     dashboard/signalref.cpp dashboard/signalref.h

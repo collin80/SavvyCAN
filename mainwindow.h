@@ -317,6 +317,8 @@ private:
     //an already-open window from a menu actually surfaces it instead of looking like a no-op.
     void raiseChildWindow(QWidget *win);
     bool attachObd2Dbc(const QString &path, int bus, const QList<quint32> &ecus, QString *error);
+    void obd2LinkChanged(); //passes the OBD-II Poller's link state to the dashboard
+    void obd2WindowCreate(); //makes the OBD-II Poller window (not shown) if it isn't there yet
     bool graphObd2Signals(int bus, const QList<Obd2Window::GraphSignal> &sigs, QString *error);
     void readSettings();
     void writeSettings();

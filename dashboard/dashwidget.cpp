@@ -529,8 +529,12 @@ QString DashWidget::tooltipText() const
         if (!v.found)
         {
             lines << (hub ? hub->problem(ref) : tr("Not in any loaded DBC file")).toHtmlEscaped();
+            if (ref.message.startsWith("OBD2_ECU_", Qt::CaseInsensitive))
+                lines << tr("Make DBC... (in the dashboard's bar, or in the OBD-II Poller) writes it.").toHtmlEscaped();
             continue;
         }
+        const QString notPolled = hub ? hub->notPolledReason(ref) : QString();
+        if (!notPolled.isEmpty()) lines << notPolled.toHtmlEscaped();
         if (!ref.derived) lines << tr("Message ID 0x%1").arg(QString::number(v.info.messageId, 16).toUpper());
         if (!v.info.unit.isEmpty()) lines << tr("Unit: %1").arg(v.info.unit.toHtmlEscaped());
         if (v.hasValue)
@@ -582,7 +586,9 @@ QRect DashWidget::paintTitle(QPainter &p, const QRect &area) const
     QFontMetrics tfm(font());
     p.setFont(font());
     QRect titleRect(area.left(), area.top(), area.width(), tfm.height());
-    QString tag = missing ? (primarySignal().derived ? tr("error") : tr("not found")) : (stale ? tr("stale") : QString());
+    const bool notPolled = !missing && hub && !cfg.signalRefs.isEmpty() && !hub->notPolledReason(primarySignal()).isEmpty();
+    QString tag = missing ? (primarySignal().derived ? tr("error") : tr("not found"))
+                          : notPolled ? tr("not polled") : (stale ? tr("stale") : QString());
     int tagWidth = 0;
     if (!tag.isEmpty())
     {

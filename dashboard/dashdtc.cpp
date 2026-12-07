@@ -33,6 +33,20 @@ QString secondsText(qint64 us)
 {
     return QString::number(double(us) / 1e6, 'f', 1) + " s";
 }
+
+QString hexId(quint32 id)
+{
+    return "0x" + QString::number(id, 16).toUpper().rightJustified(id > 0x7FF ? 8 : 3, '0');
+}
+
+QString sourceName(const QString &source)
+{
+    if (source == "obd") return QObject::tr("OBD-II");
+    if (source == "uds") return QObject::tr("UDS");
+    if (source == "kwp") return QObject::tr("KWP2000");
+    if (source == "j1939") return QObject::tr("J1939");
+    return source;
+}
 }
 
 // ---------- widget ----------
@@ -94,19 +108,105 @@ void DtcListWidget::requestClear(int row)
     emit clearRequested(e.bus, e.ecu, e.dtc.kind == DtcDecode::Kind::Uds);
 }
 
+QStringList DtcListWidget::pollerHints() const
+{
+    if (!hub) return {};
+    return pollerHints(cfg.dtcSource(), hub->dtcTracker().poller(), hub->dtcTracker().settings());
+}
+
+QStringList DtcListWidget::pollerHints(const QString &source, const PollerStatus &poller, const DtcSettings &settings)
+{
+    QStringList hints;
+    const bool obd = poller.readsObdDtcs(), uds = poller.readsUdsDtcs();
+    if (source != "all")
+    {
+        QStringList hidden; //what the poller reads that this list leaves out
+        if (obd && source != "obd") hidden << sourceName("obd");
+        if (uds && source != "uds")
+        {
+            const int n = int(poller.udsEcus.size());
+            hidden << (n == 1 ? tr("UDS (1 ECU)") : tr("UDS (%1 ECUs)").arg(n));
+        }
+        if (!hidden.isEmpty())
+            hints << tr("The OBD-II Poller also reads %1 codes; this list shows %2 codes only (Properties).")
+                         .arg(hidden.join(tr(" and ")), sourceName(source));
+    }
+    if (obd && (source == "all" || source == "obd"))
+    {
+        if (!poller.addressing29 && !settings.isReplyId(0x7E8, false))
+            hints << tr("The OBD-II Poller asks 0x7DF, but DTC Settings doesn't read 0x7E8-0x7EF.");
+        else if (poller.addressing29 && !settings.isReplyId(0x18DAF110, true))
+            hints << tr("The OBD-II Poller asks 0x18DB33F1, but DTC Settings doesn't read 0x18DAF1xx.");
+    }
+    return hints;
+}
+
+void DtcListWidget::setPollerActions(bool available)
+{
+    if (pollerActions == available) return;
+    pollerActions = available;
+    update();
+}
+
+bool DtcListWidget::canAskPoller() const
+{
+    return pollerActions && hub && !hub->isReviewing();
+}
+
+void DtcListWidget::requestReadDtcs()
+{
+    if (canAskPoller()) emit readDtcsRequested();
+}
+
+void DtcListWidget::requestDtcPolling(bool on)
+{
+    if (canAskPoller()) emit dtcPollingRequested(on);
+}
+
 void DtcListWidget::addMenuActions(QMenu *menu, const QPoint &pos)
 {
     const int row = rowAt(pos);
-    if (row < 0) return;
-    const DtcEntry e = rows().value(row);
-    QAction *clear = menu->addAction(tr("Clear Codes in %1...").arg(e.ecuText()));
-    if (!canClear(row))
+    if (row >= 0)
     {
-        clear->setEnabled(false);
-        clear->setText(tr("Clear Codes: not for %1 codes").arg(DtcDecode::kindName(e.dtc.kind)));
+        const DtcEntry e = rows().value(row);
+        QAction *clear = menu->addAction(tr("Clear Codes in %1...").arg(e.ecuText()));
+        if (!canClear(row))
+        {
+            clear->setEnabled(false);
+            clear->setText(tr("Clear Codes: not for %1 codes").arg(DtcDecode::kindName(e.dtc.kind)));
+        }
+        clear->setToolTip(tr("Opens the OBD-II Poller's clear dialog for this ECU; the dashboard sends nothing"));
+        connect(clear, &QAction::triggered, this, [this, row]() { requestClear(row); });
+        menu->addSeparator();
     }
-    clear->setToolTip(tr("Opens the OBD-II Poller's clear dialog for this ECU; the dashboard sends nothing"));
-    connect(clear, &QAction::triggered, this, [this, row]() { requestClear(row); });
+
+    //the poller asks; the dashboard only passes the request on
+    const PollerStatus poller = hub ? hub->dtcTracker().poller() : PollerStatus();
+    QAction *read = menu->addAction(tr("Read DTCs Now (OBD-II Poller)"));
+    read->setEnabled(canAskPoller());
+    read->setToolTip(tr("The OBD-II Poller asks the ECUs for their codes once (finding them first if it has to)"));
+    connect(read, &QAction::triggered, this, &DtcListWidget::requestReadDtcs);
+    const int seconds = poller.dtcIntervalMs > 0 ? poller.dtcIntervalMs / 1000 : DtcPollSeconds;
+    QAction *every = menu->addAction(tr("Read DTCs Every %1 s").arg(seconds));
+    every->setCheckable(true);
+    every->setChecked(poller.running && poller.dtcIntervalMs > 0);
+    every->setEnabled(canAskPoller());
+    every->setToolTip(tr("The OBD-II Poller reads the codes while it polls, starting the poll if it isn't running"));
+    connect(every, &QAction::triggered, this, [this](bool checked) { requestDtcPolling(checked); });
+}
+
+QString DtcListWidget::emptyText() const
+{
+    if (hub && hub->dtcTracker().replyCount() > 0) return tr("No DTCs: the ECUs that replied have none");
+    //live, with a poller to ask, and it isn't reading codes: say so, above the links
+    if (hub && canAskPoller())
+    {
+        const PollerStatus &poller = hub->dtcTracker().poller();
+        if (!(poller.running && poller.dtcIntervalMs > 0))
+            return tr("Nothing is asking for trouble codes: the OBD-II Poller isn't reading DTCs.");
+    }
+    return tr("No DTCs seen yet. Replies to OBD-II Mode 03, 07 and 0A, UDS 19 02 and KWP2000 18 requests (from the "
+              "OBD-II Poller, the UDS Scanner or a tester) show here, and J1939 DM1 and DM2 broadcasts.");
 }
 
 void DtcListWidget::paintEvent(QPaintEvent *event)
@@ -116,23 +216,62 @@ void DtcListWidget::paintEvent(QPaintEvent *event)
     p.setRenderHint(QPainter::TextAntialiasing);
     QRect area = paintTitle(p, contentsRect().adjusted(8, 4, -8, -6));
     shown = 0;
+    readNowRect = everyRect = QRect();
     if (area.width() < 20 || area.height() < 10) return;
 
     const QList<DtcEntry> list = rows();
     QFontMetrics fm(font());
     p.setFont(font());
     rowHeight = fm.height() + 6;
+    const QStringList hints = pollerHints();
 
     if (list.isEmpty())
     {
+        QString text = emptyText();
+        if (!hints.isEmpty()) text += QString(2, QChar('\n')) + hints.join(QChar('\n'));
+
+        //nothing has replied yet: links to have the poller ask
+        if (hub && hub->dtcTracker().replyCount() == 0 && canAskPoller() && !editMode()
+            && area.height() > rowHeight * 3)
+        {
+            const PollerStatus &poller = hub->dtcTracker().poller();
+            const bool polling = poller.running && poller.dtcIntervalMs > 0;
+            QFont linkFont = font();
+            linkFont.setUnderline(true);
+            const QFontMetrics lfm(linkFont);
+            const QString now = tr("Read DTCs now");
+            const QString every = tr("Read every %1 s").arg(DtcPollSeconds);
+            const int gap = lfm.horizontalAdvance("    ");
+            const int width = lfm.horizontalAdvance(now) + (polling ? 0 : gap + lfm.horizontalAdvance(every));
+            const int top = area.bottom() - rowHeight + 1;
+            int x = area.left() + std::max(0, (area.width() - width) / 2);
+            p.setFont(linkFont);
+            p.setPen(palette().color(QPalette::Active, QPalette::Link));
+            readNowRect = QRect(x, top, lfm.horizontalAdvance(now), rowHeight);
+            p.drawText(readNowRect, Qt::AlignCenter, now);
+            if (!polling)
+            {
+                everyRect = QRect(readNowRect.right() + 1 + gap, top, lfm.horizontalAdvance(every), rowHeight);
+                p.drawText(everyRect, Qt::AlignCenter, every);
+            }
+            p.setFont(font());
+            area.setBottom(top - 1);
+        }
         p.setPen(dimColour());
-        p.drawText(area, Qt::AlignCenter | Qt::TextWordWrap,
-                   hub && hub->dtcTracker().replyCount() > 0
-                       ? tr("No DTCs: the ECUs that replied have none")
-                       : tr("No DTCs seen yet. Replies to OBD-II Mode 03, 07 and 0A, UDS 19 02 and KWP2000 18 requests "
-                            "(from the OBD-II Poller, the UDS Scanner or a tester) show here, and J1939 DM1 and DM2 "
-                            "broadcasts."));
+        p.drawText(area, Qt::AlignCenter | Qt::TextWordWrap, text);
         return;
+    }
+
+    //hints at the bottom, one line each (the tooltip has them whole)
+    if (!hints.isEmpty() && area.height() > rowHeight * (int(hints.size()) + 2))
+    {
+        p.setPen(dimColour());
+        for (int i = 0; i < hints.size(); i++)
+        {
+            QRect r(area.left() + 3, area.bottom() - rowHeight * (int(hints.size()) - i) + 1, area.width() - 6, rowHeight);
+            p.drawText(r, Qt::AlignLeft | Qt::AlignVCenter, fm.elidedText(hints[i], Qt::ElideRight, r.width()));
+        }
+        area.setBottom(area.bottom() - rowHeight * int(hints.size()));
     }
 
     //columns, dropped from the right as the widget gets narrower
@@ -232,7 +371,15 @@ void DtcListWidget::paintEvent(QPaintEvent *event)
 
 void DtcListWidget::mousePressEvent(QMouseEvent *event)
 {
-    const int row = rowAt(event->position().toPoint());
+    const QPoint pos = event->position().toPoint();
+    if (!editMode() && event->button() == Qt::LeftButton && (readNowRect.contains(pos) || everyRect.contains(pos)))
+    {
+        if (readNowRect.contains(pos)) requestReadDtcs();
+        else requestDtcPolling(true);
+        event->accept();
+        return;
+    }
+    const int row = rowAt(pos);
     if (!editMode() && event->button() == Qt::LeftButton && row >= 0)
     {
         const QList<DtcEntry> list = rows();
@@ -259,8 +406,11 @@ QString DtcListWidget::tooltipText() const
     if (t.settings().obd29Bit) where << "0x18DAF1xx";
     if (!t.settings().extraIds.isEmpty()) where << t.settings().extraIdsText();
     lines << tr("Reply IDs: %1").arg(where.isEmpty() ? tr("none") : where.join(", ")).toHtmlEscaped();
+    const QString fromPoller = DtcSettingsDialog::pollerIdsText(t.poller());
+    if (!fromPoller.isEmpty()) lines << fromPoller.toHtmlEscaped();
     lines << (t.settings().j1939 ? tr("J1939 DM1 and DM2 from any ECU") : tr("J1939 not read"));
     if (t.descriptionTable().count() > 0) lines << tr("%n description(s) loaded", nullptr, t.descriptionTable().count());
+    for (const QString &hint : pollerHints()) lines << hint.toHtmlEscaped();
     lines << tr("Click a code to see the log where it was first seen.");
     return lines.join("<br>");
 }
@@ -288,6 +438,13 @@ DtcSettingsDialog::DtcSettingsDialog(const DtcSettings &s, QWidget *parent) : QD
     extraEdit->setPlaceholderText(tr("0x7A8-0x7AF, 0x6F1"));
     extraEdit->setToolTip(tr("Reply IDs of other ECUs, in hex, as single IDs or ranges"));
     form->addRow(tr("More reply IDs:"), extraEdit);
+    pollerLabel = new QLabel(this);
+    pollerLabel->setObjectName("pollerLabel");
+    pollerLabel->setWordWrap(true);
+    pollerLabel->setToolTip(tr("The UDS ECUs listed in the OBD-II Poller's DTCs tab are read too, on its bus, while "
+                               "they're listed there. They aren't saved with the dashboard."));
+    pollerLabel->hide();
+    form->addRow(QString(), pollerLabel);
     extendedCheck = new QCheckBox(tr("Extended addressing on these (the first data byte is an address)"), this);
     extendedCheck->setChecked(s.extendedAddressing);
     form->addRow(QString(), extendedCheck);
@@ -341,6 +498,28 @@ DtcSettingsDialog::DtcSettingsDialog(const DtcSettings &s, QWidget *parent) : QD
 void DtcSettingsDialog::setExtraIdsText(const QString &text)
 {
     extraEdit->setText(text);
+}
+
+QString DtcSettingsDialog::pollerIdsText(const PollerStatus &poller)
+{
+    if (!poller.exists) return QString();
+    if (poller.udsEcus.isEmpty()) return tr("From the OBD-II Poller: no UDS ECUs listed there.");
+    QStringList ids;
+    for (const PollerStatus::UdsEcu &ecu : poller.udsEcus)
+        ids << (ecu.name.isEmpty() ? hexId(ecu.replyId) : ecu.name + " " + hexId(ecu.replyId));
+    return tr("From the OBD-II Poller (bus %1, not saved): %2").arg(poller.bus).arg(ids.join(", "));
+}
+
+void DtcSettingsDialog::setPollerStatus(const PollerStatus &poller)
+{
+    const QString text = pollerIdsText(poller);
+    pollerLabel->setText(text);
+    pollerLabel->setVisible(!text.isEmpty());
+}
+
+QString DtcSettingsDialog::pollerText() const
+{
+    return pollerLabel->isHidden() ? QString() : pollerLabel->text();
 }
 
 void DtcSettingsDialog::setDescriptionsFile(const QString &path)

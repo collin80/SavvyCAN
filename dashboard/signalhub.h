@@ -232,6 +232,11 @@ public:
     //DTCs seen in diagnostic replies (it works only while a widget uses it: DtcTracker::addUser)
     DtcTracker &dtcTracker() { return dtc; }
     const DtcTracker &dtcTracker() const { return dtc; }
+    //OBD-II PID signals the OBD-II Poller doesn't ask for while it could, with why (DashboardWindow sets them);
+    //widgets showing one say "not polled" instead of "stale"
+    void setNotPolled(const QHash<SignalRef, QString> &reasons) { notPolled = reasons; }
+    QString notPolledReason(const SignalRef &ref) const { return notPolled.value(ref); }
+    const QHash<SignalRef, QString> &notPolledReasons() const { return notPolled; }
 
     void setClock(std::function<qint64()> clock) { msClock = std::move(clock); } //for tests
 
@@ -360,6 +365,7 @@ private:
     QElapsedTimer elapsed;
     std::function<qint64()> msClock;
     DtcTracker dtc;
+    QHash<SignalRef, QString> notPolled;
 };
 
 #endif // SIGNALHUB_H

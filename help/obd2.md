@@ -80,6 +80,18 @@ the request: FF (the default) reports every code the ECU has stored, 09 only tho
 that refuses 19 02 is named under the list and not asked again. Only normal addressing works for now: ECUs that put
 an address byte before the data (extended addressing, as BMW uses) can't be read yet.
 
+The Dashboard's DTC List reads the UDS ECUs listed here too, on the poller's bus, without them being added to its
+DTC Settings. It only listens: the requests still come from this window. Its right-click menu can ask this window to
+read the codes now, or while polling (finding the ECUs first when none have been found); this window does the
+sending, and opens behind the dashboard when a poll starts.
+
+A dashboard can keep a poll set in its file and offer it when it opens (see OBD-II Polling in the Dashboard help).
+Its **Start Polling**, **Add to Current Poll** and **Replace** load it here and start it for that dashboard; the
+status line says so. Such a poll stops when the dashboard window closes, or when another file is opened there and
+its offer is declined, but only while it's still the dashboard's: change the PIDs, the bus or the DTC settings here,
+or press Start yourself, and it's yours, and the dashboard leaves it running. A poll you started here is never
+stopped by a dashboard (except with its own Stop button).
+
 Clearing Trouble Codes
 ----------------------
 
@@ -129,6 +141,9 @@ show them once a DBC file describes them:
 
 The DBC file is a normal file: keep it, load it in the DBC File Manager later to decode a saved log again, or share
 it. It stays attached for this session; to have it loaded every time, add it in the DBC File Manager.
+
+A dashboard whose OBD-II signals name a DBC file that isn't loaded offers **Make DBC...** in its bar: the same DBC,
+for the ECUs its signals name, under the file name they give.
 
 If a DBC file of the same name is already loaded and has every ECU, Make DBC... just attaches it to the bus again.
 If it lacks one of the ECUs now found, remove it in the DBC File Manager first (closing graphs that use it), or save

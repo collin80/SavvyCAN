@@ -57,6 +57,9 @@ class DashLayoutImport
 public:
     //knownDerived: derived signals widgets may name besides the pasted ones (the dashboard's, when adding pages)
     explicit DashLayoutImport(DBCHandler *handler, const QList<DerivedSignal> &knownDerived = {});
+    //the keys of the "obd2" poll set (docs/sdash.schema.json lists the same); "pids" and "dtcSeconds" are read as
+    //shorthands for items and dtcIntervalMs
+    static QStringList pollSetKeys();
 
     bool read(const QByteArray &text); //false: nothing usable (errorString() says why)
     QString errorString() const { return error; }
@@ -96,6 +99,7 @@ private:
     void repairMessage(QJsonObject &obj, const QList<SignalRef> &refs, const QString &where);
     void readDerived(const QJsonArray &list);
     void readTriggers(const QJsonArray &list);
+    void readPollSet(const QJsonValue &value); //the "obd2" object: kept as written when it can be read
     void listControl(const DashWidgetConfig &cfg, const QString &where);
     QString widgetName(const QJsonObject &obj, const QString &type) const;
 

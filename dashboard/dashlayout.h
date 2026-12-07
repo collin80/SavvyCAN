@@ -260,6 +260,9 @@ struct DashLayout
     QList<DashPage> pages;
     QList<DerivedSignal> derived;
     QJsonObject dtc; //DTC settings (DtcSettings::toJson); empty for the defaults
+    //what the OBD-II Poller should poll for this dashboard (bus_protocols/obd2_pollset.h, plus "onOpen": "ask" or
+    //"off"); empty for none. Offered when the file is opened, never started without the user's say-so.
+    QJsonObject obd2;
     QList<DashTrigger> triggers;
     QJsonObject extra;
 

@@ -32,6 +32,8 @@ public:
     void setReviewFunction(ReviewFunction f) { reviewFunction = std::move(f); }
     //"message missing": the messages Choose... lists as seen in the frames, and how many buses there are
     void setMessageSources(const QList<MessageRef> &seen, int numBuses);
+    //a DTC trigger while nothing asks for codes: what to say under it (empty: codes are being asked for)
+    void setDtcNote(const QString &note) { dtcNote = note; updateStatus(); }
 
     QList<DashTrigger> triggers() const;
     QString errorText() const; //what stops OK, or empty
@@ -71,6 +73,7 @@ private:
     bool loading = false;
     DBCHandler *dbcHandler;
     FindFunction findFunction;
+    QString dtcNote;
     ReviewFunction reviewFunction;
     QList<MessageRef> seenMessages;
     int busCount = 1;

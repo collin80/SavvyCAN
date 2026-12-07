@@ -195,6 +195,64 @@ Pause
 values from the frame list.
 
 
+OBD-II Polling
+==============
+
+A car's OBD-II port only answers when asked, so a dashboard of OBD-II PIDs needs the OBD-II Poller running. A
+dashboard can bring what to poll with it: **Options > OBD-II Polling...** keeps a poll set in the dashboard file
+(the bus, 11-bit or 29-bit addressing, the PIDs and how often, reading DTCs, UDS ECUs). **From Poller** copies what
+the poller is set to now, **Import .obd...** reads a poll set saved from the poller, and **Clear** takes it out. The
+PID names come from the poller's PID table. Make the dashboard's signals with the poller's **Make DBC**.
+
+When a file with a poll set opens, a bar offers it; nothing is sent until you click:
+
+- **Start Polling** loads it into the poller and starts it. The poller window opens behind the dashboard.
+- **Load Only** loads it without starting, for you to check and start in the poller window.
+- **Not Now** leaves the poller alone; Options > OBD-II Polling... can offer it again.
+- **Always start this file's polling on this computer**: tick it before Start Polling and the poll starts by itself
+  the next time this file opens. It's remembered on this computer, not in the file, with the file's place and its
+  poll set, so a file you're given can't start polling by itself, and a changed poll set or a moved file asks again.
+  **Don't Start It Again** in the bar, or **Forget "Always Start"** in Options > OBD-II Polling..., undoes it.
+
+When the poller is already polling, the bar says so if that covers what the dashboard needs. Otherwise it offers
+**Add to Current Poll** (the poll gets the dashboard's PIDs too; where both ask for one, the shorter interval wins)
+and **Replace**, or only **Replace** when the poller runs on another bus or addressing (one poller, one bus).
+Start Polling is greyed out, with the reason, while the poll set's bus can't send (not connected, listen-only). The
+offer waits while you review a log.
+
+While the poller runs, the bar shows what it polls, with **Stop** and **Show Poller**. Closing the dashboard window
+stops a poll it started (not one you started in the poller, and not one you've changed there since); minimising
+doesn't. Opening another file keeps the poll running until you answer that file's offer: Add or Replace carries on
+without a gap; Not Now, or a file without a poll set, stops it. New and pasting a layout in place of the dashboard
+stop it too. Pasting a layout with a poll set only stores it.
+
+A dashboard without a poll set can still have OBD-II PIDs on it: signals from a DBC made by the poller's Make DBC
+(messages `OBD2_ECU_7E8`, signals `PID_0C_EngineSpeed`). The dashboard works out from those names which PIDs it shows,
+so it helps when they aren't being polled (live only, not while reviewing a log or while the bus can't send):
+
+- A value whose PID isn't in the poller's poll shows **not polled** in its title instead of "stale", and its tooltip
+  says which PID from which ECU is missing. The bar counts them: "2 OBD-II PIDs on this dashboard aren't polled, so
+  their values won't come" with **Poll Them** and **Not Now**. While the poller runs without some of them, the
+  polling line says how many are missing, with Poll Them.
+- **Poll Them** offers a poll set worked out from the dashboard: every PID its widgets, derived signals and triggers
+  use (one item per ECU and PID, as often as the rate allows), and reading DTCs every 5 s when it has a DTC list, an
+  event log of DTC events or a DTC trigger. The poller polls one bus, so PIDs on another bus or addressing are left
+  out, and the bar says so. When the file has a poll set, Poll Them offers it with the missing PIDs added.
+- Opening a file that has PID signals but no poll set offers the worked-out one the same way. Nothing is written to
+  the file: to keep it, save it from Options > OBD-II Polling..., where **From Layout** fills the form with it (keeping
+  the UDS ECUs and status mask already there).
+- A DTC list with nothing to show says "Nothing is asking for trouble codes: the OBD-II Poller isn't reading DTCs"
+  when the poller isn't reading them, and the Triggers dialog says the same under a DTC trigger.
+- A signal whose `OBD2_ECU_` message is in a DBC file that isn't loaded shows "not found", and the bar says which file
+  is missing, with **Make DBC...** (this one is offered while reviewing a log too). Make DBC... asks where to save
+  it (named as the signals name it, so keep that name), writes it with the OBD-II Poller's Make DBC for the ECUs the
+  signals name, and loads it on the bus a signal names, else the poll set's bus, else the poller's. It writes a file
+  and sends nothing. Saved under another name, the signals stay "not found", and the status line says so.
+
+In the file it's the `obd2` object (see the layout format, `docs/sdash-format.md`); `"onOpen": "off"` stops the bar
+being offered. A poll set can only name PIDs, DTC reading and UDS ECUs: it can't clear codes or send anything else,
+and the poller does all the sending.
+
 Trouble Codes (DTCs)
 ====================
 
@@ -203,6 +261,21 @@ it reads the replies to requests that something else sends, such as the OBD-II P
 workshop tester on the bus. It never asks the ECUs itself, and it never clears codes: **Clear Codes in ...** in a
 code's right-click menu (OBD-II and UDS codes) opens the OBD-II Poller with that ECU chosen in its clear dialog,
 where you confirm.
+
+To have the codes asked for without setting up the poller first, right-click the list (on a code or on empty
+space):
+
+- **Read DTCs Now (OBD-II Poller)** has the poller ask every ECU once. When it hasn't found any ECU yet and lists no
+  UDS ECU, it finds them first (Mode 01 PID 00), then asks.
+- **Read DTCs Every 5 s** turns on the poller's "Read DTCs while polling" and starts polling if it isn't running
+  (finding the ECUs first if needed). The poller window opens behind the dashboard so you can see the poll and stop
+  it there. Untick it to stop reading codes; a poll left with no PIDs to ask stops.
+
+With the poller stopped, Read DTCs Now first loads the dashboard's own poll set (see OBD-II Polling), if it has
+one, so the poller asks on the right bus. An empty list that nothing has replied to yet has the same two as links
+under its text. The status line shows
+what the poller says for a few seconds (for example "No ECU answered on bus 1"). The poller does the asking, with
+the same read-only requests as always; the dashboard sends nothing. Neither is offered while reviewing a log.
 
 It reads:
 
@@ -232,7 +305,9 @@ DM1 about once a second; when its DM1 stops for 3 seconds of log time its active
 the reply there. While reviewing, the list shows the codes as they stood at that moment.
 
 In **Properties**, **Show** can hide codes that are no longer present, and **Codes from** can show only OBD-II,
-UDS, KWP2000 or J1939 codes.
+UDS, KWP2000 or J1939 codes. When the OBD-II Poller reads codes that the list's **Codes from** leaves out (for
+example it reads UDS ECUs and the list shows OBD-II only), or reads OBD-II codes on reply IDs that DTC Settings
+doesn't read, a grey line under the list says so.
 
 The list works on a loaded log too: open a log of a diagnostic session and every code reported in it is listed.
 
@@ -246,6 +321,9 @@ file.
   you untick them. **More reply IDs** adds other ECUs' reply IDs in hex, as single IDs or ranges, for example
   `0x7A8-0x7AF, 0x6F1`. Tick **Extended addressing** when those ECUs put an address byte first. KWP2000 replies
   are read on the same IDs.
+- **From the OBD-II Poller**: the UDS ECUs listed in the poller's DTCs tab are read too, on the poller's bus, for
+  as long as they're listed there, so their reply IDs don't have to be typed twice. They aren't saved with the
+  dashboard; the line shows which are read now. Codes already in the list stay when the poller's list changes.
 - **J1939**: DM1 and DM2 from any ECU on a 29-bit bus are read unless you untick it.
 - **Descriptions**: a CSV file of code descriptions. SavvyCAN doesn't come with any, so use one from your
   manufacturer or make your own. Each line is `code,description`, or `code,description,ECU` for text that only
@@ -605,11 +683,19 @@ code block around it, and checks it as you type. **What will happen** lists ever
   files (with the closest name, such as "Pack_Volts: no such signal; closest: Pack_V"), a setting the widget type
   doesn't have;
 - every control (button, toggle, slider, number box, keep-alive): the signal it sends and the bus. Controls are
-  never armed by pasting; pasting disarms them if they were armed.
+  never armed by pasting; pasting disarms them if they were armed;
+- an OBD-II poll set (`obd2`), and what it polls. Pasting never starts polling: the poll set is offered when the
+  saved file opens, or from Options > OBD-II Polling....
 
 Then choose **Add as new pages** (the dashboard's own pages, derived signals and triggers stay; a pasted derived
 signal with a name already taken is left out) or **Replace the whole dashboard** (it asks to save changes first),
-and click **Apply**. Fix anything left over in each widget's Properties, and save.
+and click **Apply**. Adding pages with a poll set joins it to the dashboard's when both poll the same bus and
+addressing; otherwise the dashboard's stays and the report says the pasted one is left out. Replace takes the
+pasted one.
+
+With an OBD DBC loaded (from the OBD-II Poller's Make DBC), the signal list also tells the AI how to add a poll set
+for the PIDs it puts on the dashboard, with an example from that DBC. It may leave it out: the dashboard then works
+the poll set out from the PID signals when it opens (see OBD-II Polling). Fix anything left over in each widget's Properties, and save.
 
 The file format, with every widget type and its settings, is described in `docs/sdash-format.md` in the SavvyCAN
 source, with a JSON Schema (`docs/sdash.schema.json`) and example dashboards (`docs/sdash-examples/`). An AI that

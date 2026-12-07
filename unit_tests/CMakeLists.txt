@@ -95,6 +95,7 @@ add_executable(TestObd2Window
     test_obd2_window.cpp
     ../re/obd2window.cpp  # the class under test
     ../bus_protocols/dtc_decode.cpp
+    ../bus_protocols/obd2_pollset.cpp
     ../bus_protocols/obd2_poller.cpp
     ../bus_protocols/obd2_dbc.cpp
     ../bus_protocols/obd2_pids.cpp
@@ -297,6 +298,10 @@ set(TEST_SOURCES_DASHBOARD
     ../dashboard/deriveddialog.cpp
     ../dashboard/dashimport.cpp
     ../dashboard/pastelayoutdialog.cpp
+    ../dashboard/pollsetdialog.cpp
+    ../dashboard/dashpollset.cpp
+    ../bus_protocols/obd2_pollset.cpp
+    ../bus_protocols/obd2_pids.cpp
     ../dashboard/signalhub.cpp
     ../dashboard/signalpickerdialog.cpp
     ../dashboard/signalref.cpp
