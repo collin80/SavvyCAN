@@ -2879,6 +2879,50 @@ void MainWindow::showFlexRayScheduleWindow()
     raiseChildWindow(flexRayScheduleWindow);
 }
 
+//Isolate a single frame/slot ID in the main frame list, keeping the filter-list checkboxes and the
+//model's filter state in step (the same plumbing filterSetAll/filterClearAll use). Used by the FlexRay
+//schedule view's click-to-filter.
+void MainWindow::filterMainListToID(int ID)
+{
+    inhibitFilterUpdate = true;
+    for (int i = 0; i < ui->listFilters->count(); i++)
+    {
+        QListWidgetItem *item = ui->listFilters->item(i);
+        const bool match = (FilterUtility::getIdAsInt(item) == ID);
+        item->setCheckState(match ? Qt::Checked : Qt::Unchecked);
+    }
+    inhibitFilterUpdate = false;
+
+    model->setAllFilters(false);
+    model->setFilterState(static_cast<unsigned int>(ID), true);
+    manageRowExpansion();
+}
+
+//Open a graphing window and plot a slot's payload (a plain raw byte-0 graph to start from - the user
+//can refine it in the graph window). Used by the FlexRay schedule view's double-click/graph action.
+void MainWindow::graphFlexRaySlot(int ID, int bus)
+{
+    showGraphingWindow(); //creates a new window and sets lastGraphingWindow
+    if (!lastGraphingWindow) return;
+
+    GraphParams param;
+    param.ID = static_cast<uint32_t>(ID);
+    param.bus = bus;
+    param.startBit = 0;
+    param.numBits = 8;
+    param.intelFormat = false;
+    param.isSigned = false;
+    param.scale = 1.0;
+    param.bias = 0.0;
+    param.stride = 1;
+    param.associatedSignal = nullptr;
+    param.graphName = QStringLiteral("Slot 0x%1 byte0")
+                          .arg(QStringLiteral("%1").arg(ID, 3, 16, QLatin1Char('0')).toUpper());
+    param.lineColor = QColor(31, 119, 180);
+    param.lineWidth = 1;
+    lastGraphingWindow->createGraph(param);
+}
+
 void MainWindow::showSearchWindow()
 {
     if (!searchWindow)

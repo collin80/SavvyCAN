@@ -34,6 +34,19 @@
       </widget>
      </item>
      <item>
+      <widget class="QCheckBox" name="chkLive">
+       <property name="text">
+        <string>Live</string>
+       </property>
+       <property name="toolTip">
+        <string>Update the grid as FlexRay frames arrive (a few times a second). Uncheck to freeze the view; Refresh always rebuilds a snapshot.</string>
+       </property>
+       <property name="checked">
+        <bool>true</bool>
+       </property>
+      </widget>
+     </item>
+     <item>
       <spacer name="topSpacer">
        <property name="orientation">
         <enum>Qt::Horizontal</enum>

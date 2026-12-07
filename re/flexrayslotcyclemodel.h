@@ -31,6 +31,10 @@ public:
 
     //Replace the displayed channel's data (triggers a full model reset).
     void setSchedule(const FrChannelSchedule &data);
+    //Live (P3) update of the displayed channel's data. If the filtered row set is unchanged, this
+    //repaints in place (dataChanged + headerDataChanged) so the user's selection and scroll survive a
+    //few-Hz live refresh; if rows appeared/vanished it falls back to a full reset.
+    void updateSchedule(const FrChannelSchedule &data);
     void clear();
     void setFilters(const FrFilterSettings &filters);
     FrFilterSettings filters() const { return mFilters; }

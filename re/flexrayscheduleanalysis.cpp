@@ -1,44 +1,46 @@
 #include "flexrayscheduleanalysis.h"
 
 #include <QSet>
+#include <QStringList>
 #include <cstdlib> // std::abs(long)
 #include <numeric> // std::gcd
 
 QMap<quint8, FrChannelSchedule> FrScheduleAnalysis::aggregate(const QVector<CommFrame> &frames)
 {
     QMap<quint8, FrChannelSchedule> result;
-
     for (const CommFrame &frame : frames)
-    {
-        if (!frame.isFlexRay()) continue; //only FlexRay traffic lands in the matrix
-
-        const int cycle = frame.flexRayCycle();
-        if (cycle < 0 || cycle >= FR_NUM_CYCLES) continue; //defensive: cycle is a 6-bit field (0..63)
-
-        const quint8 channel = frame.getBus();
-        const quint32 slotId = frame.frameId(); //11-bit FlexRay slot ID
-
-        FrChannelSchedule &sched = result[channel];
-        FrSlotRow &row = sched.slotRows[slotId];
-        row.slotId = slotId;
-        FrSlotCycleCell &cell = row.cells[cycle];
-
-        const QByteArray payload = frame.payload();
-        if (cell.count > 0 && payload != cell.lastPayload)
-            cell.payloadVaries = true; //a different payload on the same (slot, cycle) => not cycle-stable
-
-        cell.count++;
-        cell.lastPayload = payload;
-        cell.lastTimeUs = static_cast<quint64>(frame.timeStamp().microSeconds());
-        if (frame.hasFlexRayCrcError()) cell.anyCrcFail = true;
-        if (frame.isFlexRayNullFrame())
-        {
-            cell.anyNull = true;
-            cell.nullCount++;
-        }
-    }
-
+        mergeFrame(result, frame); //aggregate() is just the incremental merge folded over the whole list
     return result;
+}
+
+void FrScheduleAnalysis::mergeFrame(QMap<quint8, FrChannelSchedule> &schedules, const CommFrame &frame)
+{
+    if (!frame.isFlexRay()) return; //only FlexRay traffic lands in the matrix
+
+    const int cycle = frame.flexRayCycle();
+    if (cycle < 0 || cycle >= FR_NUM_CYCLES) return; //defensive: cycle is a 6-bit field (0..63)
+
+    const quint8 channel = frame.getBus();
+    const quint32 slotId = frame.frameId(); //11-bit FlexRay slot ID
+
+    FrChannelSchedule &sched = schedules[channel];
+    FrSlotRow &row = sched.slotRows[slotId];
+    row.slotId = slotId;
+    FrSlotCycleCell &cell = row.cells[cycle];
+
+    const QByteArray payload = frame.payload();
+    if (cell.count > 0 && payload != cell.lastPayload)
+        cell.payloadVaries = true; //a different payload on the same (slot, cycle) => not cycle-stable
+
+    cell.count++;
+    cell.lastPayload = payload;
+    cell.lastTimeUs = static_cast<quint64>(frame.timeStamp().microSeconds());
+    if (frame.hasFlexRayCrcError()) cell.anyCrcFail = true;
+    if (frame.isFlexRayNullFrame())
+    {
+        cell.anyNull = true;
+        cell.nullCount++;
+    }
 }
 
 FrCellState FrScheduleAnalysis::classifyCell(const FrSlotCycleCell &cell)
@@ -126,4 +128,77 @@ QString FrSlotSummary::repeatText() const
     if (activeCycleCount == 1 || period == 0)
         return QStringLiteral("once (c%1)").arg(baseCycle);
     return QStringLiteral("every %1 (base %2)").arg(period).arg(baseCycle);
+}
+
+QString FrScheduleAnalysis::cellStateCode(FrCellState state)
+{
+    switch (state)
+    {
+    case FrCellState::Static:   return QStringLiteral("s");
+    case FrCellState::Changing: return QStringLiteral("c");
+    case FrCellState::Null:     return QStringLiteral("n");
+    case FrCellState::Error:    return QStringLiteral("e");
+    case FrCellState::Empty:
+    default:                    return QString();
+    }
+}
+
+//Minimal RFC-4180 field escaping: quote only when the field carries a comma, quote or newline.
+static QString frCsvField(const QString &s)
+{
+    if (s.contains(QLatin1Char(',')) || s.contains(QLatin1Char('"')) || s.contains(QLatin1Char('\n')))
+    {
+        QString escaped = s;
+        escaped.replace(QLatin1Char('"'), QLatin1String("\"\""));
+        return QLatin1Char('"') + escaped + QLatin1Char('"');
+    }
+    return s;
+}
+
+QString FrScheduleAnalysis::matrixToCsv(const FrChannelSchedule &sched, quint8 bus,
+                                        const FrFilterSettings &filters)
+{
+    QStringList lines;
+
+    //header: Bus, Slot, Cycle0..Cycle63, then the three grid summary columns (+ ActiveCycles context)
+    QStringList header;
+    header << QStringLiteral("Bus") << QStringLiteral("Slot");
+    for (int c = 0; c < FR_NUM_CYCLES; ++c)
+        header << QStringLiteral("Cycle%1").arg(c);
+    header << QStringLiteral("TotalCount") << QStringLiteral("ActiveCycles")
+           << QStringLiteral("Repeat") << QStringLiteral("Multiplexed");
+    lines << header.join(QLatin1Char(','));
+
+    //one row per slot that passes the current filters, ascending slot ID (QMap order == grid order)
+    for (auto it = sched.slotRows.constBegin(); it != sched.slotRows.constEnd(); ++it)
+    {
+        const FrSlotRow &row = it.value();
+        const FrSlotSummary sum = summarizeSlot(row);
+        if (!slotPassesFilters(sum, filters)) continue;
+
+        QStringList fields;
+        fields << QString::number(bus);
+        //"0x" + uppercase hex digits, e.g. 0x1AB (uppercasing the whole literal would give "0X1AB")
+        fields << QStringLiteral("0x") + QStringLiteral("%1").arg(row.slotId, 3, 16, QChar('0')).toUpper();
+
+        for (int c = 0; c < FR_NUM_CYCLES; ++c)
+        {
+            const FrSlotCycleCell &cell = row.cells[c];
+            if (!cell.present())
+                fields << QString();
+            else
+                fields << QStringLiteral("%1:%2")
+                              .arg(cellStateCode(classifyCell(cell)))
+                              .arg(cell.count);
+        }
+
+        fields << QString::number(sum.totalCount);
+        fields << QString::number(sum.activeCycleCount);
+        fields << frCsvField(sum.repeatText());
+        fields << (sum.cycleMultiplexed ? QStringLiteral("yes") : QStringLiteral("no"));
+
+        lines << fields.join(QLatin1Char(','));
+    }
+
+    return lines.join(QLatin1Char('\n')) + QLatin1Char('\n');
 }

@@ -1,5 +1,7 @@
 #include <QtTest/QtTest>
 #include <QVector>
+#include <QMap>
+#include <QStringList>
 #include "can_structs.h"
 #include "re/flexrayscheduleanalysis.h"
 
@@ -18,6 +20,8 @@ private slots:
     void testCycleMultiplexDetection(); // P2: payload differs between cycles -> headline flag
     void testRepetitionInference();    // P2: inferred period + base cycle
     void testSummaryAndFilters();      // P2: per-slot summary + the four filters
+    void testMergeFrameEquivalence();  // P3: folding frames one-by-one == aggregate() over the batch
+    void testCsvExport();              // P3: CSV serialisation of the grid (cells + summary + filters)
 
 private:
     //build a FlexRay frame with the given channel/slot/cycle/payload/timestamp
@@ -308,6 +312,141 @@ void TestFlexRaySchedule::testSummaryAndFilters()
     FrFilterSettings minCnt; minCnt.minCount = 5;
     QVERIFY(!FrScheduleAnalysis::slotPassesFilters(sFew, minCnt));
     QVERIFY(FrScheduleAnalysis::slotPassesFilters(sStat, minCnt));
+}
+
+void TestFlexRaySchedule::testMergeFrameEquivalence()
+{
+    // P3 live path: mergeFrame() folded over a list one frame at a time must produce byte-for-byte the
+    // same schedule as aggregate() over the whole list (aggregate() is literally that fold).
+    QVector<CommFrame> frames;
+    frames.append(frFrame(0, 0x100, 0, QByteArray::fromHex("1122"), 1000));
+    frames.append(frFrame(0, 0x100, 0, QByteArray::fromHex("1122"), 2000));
+    frames.append(frFrame(0, 0x100, 0, QByteArray::fromHex("3344"), 3000)); // varies now
+    frames.append(frFrame(0, 0x200, 1, QByteArray::fromHex("AA"), 1500));
+    frames.append(frFrame(1, 0x100, 5, QByteArray::fromHex("EE"), 4000));   // other channel
+    {
+        CommFrame f = frFrame(0, 0x500, 2, QByteArray::fromHex("DE"), 5000);
+        f.setFlexRayCrcStatus(false, false);
+        frames.append(f);
+    }
+    {
+        CommFrame f = frFrame(0, 0x600, 3, QByteArray(), 6000);
+        f.setFlexRayNullFrame(true);
+        frames.append(f);
+    }
+    {   // a non-FlexRay frame must be ignored by the incremental path too
+        CommFrame can(0x123, QByteArray::fromHex("0102"));
+        can.setBus(0);
+        frames.append(can);
+    }
+
+    const QMap<quint8, FrChannelSchedule> batch = FrScheduleAnalysis::aggregate(frames);
+
+    QMap<quint8, FrChannelSchedule> incremental;
+    for (const CommFrame &f : frames)
+        FrScheduleAnalysis::mergeFrame(incremental, f);
+
+    // same channels
+    QCOMPARE(incremental.keys(), batch.keys());
+
+    for (auto cit = batch.constBegin(); cit != batch.constEnd(); ++cit)
+    {
+        const quint8 bus = cit.key();
+        const FrChannelSchedule &b = cit.value();
+        QVERIFY(incremental.contains(bus));
+        const FrChannelSchedule &inc = incremental[bus];
+        QCOMPARE(inc.slotRows.keys(), b.slotRows.keys()); // same slots
+
+        for (auto sit = b.slotRows.constBegin(); sit != b.slotRows.constEnd(); ++sit)
+        {
+            const quint32 slot = sit.key();
+            for (int cyc = 0; cyc < FR_NUM_CYCLES; ++cyc)
+            {
+                const FrSlotCycleCell *bc = b.cell(slot, cyc);
+                const FrSlotCycleCell *ic = inc.cell(slot, cyc);
+                QVERIFY(bc && ic);
+                QCOMPARE(ic->count, bc->count);
+                QCOMPARE(ic->nullCount, bc->nullCount);
+                QCOMPARE(ic->payloadVaries, bc->payloadVaries);
+                QCOMPARE(ic->anyCrcFail, bc->anyCrcFail);
+                QCOMPARE(ic->anyNull, bc->anyNull);
+                QCOMPARE(ic->lastPayload, bc->lastPayload);
+                QCOMPARE(ic->lastTimeUs, bc->lastTimeUs);
+            }
+        }
+    }
+
+    // spot-check the folded result directly: 0x100/c0 saw 3 frames, payload varied, last = 3344
+    const FrSlotCycleCell *c100 = incremental[0].cell(0x100, 0);
+    QVERIFY(c100 != nullptr);
+    QCOMPARE(c100->count, quint32(3));
+    QCOMPARE(c100->payloadVaries, true);
+    QCOMPARE(c100->lastPayload, QByteArray::fromHex("3344"));
+}
+
+void TestFlexRaySchedule::testCsvExport()
+{
+    // Build a tiny known schedule (bus 0): a static slot, a cycle-multiplexed slot, a null-only slot.
+    FrChannelSchedule sched;
+
+    FrSlotRow &r1 = sched.slotRows[0x001];
+    r1.slotId = 0x001;
+    setCell(r1, 0, 3, QByteArray::fromHex("AA"));                 // static -> "s:3"
+
+    FrSlotRow &r2 = sched.slotRows[0x002];
+    r2.slotId = 0x002;
+    setCell(r2, 0, 4, QByteArray::fromHex("AA"));                 // "s:4"
+    setCell(r2, 1, 4, QByteArray::fromHex("BB"));                 // "s:4", different payload -> multiplexed
+
+    FrSlotRow &r3 = sched.slotRows[0x003];
+    r3.slotId = 0x003;
+    setCell(r3, 0, 2, QByteArray(), /*varies*/false, /*nullCount*/2); // null-only -> "n:2"
+
+    // builds one CSV row (70 fields): Bus, Slot, Cycle0..63, TotalCount, ActiveCycles, Repeat, Multiplexed
+    auto makeRow = [](const QString &slot, const QMap<int, QString> &cells,
+                      const QString &total, const QString &active,
+                      const QString &repeat, const QString &mux) -> QString {
+        QStringList f;
+        f << QStringLiteral("0");  // bus
+        f << slot;
+        for (int c = 0; c < FR_NUM_CYCLES; ++c)
+            f << cells.value(c, QString());
+        f << total << active << repeat << mux;
+        return f.join(QLatin1Char(','));
+    };
+
+    QStringList header;
+    header << QStringLiteral("Bus") << QStringLiteral("Slot");
+    for (int c = 0; c < FR_NUM_CYCLES; ++c) header << QStringLiteral("Cycle%1").arg(c);
+    header << QStringLiteral("TotalCount") << QStringLiteral("ActiveCycles")
+           << QStringLiteral("Repeat") << QStringLiteral("Multiplexed");
+    const QString headerLine = header.join(QLatin1Char(','));
+
+    const QString row1 = makeRow("0x001", {{0, "s:3"}},            "3", "1", "once (c0)",        "no");
+    const QString row2 = makeRow("0x002", {{0, "s:4"}, {1, "s:4"}},"8", "2", "every 1 (base 0)", "yes");
+    const QString row3 = makeRow("0x003", {{0, "n:2"}},            "2", "1", "once (c0)",        "no");
+
+    // no filters -> all three slots, ascending slot ID, trailing newline
+    FrFilterSettings none;
+    const QString full = FrScheduleAnalysis::matrixToCsv(sched, 0, none);
+    const QString expectedFull = headerLine + "\n" + row1 + "\n" + row2 + "\n" + row3 + "\n";
+    QCOMPARE(full, expectedFull);
+
+    // the export honours the current filters: only-multiplexed keeps just slot 0x002
+    FrFilterSettings onlyMux; onlyMux.onlyMultiplexed = true;
+    const QString muxOnly = FrScheduleAnalysis::matrixToCsv(sched, 0, onlyMux);
+    const QString expectedMux = headerLine + "\n" + row2 + "\n";
+    QCOMPARE(muxOnly, expectedMux);
+
+    // the leading Bus column reflects the bus argument
+    QVERIFY(FrScheduleAnalysis::matrixToCsv(sched, 7, none).contains("\n7,0x001,"));
+
+    // per-cell state codes mirror classifyCell
+    QCOMPARE(FrScheduleAnalysis::cellStateCode(FrCellState::Static),   QString("s"));
+    QCOMPARE(FrScheduleAnalysis::cellStateCode(FrCellState::Changing), QString("c"));
+    QCOMPARE(FrScheduleAnalysis::cellStateCode(FrCellState::Null),     QString("n"));
+    QCOMPARE(FrScheduleAnalysis::cellStateCode(FrCellState::Error),    QString("e"));
+    QCOMPARE(FrScheduleAnalysis::cellStateCode(FrCellState::Empty),    QString());
 }
 
 QTEST_MAIN(TestFlexRaySchedule)
