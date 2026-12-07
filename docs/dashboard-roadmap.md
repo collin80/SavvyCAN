@@ -31,7 +31,7 @@ playback graph fix.
 | 6c: label, sparkline, several needles, compass | Merged: #35 → `1531618` (2026-12-05). 125/125 under ASan/UBSan; Fork Build CI passed (Linux, Windows, unit tests). Not yet tried with a live bus |
 | 7: controls that send frames | Decided 2026-12-06 (question 10): build it as 7a (DBC signal encoder), 7b (arming, sender, buttons and toggles) and 7c (sliders, number boxes, keep-alive), CAN and CAN FD. 7a merged: #39 → `a9d26b1` (2026-12-06), `TestDbcEncode` 17, with two decoder fixes and a loader fix; Fork Build CI passed. 7b merged: #40 → `f263cbf` (2026-12-06), `TestDashboard` 140; Fork Build CI passed. 7c merged: #41 → `de68944` (2026-12-06), `TestDashboard` 147; Fork Build CI passed. Keep-alive rolling counter on `keepalive-counter`. Not yet tried on a bus |
 | 8: layouts written by AI (format spec and schema, Copy Signal List for AI, Paste Layout) | Built on `dashboard-ai-layouts` (2026-12-06, from `0c1ba44`): `TestDashboard` 156 under ASan/UBSan. Not yet tried with a real chat's output |
-| 9: the dashboard brings its OBD-II polling with it (poll set in the `.sdash`, live UDS reply IDs, Read DTCs from the DTC list, hints) | Planned 2026-12-06 in `docs/dashboard-poller-plan.md`, after the Astra J test; its twelve questions answered the same day, all as recommended. 9a (the link, live UDS reply IDs, hints) built on `dashboard-poller-link` (2026-12-06, from `5ef4589`): `TestDashboard` 162 (with the clock fix merged in), `TestObd2Window` 30, `TestObd2Poller` 32 under ASan/UBSan (PR #46). 9b (Read DTCs from the DTC list) built on `dashboard-read-dtcs`, stacked on 9a (PR #48): `TestDashboard` 163, `TestObd2Window` 32. 9c (the poll set in the `.sdash`, offered on open) built on `dashboard-poll-set`, stacked on 9b: `TestDashboard` 168, `TestObd2Window` 35. 9d (hints, the poll set worked out from the layout) built on `dashboard-poll-hints`, stacked on 9c: `TestDashboard` 172. 9e (poll sets written by an AI) built on `dashboard-poll-ai`, stacked on 9d: `TestDashboard` 175. 9f (Make DBC from the dashboard) built on `dashboard-make-obd-dbc`, stacked on 9e: `TestDashboard` 176, `TestObd2Window` 36; phase 9 complete apart from hardware testing |
+| 9: the dashboard brings its OBD-II polling with it (poll set in the `.sdash`, live UDS reply IDs, Read DTCs from the DTC list, hints) | Merged: #55 → `e4603ad` (2026-12-07), 9a to 9f folded into one PR (#46, #48, #49, #51, #53, #54 closed in its favour); Fork Build CI passed (Linux, Windows, unit tests). Not yet tried on a car. Planned 2026-12-06 in `docs/dashboard-poller-plan.md`, after the Astra J test; its twelve questions answered the same day, all as recommended. 9a (the link, live UDS reply IDs, hints) built on `dashboard-poller-link` (2026-12-06, from `5ef4589`): `TestDashboard` 162 (with the clock fix merged in), `TestObd2Window` 30, `TestObd2Poller` 32 under ASan/UBSan (PR #46). 9b (Read DTCs from the DTC list) built on `dashboard-read-dtcs`, stacked on 9a (PR #48): `TestDashboard` 163, `TestObd2Window` 32. 9c (the poll set in the `.sdash`, offered on open) built on `dashboard-poll-set`, stacked on 9b: `TestDashboard` 168, `TestObd2Window` 35. 9d (hints, the poll set worked out from the layout) built on `dashboard-poll-hints`, stacked on 9c: `TestDashboard` 172. 9e (poll sets written by an AI) built on `dashboard-poll-ai`, stacked on 9d: `TestDashboard` 175. 9f (Make DBC from the dashboard) built on `dashboard-make-obd-dbc`, stacked on 9e: `TestDashboard` 176, `TestObd2Window` 36; phase 9 complete apart from hardware testing |
 
 ---
 
@@ -911,7 +911,7 @@ Possible later step: an MCP server, so an AI client could read the signal list a
 running SavvyCAN without copy and paste. Not built: it needs a server running beside SavvyCAN and only helps clients
 that speak MCP; the spec, schema and import above are what it would use.
 
-### Phase 9: the dashboard brings its OBD-II polling with it (planned)
+### Phase 9: the dashboard brings its OBD-II polling with it (merged)
 
 Asked for on 2026-12-06 after the Astra J test: the dashboard's DTC list stayed empty until DTC reading was started by
 hand in the OBD-II Poller, and UDS reply IDs had to be typed in the poller and again in DTC Settings. The full plan
@@ -1012,8 +1012,8 @@ In order:
 4. **Phase 7 (decided):** 7a, 7b and 7c merged: phase 7 is done. Then try them on the CAN FD bench (section 7).
 5. **Phase 8 (built):** ask an AI or two for layouts from a real DBC's signal list and paste them; anything the
    import should forgive and doesn't becomes a fix. An MCP server stays a possible later step (phase 8).
-6. **Phase 9 (planned, questions answered):** build 9a and 9b (`docs/dashboard-poller-plan.md`)
-   first (they fix the two things the Astra J test found awkward), then 9c to 9e.
+6. **Phase 9 (merged):** try it on a car: open a `.sdash` with an `obd2` poll set and start polling from the
+   bar, Read DTCs from the DTC list, and Make DBC... for a dashboard whose OBD DBC isn't loaded.
 7. **Tidy up:** delete the merged branches of phases 1 to 6 (`dashboard-phase1` to `dashboard-phase6c-polish`,
    `obd2-dtc-polling`, `obd2-uds-dtcs`, `obd2-dtc-clear`; GitHub and local) and their worktrees.
 
