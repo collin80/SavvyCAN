@@ -21,6 +21,9 @@ private slots:
     void testClockFallsBehind();
     void testFastClockNeverAhead();
     void testFirstFrameSeeds();
+    void testSyncReplyAskedFor();
+    void testSyncReplyNotAskedFor();
+    void testSyncReplyTooLate();
 
 private:
     static quint32 counter(qint64 deviceUs) { return quint32(quint64(deviceUs) & 0xFFFFFFFFull); }
@@ -194,6 +197,59 @@ void TestGvretClock::testFirstFrameSeeds()
     QCOMPARE(clock.stamp(123456789u, 7000000), qint64(7000000));
     QVERIFY(clock.isSeeded());
     QCOMPARE(clock.stamp(123466789u, 7012000), qint64(7010000));
+}
+
+void TestGvretClock::testSyncReplyAskedFor()
+{
+    //asked for on connecting: the reply sets the device's time, once
+    GvretClock clock;
+    clock.askForSync(5000000);
+    QVERIFY(clock.awaitingSync(5003000));
+    QVERIFY(clock.syncReply(1000000u, 5003000));
+    QVERIFY(clock.isSeeded());
+    QVERIFY(!clock.awaitingSync(5004000));
+    QCOMPARE(clock.stamp(1010000u, 5015000), qint64(5013000)); //the device's time, from the reply
+    QVERIFY(!clock.syncReply(4000000000u, 5020000)); //a second one wasn't asked for
+    QCOMPARE(clock.stamp(1020000u, 5025000), qint64(5023000));
+}
+
+void TestGvretClock::testSyncReplyNotAskedFor()
+{
+    //mid-capture, F1 01 misread inside frame data, as on the car test: ignored, frames keep the device's time
+    GvretClock clock;
+    qint64 deviceUs = 213000000, hostUs = 700000000;
+    clock.askForSync(hostUs);
+    QVERIFY(clock.syncReply(counter(deviceUs), hostUs + 1500));
+    QVector<qint64> stamps = run(clock, deviceUs, hostUs, 100);
+    QVERIFY(!clock.awaitingSync(hostUs));
+    QVERIFY(!clock.syncReply(1754000000u, hostUs));
+    stamps += run(clock, deviceUs, hostUs, 100);
+    QVERIFY(evenlySpaced(stamps, 10000)); //no jump, not even for half a second
+    QCOMPARE(clock.resyncCount(), 0);
+
+    //and never asked for at all
+    GvretClock unasked;
+    QVERIFY(!unasked.awaitingSync(0));
+    QVERIFY(!unasked.syncReply(1000u, 0));
+    QVERIFY(!unasked.isSeeded());
+}
+
+void TestGvretClock::testSyncReplyTooLate()
+{
+    //older firmware doesn't answer: a reply-shaped misread later on isn't taken for the answer
+    GvretClock clock;
+    clock.askForSync(1000000);
+    QVERIFY(clock.awaitingSync(1000000 + GvretClock::SyncReplyUs));
+    QVERIFY(!clock.awaitingSync(1000001 + GvretClock::SyncReplyUs));
+    QVERIFY(!clock.syncReply(123u, 60000000));
+    QVERIFY(!clock.isSeeded());
+    QCOMPARE(clock.stamp(500000000u, 60000000), qint64(60000000)); //the first frame sets it instead
+
+    //reset() (connecting again) forgets the request
+    GvretClock again;
+    again.askForSync(0);
+    again.reset();
+    QVERIFY(!again.awaitingSync(0));
 }
 
 QTEST_MAIN(TestGvretClock)

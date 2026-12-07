@@ -39,6 +39,7 @@ README notice again (`e56f5a3`); they stay on `fork-ci` only.
 | Signal dashboard, phase 8: layouts written by AI: the `.sdash` format written down (spec, JSON Schema, examples), Copy Signal List for AI, and Paste Layout, a forgiving import that repairs and reports before applying | `dashboard-ai-layouts`, merged as `5ef4589` (#45) | not offered yet |
 | Dashboard clock steady against bad timestamps: a lone far-off frame (garbled serial data) doesn't move it, sent frames never jump it, and an adapter clock jump during a capture is taken out instead of blanking graphs and firing Message Missing | `dashboard-clock-fix`, merged as `61ca3d0` (#47) | not offered yet |
 | GVRET timestamps: the device's 32-bit clock carried on through its 71.6-minute wrap, the time offset in 64 bits (it overflowed when a device had been on for over 36 minutes), garbled timestamps stamped on arrival, and a device clock that jumps or starts again followed within half a second | `gvret-timestamps`, merged as `99e811b` (#50) | not offered yet |
+| GVRET time sync guard: only the time sync reply asked for when connecting (within 2 s) is taken; one misread from frame data after a garbled stream is ignored instead of moving the device's time | `gvret-sync-guard` | not offered yet |
 | FlexRay slot×cycle matrix: a grid of FlexRay slots against cycle counts for reverse engineering: a snapshot grid (P1), activity and multiplexing (P2), then live updates, click-to-filter, a graph and CSV export (P3); analysis only, it sends nothing | `claude/flexray-slot-cycle-matrix-7beb43` merged as `c43fa6f` (#17), `claude/flexray-matrix-p2` as `6927953` (#18), `claude/flexray-matrix-p3-8d3d42` as `29184ab` (#52) | not offered yet |
 | Signal dashboard, phase 9a: the dashboard follows the OBD-II Poller: DTC lists read the UDS ECUs listed in the poller (on its bus, not saved, shown in DTC Settings) and say when their filter or DTC Settings hides what the poller reads | `dashboard-poller-link` | not offered yet |
 | Signal dashboard, phase 9b: Read DTCs from the dashboard: the DTC list's right-click menu and empty-list links have the OBD-II Poller read the codes now or every 5 s (finding the ECUs first); the poller sends | `dashboard-read-dtcs` | not offered yet |
@@ -183,6 +184,22 @@ LilyGO T-2CAN-FD hardware.
 ---
 
 ## Change log
+
+### 2026-12-07: GVRET ignores time sync replies it didn't ask for (`gvret-sync-guard`)
+
+The two "clock jumps" on the first Astra car test (+1,754 s and +20.5 s) were most likely not the T-2CAN-FD's clock.
+Older ESP32RET firmware drops whatever `Serial.write()` doesn't take when USB is slow, which cuts frames. The GVRET
+binary protocol has no length prefix or checksum, so SavvyCAN's parser then resyncs on the next `0xF1` it finds,
+which may be inside frame data. `F1 01` there reads as a time sync reply, and its four bytes were taken as the
+device's time. Since #50, `GvretClock` follows that within half a second; this stops it happening at all.
+- `GvretClock::askForSync()` is called when SavvyCAN sends its one time sync request (on connecting).
+  `awaitingSync()` is true for `SyncReplyUs` (2 s) after it, until a reply is taken; `syncReply()` takes the reply
+  only then.
+- The parser checks `awaitingSync()` on `F1 01`. When no reply is expected, it goes back to looking for the next
+  `0xF1` straight away, instead of eating four more bytes as a time.
+- The unused `continuousTimeSync` flag is gone.
+- **Checked:** `TestGvretClock` (13 tests, 3 new) under AddressSanitizer and UBSan in the `savvycan-test:qt6.10`
+  image, all unit tests, and the Release app build. Not yet tried with a device.
 
 ### 2026-12-07: Make DBC from the dashboard (`dashboard-make-obd-dbc`, dashboard phase 9f)
 

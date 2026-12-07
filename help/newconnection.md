@@ -25,6 +25,8 @@ Timestamps: a GVRET device stamps each frame with its own microsecond clock, and
 * a frame with a garbled timestamp (as a misread serial stream can give) is stamped with the time it came in;
 * if the device's clock jumps, or the device starts again, SavvyCAN notices within half a second and follows it. Until then, frames are stamped with the time they came in.
 
+SavvyCAN asks the device for its time once, when it connects, and takes only the reply that comes within 2 seconds. The GVRET protocol has no framing, so after a garbled stretch of the serial stream, frame data can read like a time reply; that's ignored rather than taken as the device's time.
+
 
 Connecting to QT SerialBus Compatible Devices
 =============================================

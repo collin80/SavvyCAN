@@ -457,8 +457,8 @@ void GVRetSerial::deviceConnected()
     output.append((char)0xF1); //yet another command
     output.append((char)0x09); //comm validation command
 
-    continuousTimeSync = true;
     deviceClock.reset(); //the device may have started again: its time sync reply (or first frame) sets it
+    deviceClock.askForSync(hostTimeUs()); //only this reply is taken: any later one is misread frame data
 
     sendToSerial(output);
 
@@ -701,8 +701,16 @@ void GVRetSerial::procRXChar(unsigned char c)
             rx_step = 0;
             break;
         case 1: //time sync
-            rx_state = TIME_SYNC;
-            rx_step = 0;
+            if (deviceClock.awaitingSync(hostTimeUs()))
+            {
+                rx_state = TIME_SYNC;
+                rx_step = 0;
+            }
+            else //not asked for: F1 01 inside frame data after a garbled stretch. Look for the next F1 from here
+            {
+                qDebug() << "GVRET: ignoring a time sync reply that wasn't asked for";
+                rx_state = IDLE;
+            }
             break;
         case 2: //process a return reply for digital input states.
             rx_state = GET_DIG_INPUTS;
@@ -909,9 +917,8 @@ void GVRetSerial::procRXChar(unsigned char c)
         case 3:
             buildTimeBasis += ((uint32_t)c << 24);
             qDebug() << "GVRET firmware reports timestamp of " << buildTimeBasis;
-            deviceClock.seed(buildTimeBasis, hostTimeUs());
-
-            continuousTimeSync = false;
+            if (!deviceClock.syncReply(buildTimeBasis, hostTimeUs()))
+                qDebug() << "GVRET: time sync reply came too late, ignored";
             rx_state = IDLE;
             break;
         }

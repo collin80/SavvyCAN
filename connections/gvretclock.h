@@ -15,6 +15,8 @@
 // - any other frame is off: a garbled timestamp, or the device's clock jumped or started again. It's stamped with
 //   host time. When frames stay off by the same amount for AgreeHostUs, the device's clock really moved, and its
 //   time is taken from host time again.
+//A time sync reply is only taken within SyncReplyUs of asking for one. Any other is misread frame data: the GVRET
+//binary protocol has no framing, so after a garbled stretch F1 01 inside a frame reads as a time sync reply.
 class GvretClock
 {
 public:
@@ -26,6 +28,7 @@ public:
     static constexpr qint64 LagUs = 1000000;            //frames further behind than this, agreeing...
     static constexpr qint64 AgreeLagHostUs = 5000000;   //...for this long, move the device's time too
     static constexpr int AgreeFrames = 3;               //and at least this many of them
+    static constexpr qint64 SyncReplyUs = 2000000;      //a time sync reply is taken this long after asking for one
 
     //the device's time at host time hostUs, from its time sync reply
     void seed(quint32 deviceUs, qint64 hostUs)
@@ -70,6 +73,26 @@ public:
         return hostUs;
     }
 
+    //a time sync request was sent at host time hostUs
+    void askForSync(qint64 hostUs)
+    {
+        syncAsked = true;
+        syncAskedUs = hostUs;
+    }
+
+    //true while a time sync reply coming in at host time hostUs would be taken
+    bool awaitingSync(qint64 hostUs) const { return syncAsked && hostUs - syncAskedUs <= SyncReplyUs; }
+
+    //a time sync reply: the device's time deviceUs, come in at host time hostUs. Taken (and true) only if one was asked
+    //for and hasn't been answered; any other is misread frame data, and ignored
+    bool syncReply(quint32 deviceUs, qint64 hostUs)
+    {
+        if (!awaitingSync(hostUs)) return false;
+        syncAsked = false;
+        seed(deviceUs, hostUs);
+        return true;
+    }
+
     bool isSeeded() const { return seeded; }
     int resyncCount() const { return resyncs; } //times the device's time was taken from host time again
     void reset() { *this = GvretClock(); }
@@ -99,6 +122,8 @@ private:
     qint64 pendingOffUs = 0;
     qint64 pendingSinceUs = 0;
     int resyncs = 0;
+    bool syncAsked = false;
+    qint64 syncAskedUs = 0;
 };
 
 #endif // GVRETCLOCK_H

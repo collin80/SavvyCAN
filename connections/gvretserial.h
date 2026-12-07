@@ -83,7 +83,6 @@ protected:
 
     bool doValidation;
     int validationCounter;
-    bool continuousTimeSync;
     bool useTcp;
     bool espSerialMode; //special serial mode for ESP32 based boards - no flow control and much slower serial baud speed
     QSerialPort *serial;
