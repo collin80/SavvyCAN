@@ -30,7 +30,7 @@ playback graph fix.
 | 6b: cell grid, XY plot, state timeline, histogram | Merged: #34 → `2e49396` (2026-12-05). 119/119 under ASan/UBSan; Fork Build CI passed (Linux, Windows, unit tests). Not yet tried with a live bus |
 | 6c: label, sparkline, several needles, compass | Merged: #35 → `1531618` (2026-12-05). 125/125 under ASan/UBSan; Fork Build CI passed (Linux, Windows, unit tests). Not yet tried with a live bus |
 | 7: controls that send frames | Decided 2026-12-06 (question 10): build it as 7a (DBC signal encoder), 7b (arming, sender, buttons and toggles) and 7c (sliders, number boxes, keep-alive), CAN and CAN FD. 7a merged: #39 → `a9d26b1` (2026-12-06), `TestDbcEncode` 17, with two decoder fixes and a loader fix; Fork Build CI passed. 7b merged: #40 → `f263cbf` (2026-12-06), `TestDashboard` 140; Fork Build CI passed. 7c merged: #41 → `de68944` (2026-12-06), `TestDashboard` 147; Fork Build CI passed. Keep-alive rolling counter on `keepalive-counter`. Not yet tried on a bus |
-| 8: layouts written by AI (format spec and schema, Copy Signal List for AI, Paste Layout) | Built on `dashboard-ai-layouts` (2026-12-06, from `0c1ba44`): `TestDashboard` 156 under ASan/UBSan. Not yet tried with a real chat's output |
+| 8: layouts written by AI (format spec and schema, Copy Signal List for AI, Paste Layout) | Merged: #45 → `5ef4589` (2026-12-06). Built on `dashboard-ai-layouts` (from `0c1ba44`): `TestDashboard` 156 under ASan/UBSan; Fork Build CI passed (Linux, Windows, unit tests). Not yet tried with a real chat's output |
 | 9: the dashboard brings its OBD-II polling with it (poll set in the `.sdash`, live UDS reply IDs, Read DTCs from the DTC list, hints) | Merged: #55 → `e4603ad` (2026-12-07), 9a to 9f folded into one PR (#46, #48, #49, #51, #53, #54 closed in its favour); Fork Build CI passed (Linux, Windows, unit tests). Not yet tried on a car. Planned 2026-12-06 in `docs/dashboard-poller-plan.md`, after the Astra J test; its twelve questions answered the same day, all as recommended. 9a (the link, live UDS reply IDs, hints) built on `dashboard-poller-link` (2026-12-06, from `5ef4589`): `TestDashboard` 162 (with the clock fix merged in), `TestObd2Window` 30, `TestObd2Poller` 32 under ASan/UBSan (PR #46). 9b (Read DTCs from the DTC list) built on `dashboard-read-dtcs`, stacked on 9a (PR #48): `TestDashboard` 163, `TestObd2Window` 32. 9c (the poll set in the `.sdash`, offered on open) built on `dashboard-poll-set`, stacked on 9b: `TestDashboard` 168, `TestObd2Window` 35. 9d (hints, the poll set worked out from the layout) built on `dashboard-poll-hints`, stacked on 9c: `TestDashboard` 172. 9e (poll sets written by an AI) built on `dashboard-poll-ai`, stacked on 9d: `TestDashboard` 175. 9f (Make DBC from the dashboard) built on `dashboard-make-obd-dbc`, stacked on 9e: `TestDashboard` 176, `TestObd2Window` 36; phase 9 complete apart from hardware testing |
 
 ---
@@ -1010,7 +1010,7 @@ In order:
 3. **Phase 6 (merged):** try the widgets on a live bus (press buttons with a Raw Message open, pull an ECU's fuse
    with a Message Rate open, watch a pack's cells on a Cell Grid).
 4. **Phase 7 (decided):** 7a, 7b and 7c merged: phase 7 is done. Then try them on the CAN FD bench (section 7).
-5. **Phase 8 (built):** ask an AI or two for layouts from a real DBC's signal list and paste them; anything the
+5. **Phase 8 (merged):** ask an AI or two for layouts from a real DBC's signal list and paste them; anything the
    import should forgive and doesn't becomes a fix. An MCP server stays a possible later step (phase 8).
 6. **Phase 9 (merged):** try it on a car: open a `.sdash` with an `obd2` poll set and start polling from the
    bar, Read DTCs from the DTC list, and Make DBC... for a dashboard whose OBD DBC isn't loaded.
@@ -1047,8 +1047,10 @@ Found in passing, not part of the dashboard: `DBCSignalHandler::removeSignal` an
 called `free()` on objects made with `new` (`dbc/dbchandler.cpp`). Fixed in `dbc-handler-delete-fix` (#42).
 
 Found in the first car test (2026-12-06), outside SavvyCAN's dashboard:
-- **The GVRET driver** stamps sent frames from the computer's clock against a time basis set on connecting
-  (`timeBasis` in `connections/gvretserial.cpp`). After the adapter's clock jumps, sent and received frames are
-  minutes apart. It could notice the jump and set the time basis again.
-- **The T-2CAN-FD firmware** (ESP32RET `t2canfd-board`) gives garbled frames with random IDs and timestamps on an
-  unwired bus, and its clock jumped 1,754 s ahead once.
+- **The GVRET driver** put received frames on the computer's clock with a time basis set once on connecting, so
+  after the adapter's time jumped, sent and received frames were minutes apart. Fixed in `gvret-timestamps` (#50):
+  `GvretClock` handles the 32-bit wrap, garbled timestamps and jumps. `gvret-sync-guard` (#57) then ignores time
+  sync replies SavvyCAN didn't ask for, the likely cause of the jumps.
+- **The T-2CAN-FD firmware** (ESP32RET `t2canfd-board`) gave garbled frames with random IDs and timestamps on an
+  unwired bus. Most likely the board ran firmware from before ESP32RET `ce040c2`, which dropped USB output that
+  `Serial.write()` didn't take and cut frames. To check on the next car test, after reflashing.
