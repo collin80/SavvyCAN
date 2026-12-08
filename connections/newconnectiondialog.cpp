@@ -318,6 +318,7 @@ void NewConnectionDialog::handleConnTypeChanged()
     if (ui->rbPicoFlexRay->isChecked()) selectPicoFlexRay();
     if (ui->rbGSUSB->isChecked()) selectGSUSB();
     if (ui->rbKvaser->isChecked()) selectKvaser();
+    updateFdControls();
 }
 
 void NewConnectionDialog::handleDeviceTypeChanged()
@@ -546,6 +547,7 @@ void NewConnectionDialog::selectKvaser()
                                 QStringLiteral("%1, %2 channel(s), %3").arg(d.description).arg(d.channels.size())
                                     .arg(d.canFd ? tr("CAN FD") : tr("classic CAN only")),
                                 Qt::ToolTipRole);
+        ui->cbPort->setItemData(ui->cbPort->count() - 1, d.canFd, Qt::UserRole); //for updateFdControls()
     }
 }
 
@@ -593,6 +595,28 @@ void NewConnectionDialog::handlePortChanged()
         }
     }
 #endif
+    updateFdControls();
+}
+
+//A device known not to do CAN FD (CANlib says so for each Kvaser channel) gets its CAN FD choices
+//greyed out and cleared. Every other connection type, and a port typed in by hand, keeps them:
+//there SavvyCAN can't know before connecting.
+void NewConnectionDialog::updateFdControls()
+{
+    bool fdPossible = true;
+    if (ui->rbKvaser->isChecked())
+    {
+        const int idx = ui->cbPort->findText(ui->cbPort->currentText());
+        const QVariant canFd = idx >= 0 ? ui->cbPort->itemData(idx, Qt::UserRole) : QVariant();
+        if (canFd.isValid()) fdPossible = canFd.toBool();
+    }
+    const QString why = fdPossible ? QString() : tr("This interface can't do CAN FD");
+    if (!fdPossible) ui->cbCanFd->setChecked(false);
+    ui->cbCanFd->setEnabled(fdPossible);
+    ui->cbCanFd->setToolTip(why);
+    ui->cbDataRate->setEnabled(fdPossible);
+    ui->cbDataRate->setToolTip(why);
+    ui->lblDataRate->setEnabled(fdPossible);
 }
 
 void NewConnectionDialog::setPortName(CANCon::type pType, QString pPortName, QString pDriver)
