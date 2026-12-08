@@ -219,6 +219,7 @@ private slots:
     void testJ1939Transport();
     void testDtcJ1939Tracker();
     void testDtcJ1939List();
+    void testDtcBroadcast();
     void testDtcClearCodes();
     void testDtcPollerLink();
     void testDtcPollerHints();
@@ -5770,6 +5771,128 @@ QVector<CommFrame> TestDashboard::j1939Frames()
             frame(0x18FECB00, "00FF5B00030AFFFF", 3000000),
             frame(0x18FECA00, "00FF00000000FFFF", 4000000),
             frame(0x100, "00", 6000000)};
+}
+
+//Trouble codes an ECU broadcasts in a message of its own, taking turns when it has several
+void TestDashboard::testDtcBroadcast()
+{
+    QList<DtcBroadcast> list;
+    QString error;
+    QVERIFY2(DtcSettings::parseBroadcasts("EMS = 0x18AAFAF1 @0; BMS 1 = 18AA2701 bytes 1-3 none FFFFFF\nLow = 0x123",
+                                          &list, &error), qPrintable(error));
+    QCOMPARE(list.count(), 3);
+    QCOMPARE(list[0].name, QString("EMS"));
+    QCOMPARE(list[0].id, quint32(0x18AAFAF1));
+    QVERIFY(list[0].extended);
+    QCOMPARE(list[0].bus, 0);
+    QCOMPARE(list[0].firstByte, 0);
+    QCOMPARE(list[0].bytes, 3);
+    QCOMPARE(list[0].none, quint32(0));
+    QCOMPARE(list[1].name, QString("BMS 1"));
+    QCOMPARE(list[1].bus, -1);
+    QCOMPARE(list[1].firstByte, 1);
+    QCOMPARE(list[1].bytes, 3);
+    QCOMPARE(list[1].none, quint32(0xFFFFFF));
+    QVERIFY(!list[2].extended);
+    DtcSettings s;
+    s.broadcasts = list;
+    QCOMPARE(s.broadcastsText(), QString("EMS = 0x18AAFAF1 @0; BMS 1 = 0x18AA2701 bytes 1-3 none 0xFFFFFF; Low = 0x123"));
+    QCOMPARE(DtcSettings::fromJson(s.toJson()), s);
+    QVERIFY(s.broadcastFor(0, 0x18AAFAF1, true));
+    QVERIFY(!s.broadcastFor(1, 0x18AAFAF1, true)); //that one is for bus 0
+    QVERIFY(s.broadcastFor(5, 0x18AA2701, true));
+    QVERIFY(!s.broadcastFor(0, 0x123, true));      //an 11-bit ID
+    QVERIFY(!DtcSettings::parseBroadcasts("EMS 0x18AAFAF1", &list, &error));
+    QVERIFY(error.contains("EMS 0x18AAFAF1"));
+    QVERIFY(!DtcSettings::parseBroadcasts("EMS = 0x18AAFAF1 bytes 5-9", &list, &error));
+    QVERIFY(!DtcSettings::parseBroadcasts("EMS = 0x18AAFAF1 bytes 0-5", &list, &error)); //more than four bytes
+    QVERIFY(DtcSettings::parseBroadcasts("", &list, &error));
+    QVERIFY(list.isEmpty());
+    QVERIFY(!DtcSettings().toJson().contains("broadcast"));
+
+    //a descriptions file beside the dashboard
+    QCOMPARE(DtcSettings::descriptionsPath("codes.csv", "/some/where/dash.sdash"), QString("/some/where/codes.csv"));
+    QCOMPARE(DtcSettings::descriptionsPath("codes.csv", QString()), QString("codes.csv"));
+    QCOMPARE(DtcSettings::descriptionsPath(QString(), "/some/where/dash.sdash"), QString());
+
+    DtcTracker t;
+    DtcSettings cfg;
+    QVERIFY(DtcSettings::parseBroadcasts("EMS = 0x18AAFAF1 @0", &cfg.broadcasts, &error));
+    t.setSettings(cfg);
+    DtcDescriptions d;
+    QVERIFY2(d.parse("code,description,ecu\nC10987,AC meter timeout,18AAFAF1\n094800,No grid\nC10987,someone else's,0x7E8\n",
+                     &error), qPrintable(error));
+    QCOMPARE(d.count(), 3);
+    t.setDescriptions(d);
+
+    qint64 us = 1000000;
+    auto send = [&](const char *code, int bus = 0) {
+        const bool changed = t.feed(frame(0x18AAFAF1, QByteArray(code) + "FFFFFFFFFF", us, bus), us);
+        us += 200000;
+        return changed;
+    };
+    auto turn = [&](const char *code) { for (int i = 0; i < 5; i++) send(code); }; //a second of it, as the ECU does
+
+    QVERIFY(send("C10987"));
+    QCOMPARE(t.appeared().count(), 1);
+    QVERIFY(t.appeared().first().firstTime);
+    QCOMPARE(t.appeared().first().entry.description, QString("AC meter timeout"));
+    for (int i = 0; i < 4; i++) send("C10987");
+    turn("094800");
+    turn("094900");
+    turn("C10987");
+    turn("094800");
+    turn("094900");
+    QCOMPARE(dtcSummary(t.entries()), QStringList({"18aafaf1 C10987 broadcast x2 present", "18aafaf1 094800 broadcast x2 present",
+                                                   "18aafaf1 094900 broadcast x2 present"}));
+    QList<DtcEntry> entries = t.entries();
+    QCOMPARE(entries[0].ecuText(), QString("EMS"));
+    QCOMPARE(entries[0].description, QString("AC meter timeout"));
+    QCOMPARE(entries[1].description, QString("No grid"));
+    QVERIFY(entries[2].description.isEmpty());
+    QCOMPARE(entries[0].firstUs, qint64(1000000));
+    QCOMPARE(DtcDecode::sourceOf(entries[0].dtc.kind), QString("broadcast"));
+    QCOMPARE(t.presentCount(), 3);
+    QCOMPARE(t.events().count(), 3);
+    QVERIFY(t.replyCount() > 0);
+
+    //the same ID on another bus isn't this message
+    QVERIFY(!send("0A0B0C", 2));
+    QCOMPARE(t.entries().count(), 3);
+
+    //one code clears: the ECU goes round the other two, and after two rounds without it, it is gone
+    turn("C10987");
+    turn("094800");
+    QCOMPARE(t.presentCount(), 3);
+    for (int round = 0; round < 2; round++) { turn("C10987"); turn("094800"); }
+    QCOMPARE(dtcSummary(t.entries()), QStringList({"18aafaf1 C10987 broadcast x5 present", "18aafaf1 094800 broadcast x5 present",
+                                                   "18aafaf1 094900 broadcast x2 gone"}));
+    QVERIFY(!t.events().last().appeared);
+    QCOMPARE(t.events().last().entry.dtc.text(), QString("094900"));
+
+    //one code alone for more than 5 s: the other is gone
+    for (int i = 0; i < 20; i++) send("C10987");
+    QCOMPARE(t.presentCount(), 2);
+    for (int i = 0; i < 10; i++) send("C10987");
+    QCOMPARE(dtcSummary(t.entries()), QStringList({"18aafaf1 C10987 broadcast x6 present", "18aafaf1 094800 broadcast x5 gone",
+                                                   "18aafaf1 094900 broadcast x2 gone"}));
+
+    //it comes back: present again, and that is an event, but not a first time
+    QVERIFY(send("094900"));
+    QCOMPARE(t.appeared().count(), 1);
+    QVERIFY(!t.appeared().first().firstTime);
+    QCOMPARE(t.presentCount(), 2);
+
+    //"no code": everything is gone
+    QVERIFY(send("000000"));
+    QCOMPARE(t.presentCount(), 0);
+    QVERIFY(!send("000000")); //and nothing more to say
+    QVERIFY(!t.feed(frame(0x18AAFAF1, "C1", us), us)); //too short to hold a code
+
+    t.clear();
+    QVERIFY(t.entries().isEmpty());
+    QVERIFY(send("094800"));
+    QCOMPARE(dtcSummary(t.entries()), QStringList({"18aafaf1 094800 broadcast x1 present"}));
 }
 
 void TestDashboard::testDtcJ1939Tracker()

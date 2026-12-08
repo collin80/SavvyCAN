@@ -16,8 +16,14 @@ static bool isJ1939(Kind kind)
     return kind == Kind::J1939Active || kind == Kind::J1939Previous;
 }
 
+static QString hexCode(quint32 code, int digits)
+{
+    return QString("%1").arg(code, digits > 0 ? digits : 6, 16, QChar('0')).toUpper();
+}
+
 QString Dtc::text() const
 {
+    if (kind == Kind::Broadcast) return hexCode(code, digits);
     if (kind == Kind::Uds)
         return obdCode(quint16(code >> 8)) + "-" + QString("%1").arg(code & 0xFF, 2, 16, QChar('0')).toUpper();
     if (isJ1939(kind)) return QString("SPN %1 FMI %2").arg(j1939Spn(code)).arg(j1939Fmi(code));
@@ -26,6 +32,7 @@ QString Dtc::text() const
 
 QString Dtc::baseText() const
 {
+    if (kind == Kind::Broadcast) return hexCode(code, digits);
     if (kind == Kind::Uds) return obdCode(quint16(code >> 8));
     if (isJ1939(kind)) return QString("SPN %1").arg(j1939Spn(code));
     return obdCode(quint16(code));
@@ -48,6 +55,7 @@ QString sourceOf(Kind kind)
     case Kind::Kwp: return "kwp";
     case Kind::J1939Active:
     case Kind::J1939Previous: return "j1939";
+    case Kind::Broadcast: return "broadcast";
     default: return "obd";
     }
 }
@@ -123,6 +131,7 @@ QString kindName(Kind kind)
     case Kind::Kwp: return QObject::tr("KWP2000");
     case Kind::J1939Active: return QObject::tr("active (DM1)");
     case Kind::J1939Previous: return QObject::tr("previously active (DM2)");
+    case Kind::Broadcast: return QObject::tr("broadcast");
     }
     return QString();
 }

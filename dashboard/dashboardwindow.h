@@ -274,6 +274,7 @@ private:
     bool fastUpdates = false;
     bool repaintPending = false; //fast updates: values changed, repainted with the next animation step
     QString openError;
+    QString openingPath; //the file being opened, while its layout is put in place (filePath is still the old one)
     QString dtcError; //the descriptions file couldn't be read
     QList<TriggerHit> openAlerts;
     std::function<void(qint64, const QString &)> markerCallback;

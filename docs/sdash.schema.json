@@ -1088,7 +1088,8 @@
           "obd",
           "uds",
           "kwp",
-          "j1939"
+          "j1939",
+          "broadcast"
         ],
         "default": "all",
         "description": "Which kinds of trouble codes to list."
@@ -1512,12 +1513,16 @@
         },
         "descriptions": {
           "type": "string",
-          "description": "Path of a CSV file of code descriptions."
+          "description": "Path of a CSV file of code descriptions. Without a folder: beside the .sdash file."
         },
         "j1939": {
           "type": "boolean",
           "default": true,
           "description": "Read J1939 DM1 and DM2."
+        },
+        "broadcast": {
+          "type": "string",
+          "description": "Messages in which an ECU broadcasts its trouble code as it is: 'EMS = 0x18AAFAF1 @0; BMS = 0x18AA2701 bytes 0-2 none 0' (name = ID, then optionally @bus, the code's bytes and the value that means no code)."
         }
       }
     },

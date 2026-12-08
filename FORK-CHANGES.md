@@ -185,6 +185,19 @@ LilyGO T-2CAN-FD hardware.
 
 ## Change log
 
+### 2026-12-08: Trouble codes an ECU broadcasts, in the DTC list (`kvaser-canlib`)
+
+- Some ECUs send their trouble code in a message of their own, with no request: a few bytes are the code, and an
+  ECU with several codes sends them in turn. **Options > DTC Settings > Broadcast codes** names those messages
+  (`EMS = 0x18AAFAF1 @0; BMS = 0x18AA2701 @0`, with `bytes 0-2` and `none 0` when they differ), saved in the
+  `.sdash` file as `dtc.broadcast`.
+- The DTC list then keeps every such code, with its ECU's name, how many times the ECU came to it and when it was
+  last seen; **Codes from** can show them alone. The event log and DTC triggers see them appear and go.
+- A code goes when the ECU says "no code", has been round its other codes twice without it, or has sent one other
+  code alone for 5 s.
+- The descriptions CSV takes these codes in hex (`C10987`), and a descriptions file named without a folder is
+  looked for beside the dashboard file.
+
 ### 2026-12-07: GVRET ignores time sync replies it didn't ask for (`gvret-sync-guard`)
 
 The two "clock jumps" on the first Astra car test (+1,754 s and +20.5 s) were most likely not the T-2CAN-FD's clock.

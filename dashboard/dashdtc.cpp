@@ -24,6 +24,7 @@ QString statusText(const DtcEntry &e)
 {
     if (!e.present) return QObject::tr("cleared");
     if (e.stale) return QObject::tr("no DM1 for 3 s");
+    if (e.dtc.kind == DtcDecode::Kind::Broadcast) return QObject::tr("active");
     const QString words = DtcDecode::statusText(e.dtc);
     if (e.dtc.kind == DtcDecode::Kind::Uds) return words.isEmpty() ? DtcDecode::kindName(e.dtc.kind) : words;
     return words.isEmpty() ? DtcDecode::kindName(e.dtc.kind) : DtcDecode::kindName(e.dtc.kind) + ", " + words;
@@ -45,6 +46,7 @@ QString sourceName(const QString &source)
     if (source == "uds") return QObject::tr("UDS");
     if (source == "kwp") return QObject::tr("KWP2000");
     if (source == "j1939") return QObject::tr("J1939");
+    if (source == "broadcast") return QObject::tr("broadcast");
     return source;
 }
 }
@@ -199,12 +201,16 @@ QString DtcListWidget::emptyText() const
 {
     if (hub && hub->dtcTracker().replyCount() > 0) return tr("No DTCs: the ECUs that replied have none");
     //live, with a poller to ask, and it isn't reading codes: say so, above the links
-    if (hub && canAskPoller())
+    if (hub && canAskPoller() && cfg.dtcSource() != "broadcast")
     {
         const PollerStatus &poller = hub->dtcTracker().poller();
         if (!(poller.running && poller.dtcIntervalMs > 0))
             return tr("Nothing is asking for trouble codes: the OBD-II Poller isn't reading DTCs.");
     }
+    if (hub && cfg.dtcSource() == "broadcast")
+        return hub->dtcTracker().settings().broadcasts.isEmpty()
+            ? tr("No broadcast code messages are set up. Name them in Options > DTC Settings.")
+            : tr("No trouble codes seen yet in the broadcast code messages.");
     return tr("No DTCs seen yet. Replies to OBD-II Mode 03, 07 and 0A, UDS 19 02 and KWP2000 18 requests (from the "
               "OBD-II Poller, the UDS Scanner or a tester) show here, and J1939 DM1 and DM2 broadcasts.");
 }
@@ -409,6 +415,8 @@ QString DtcListWidget::tooltipText() const
     const QString fromPoller = DtcSettingsDialog::pollerIdsText(t.poller());
     if (!fromPoller.isEmpty()) lines << fromPoller.toHtmlEscaped();
     lines << (t.settings().j1939 ? tr("J1939 DM1 and DM2 from any ECU") : tr("J1939 not read"));
+    if (!t.settings().broadcasts.isEmpty())
+        lines << tr("Broadcast codes: %1").arg(t.settings().broadcastsText()).toHtmlEscaped();
     if (t.descriptionTable().count() > 0) lines << tr("%n description(s) loaded", nullptr, t.descriptionTable().count());
     for (const QString &hint : pollerHints()) lines << hint.toHtmlEscaped();
     lines << tr("Click a code to see the log where it was first seen.");
@@ -451,6 +459,18 @@ DtcSettingsDialog::DtcSettingsDialog(const DtcSettings &s, QWidget *parent) : QD
     j1939Check = new QCheckBox(tr("J1939 DM1 and DM2 broadcasts, from any ECU (29-bit)"), this);
     j1939Check->setChecked(s.j1939);
     form->addRow(tr("J1939:"), j1939Check);
+    broadcastEdit = new QLineEdit(s.broadcastsText(), this);
+    broadcastEdit->setPlaceholderText(tr("EMS = 0x18AAFAF1 @0; BMS = 0x18AA2701 @0"));
+    broadcastEdit->setToolTip(tr("Messages in which an ECU broadcasts its trouble code as it is, one code at a time"));
+    form->addRow(tr("Broadcast codes:"), broadcastEdit);
+    auto *broadcastHelp = new QLabel(tr("<small>For ECUs that send their trouble code in a message of their own, "
+                                        "with no request. Write <b>name = ID</b> for each, apart by semicolons; then, "
+                                        "if needed, <b>@1</b> for one bus only, <b>bytes 0-2</b> for where the code "
+                                        "is (the first three bytes when left out) and <b>none FFFFFF</b> for the "
+                                        "value that means no code (0 when left out). An ECU with several codes "
+                                        "sends them in turn; the list keeps them all.</small>"), this);
+    broadcastHelp->setWordWrap(true);
+    form->addRow(QString(), broadcastHelp);
 
     auto *fileRow = new QWidget(this);
     auto *fileLayout = new QHBoxLayout(fileRow);
@@ -469,8 +489,10 @@ DtcSettingsDialog::DtcSettingsDialog(const DtcSettings &s, QWidget *parent) : QD
     auto *csvHelp = new QLabel(tr("<small>A CSV file with lines of <b>code,description</b>, or "
                                   "<b>code,description,ECU</b> for one ECU's own text (ECU as its reply ID, such as "
                                   "0x7E8, or a J1939 source address). Codes like P0301, P0301-1C for one UDS failure "
-                                  "type, or SPN 110 FMI 0 (SPN 110 for every FMI). A header line and lines starting "
-                                  "with # are skipped.</small>"), this);
+                                  "type, SPN 110 FMI 0 (SPN 110 for every FMI), or a broadcast code in hex with all "
+                                  "its digits (C10987). A header line and lines starting "
+                                  "with # are skipped. A file named without its folder is looked for beside the "
+                                  "dashboard file.</small>"), this);
     csvHelp->setWordWrap(true);
     form->addRow(QString(), csvHelp);
 
@@ -500,6 +522,11 @@ void DtcSettingsDialog::setExtraIdsText(const QString &text)
     extraEdit->setText(text);
 }
 
+void DtcSettingsDialog::setBroadcastsText(const QString &text)
+{
+    broadcastEdit->setText(text);
+}
+
 QString DtcSettingsDialog::pollerIdsText(const PollerStatus &poller)
 {
     if (!poller.exists) return QString();
@@ -520,6 +547,12 @@ void DtcSettingsDialog::setPollerStatus(const PollerStatus &poller)
 QString DtcSettingsDialog::pollerText() const
 {
     return pollerLabel->isHidden() ? QString() : pollerLabel->text();
+}
+
+void DtcSettingsDialog::setDashboardFile(const QString &path)
+{
+    dashboardFile = path;
+    updateDescriptionsStatus();
 }
 
 void DtcSettingsDialog::setDescriptionsFile(const QString &path)
@@ -543,7 +576,8 @@ void DtcSettingsDialog::updateDescriptionsStatus()
     }
     DtcDescriptions d;
     QString error;
-    if (d.load(path, &error)) fileStatus->setText(tr("%n description(s) in the file.", nullptr, d.count()));
+    if (d.load(DtcSettings::descriptionsPath(path, dashboardFile), &error))
+        fileStatus->setText(tr("%n description(s) in the file.", nullptr, d.count()));
     else fileStatus->setText(tr("Can't read it: %1").arg(error));
 }
 
@@ -555,6 +589,7 @@ DtcSettings DtcSettingsDialog::settings() const
     DtcSettings::parseExtraIds(extraEdit->text(), &s.extraIds, nullptr);
     s.extendedAddressing = extendedCheck->isChecked();
     s.j1939 = j1939Check->isChecked();
+    DtcSettings::parseBroadcasts(broadcastEdit->text(), &s.broadcasts, nullptr);
     s.descriptionsFile = fileEdit->text().trimmed();
     return s;
 }
@@ -564,11 +599,13 @@ QString DtcSettingsDialog::errorText() const
     QList<QPair<quint32, quint32>> ranges;
     QString error;
     if (!DtcSettings::parseExtraIds(extraEdit->text(), &ranges, &error)) return error;
+    QList<DtcBroadcast> broadcasts;
+    if (!DtcSettings::parseBroadcasts(broadcastEdit->text(), &broadcasts, &error)) return error;
     const QString path = fileEdit->text().trimmed();
     if (!path.isEmpty())
     {
         DtcDescriptions d;
-        if (!d.load(path, &error)) return tr("Descriptions: %1").arg(error);
+        if (!d.load(DtcSettings::descriptionsPath(path, dashboardFile), &error)) return tr("Descriptions: %1").arg(error);
     }
     return QString();
 }

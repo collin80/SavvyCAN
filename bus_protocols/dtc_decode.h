@@ -20,17 +20,20 @@ namespace DtcDecode
         Uds,           //ReadDTCInformation, report by status mask (reply 59 02)
         Kwp,           //KWP2000 ReadDTCsByStatus (reply 58)
         J1939Active,   //J1939 DM1, active codes (PGN 65226), broadcast
-        J1939Previous  //J1939 DM2, previously active codes (PGN 65227)
+        J1939Previous, //J1939 DM2, previously active codes (PGN 65227)
+        Broadcast      //a code an ECU broadcasts in a message of its own, one at a time (DTC Settings says which)
     };
 
     struct Dtc
     {
         Kind kind = Kind::ObdStored;
-        //OBD-II and KWP2000: 2 bytes; UDS: 3 bytes (2-byte code and the failure type byte); J1939: SPN << 5 | FMI
+        //OBD-II and KWP2000: 2 bytes; UDS: 3 bytes (2-byte code and the failure type byte); J1939: SPN << 5 | FMI;
+        //broadcast: the code bytes as one number
         quint32 code = 0;
         quint8 status = 0;    //UDS and KWP2000 status byte; J1939 occurrence count; 0 for OBD-II
         quint8 lamps = 0;     //J1939: the reply's lamp status byte (MIL, red stop, amber warning, protect)
-        QString text() const; //"P0301", "P0301-1C" for UDS, "SPN 110 FMI 0" for J1939
+        quint8 digits = 0;    //broadcast: hex digits the code is written with (two for each of its bytes)
+        QString text() const; //"P0301", "P0301-1C" for UDS, "SPN 110 FMI 0" for J1939, "C10987" for broadcast
         QString baseText() const; //without the failure type: "P0301", "SPN 110"
         bool operator==(const Dtc &o) const { return kind == o.kind && code == o.code && status == o.status; }
     };
@@ -54,7 +57,7 @@ namespace DtcDecode
     inline quint32 j1939Spn(quint32 code) { return code >> 5; }
     inline int j1939Fmi(quint32 code) { return int(code & 0x1F); }
 
-    //the kind of source a kind belongs to, for filters: "obd", "uds", "kwp", "j1939"
+    //the kind of source a kind belongs to, for filters: "obd", "uds", "kwp", "j1939", "broadcast"
     QString sourceOf(Kind kind);
     //a code counts as present while in the latest reply of its kind and (UDS, KWP2000) its status says so
     bool isActive(const Dtc &dtc);

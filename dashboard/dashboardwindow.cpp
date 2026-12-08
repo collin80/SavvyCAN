@@ -562,7 +562,9 @@ bool DashboardWindow::openFile(const QString &path, QString *error)
     DashLayout loaded;
     if (!loaded.load(path, error)) return false;
     const QString previousOwner = pollOwnerPath();
+    openingPath = path;
     setDashLayout(loaded);
+    openingPath.clear();
     filePath = path;
     openError.clear();
     setDirty(false);
@@ -753,7 +755,8 @@ void DashboardWindow::applyDtcSettings(const DtcSettings &s)
     DtcDescriptions descriptions;
     dtcError.clear();
     QString error;
-    if (!s.descriptionsFile.isEmpty() && !descriptions.load(s.descriptionsFile, &error))
+    const QString file = DtcSettings::descriptionsPath(s.descriptionsFile, openingPath.isEmpty() ? filePath : openingPath);
+    if (!file.isEmpty() && !descriptions.load(file, &error))
         dtcError = tr("Couldn't read the DTC descriptions %1: %2").arg(QFileInfo(s.descriptionsFile).fileName(), error);
     hub->dtcTracker().setDescriptions(descriptions);
 }
@@ -1256,6 +1259,7 @@ void DashboardWindow::editPollSet()
 void DashboardWindow::editDtcSettings()
 {
     DtcSettingsDialog dialog(dtcSettings(), this);
+    dialog.setDashboardFile(filePath);
     dialog.setPollerStatus(hub->dtcTracker().poller());
     if (dialog.exec() != QDialog::Accepted) return;
     if (dialog.settings() == dtcSettings() && dtcError.isEmpty()) return;
