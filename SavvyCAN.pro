@@ -94,6 +94,7 @@ SOURCES += main.cpp\
     motorcontrollerconfigwindow.cpp \
     connections/canconnection.cpp \
     connections/serialbusconnection.cpp \
+    connections/kvasercanlib.cpp \
     connections/canconfactory.cpp \
     connections/gvretserial.cpp \
     connections/socketcand.cpp \
@@ -261,6 +262,7 @@ HEADERS  += mainwindow.h \
     motorcontrollerconfigwindow.h \
     connections/canconnection.h \
     connections/serialbusconnection.h \
+    connections/kvasercanlib.h \
     connections/canconconst.h \
     connections/canconfactory.h \
     connections/gvretserial.h \

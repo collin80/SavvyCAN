@@ -9,6 +9,7 @@
 #include "canserver.h"
 #include "canlogserver.h"
 #include "picoflexray.h"
+#include "kvasercanlib.h"
 #ifdef GS_USB_DRIVER_ENABLED
 #include "gs_usb_driver/gs_usb.h"
 #endif
@@ -54,6 +55,9 @@ CANConnection* CanConFactory::create(type pType, QString pPortName, QString pDri
         return new CanLogServer(pPortName);
     case PICOFLEXRAY:
         return new PicoFlexRay(pPortName);
+    case KVASER:
+        //made even without the Kvaser drivers, so that a saved connection survives on a computer that lacks them
+        return new KvaserCanlib(pPortName, pBusSpeed, pCanFd, pDataRate, pListenOnly, pActive);
 #ifdef GS_USB_DRIVER_ENABLED
     case GSUSB:
         {
