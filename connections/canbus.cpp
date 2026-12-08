@@ -21,7 +21,8 @@ bool CANBus::operator==(const CANBus& bus) const{
             active == bus.active &&
             canFD == bus.canFD &&
             dataRate == bus.dataRate &&
-            canFDCapable == bus.canFDCapable;
+            canFDCapable == bus.canFDCapable &&
+            listenOnlyUnavailable == bus.listenOnlyUnavailable;
 }
 
 void CANBus::setSpeed(int newSpeed){
@@ -92,6 +93,14 @@ void CANBus::setCanFDCapable(bool capable){
 
 bool CANBus::isCanFDCapable() const {
     return canFDCapable;
+}
+
+void CANBus::setListenOnlyUnavailable(bool unavailable){
+    listenOnlyUnavailable = unavailable;
+}
+
+bool CANBus::isListenOnlyUnavailable() const {
+    return listenOnlyUnavailable;
 }
 
 

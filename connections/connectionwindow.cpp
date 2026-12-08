@@ -516,6 +516,10 @@ void ConnectionWindow::populateBusDetails(int offset)
         //int busBase = CANConManager::getInstance()->getBusBase(conn_p);
         //ui->lblBusNum->setText(QString::number(busBase + offset));
         ui->ckListenOnly->setChecked(bus.isListenOnly());
+        //greyed out when the device said this bus has no listen-only mode. A tick left from before
+        //stays reachable, so that it can be taken off (the bus isn't started while it is on).
+        ui->ckListenOnly->setEnabled(!bus.isListenOnlyUnavailable() || bus.isListenOnly());
+        ui->ckListenOnly->setToolTip(bus.isListenOnlyUnavailable() ? tr("This interface has no listen-only mode") : QString());
         ui->ckEnable->setChecked(bus.isActive());
         if (conn_p->getType() == CANCon::type::SERIALBUS || conn_p->getType() == CANCon::type::LAWICEL ||
             bus.isCanFDCapable()) //GVRET: the device said this bus can do CAN FD (GET_FD reply)

@@ -82,6 +82,7 @@ private:
     QVector<bool> mBusIsFd;         // the bus was opened in CAN FD mode
     bool mDeviceFd = false;
     bool mDeviceListenOnly = false;
+    bool mDeviceKnown = false;      // the device has been seen, so the two flags above are its answer
 };
 
 #endif // KVASERCANLIB_H

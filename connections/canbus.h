@@ -13,6 +13,7 @@ class CANBus
     bool canFD;
     int dataRate;
     bool canFDCapable; //the device reported that this bus can do CAN FD (set by the driver, not saved)
+    bool listenOnlyUnavailable = false; //the device reported that this bus has no listen-only mode (set by the driver, not saved)
     friend QDataStream& operator<<(QDataStream & pStream, const CANBus& pCanBus);
     friend QDataStream& operator>>(QDataStream & pStream, CANBus& pCanBus);
 public:
@@ -28,6 +29,7 @@ public:
     void setCanFD(bool); // enable or disable CANFD support
     void setDataRate(int newSpeed);
     void setCanFDCapable(bool);
+    void setListenOnlyUnavailable(bool);
     int getSpeed() const;
     int getSamplePoint() const;
     int getDataRate() const;
@@ -36,6 +38,7 @@ public:
     bool isActive() const;
     bool isCanFD() const;
     bool isCanFDCapable() const;
+    bool isListenOnlyUnavailable() const;
 };
 
 QDataStream& operator<<(QDataStream & pStream, const CANBus& pCanBus);

@@ -315,6 +315,7 @@ KvaserCanlib::KvaserCanlib(QString portName, int busSpeed, bool canFd, int dataR
     if (findDevice(dev)) {
         mDeviceFd = dev.canFd;
         mDeviceListenOnly = dev.listenOnly;
+        mDeviceKnown = true;
     }
     // Bus 0 has the settings the connection was created with. The other buses have their own, saved
     // per device; one never set up stays off the bus until the user enables it, so that connecting
@@ -322,6 +323,7 @@ KvaserCanlib::KvaserCanlib(QString portName, int busSpeed, bool canFd, int dataR
     for (int i = 0; i < mNumBuses; i++) {
         if (i > 0) loadBusSettings(i, true);
         mBusData[i].mBus.setCanFDCapable(mDeviceFd);
+        mBusData[i].mBus.setListenOnlyUnavailable(mDeviceKnown && !mDeviceListenOnly);
         mBusData[i].mConfigured = true;
     }
 }
@@ -365,6 +367,7 @@ void KvaserCanlib::piSetBusSettings(int pBusIdx, CANBus bus)
     if (pBusIdx < 0 || pBusIdx >= mNumBuses) return;
 
     bus.setCanFDCapable(mDeviceFd);
+    bus.setListenOnlyUnavailable(mDeviceKnown && !mDeviceListenOnly);
     setBusConfig(pBusIdx, bus);
     saveBusSettings(pBusIdx);
 
@@ -478,6 +481,7 @@ void KvaserCanlib::tryConnect()
     mChannels = dev.channels;
     mDeviceFd = dev.canFd;
     mDeviceListenOnly = dev.listenOnly;
+    mDeviceKnown = true;
 
     const int oldBuses = mNumBuses;
     if (mChannels.size() != oldBuses) { // not the channel count remembered from last time
@@ -498,6 +502,7 @@ void KvaserCanlib::tryConnect()
     for (int i = 0; i < mNumBuses; i++) {
         CANBus &bus = mBusData[i].mBus;
         bus.setCanFDCapable(mDeviceFd);
+        bus.setListenOnlyUnavailable(!mDeviceListenOnly);
         if (bus.isActive() && bus.getSpeed() > 0) openBus(i);
     }
 
