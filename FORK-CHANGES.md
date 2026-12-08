@@ -17,6 +17,36 @@ README notice again (`e56f5a3`); they stay on `fork-ci` only.
 | Every window fits the screen it opens on: size capped and kept on screen each time it is shown (saved sizes from a bigger monitor too); the six windows too tall for a laptop scroll, with their buttons kept visible | `fix-window-sizing` | not offered yet |
 | Preferences dialog: F1 help works after the dialog has been closed and reopened, and other key releases are no longer swallowed | `fix-settings-f1-help` | not offered yet |
 | qmake build (`SavvyCAN.pro`) links on Linux again: no stray Windows OpenGL library, and the handler factory, crop log and search window sources it was missing | `fix-qmake-link` | not offered yet |
+| Signal dashboard, phase 1: RE Tools > Dashboard shows DBC signals as large values on a grid, saved to `.sdash` files | `dashboard-phase1`, merged into `fork-ci` as `14f7548` (#23) | not offered yet |
+| Signal dashboard, phase 2: gauges, bars and indicator lamps, colour zones, needles that ease to new values, Duplicate, change a widget's type | `dashboard-phase2-widgets`, merged as `ee40d22` (#25) | not offered yet |
+| Signal dashboard, phase 3: live graphs, pages, drag-and-drop layout editing, a Signals panel to drag from, full screen | `dashboard-phase3-layout`, merged as `931cae0` (#26) | not offered yet |
+| Signal dashboard, phase 4: its own Dashboard menu, derived signals (formulas), log review at the time cursor, fast updates, statistic and table widgets | `dashboard-phase4`, merged as `a3432ca` (#27) | not offered yet |
+| Signal dashboard, phase 5a: a DTC list of the trouble codes in OBD-II (Mode 03/07/0A) and UDS (19 02) replies, with descriptions from a CSV | `dashboard-phase5a-dtc`, merged as `1a2cfa7` (#29) | not offered yet |
+| Signal dashboard, phase 5b: triggers (a formula or a DTC appearing) that alert, flash, mark the log, switch page, snapshot or start/stop logging; an event log; Find in Log | `dashboard-phase5b-triggers`, merged as `cf8aff3` (#30) | not offered yet |
+| OBD-II Poller reads trouble codes: Mode 03/07/0A (read-only) once or while polling, in a new DTCs tab; still never clears them | `obd2-dtc-polling`, merged as `43c5a5b` (#31) | not offered yet |
+| OBD-II Poller reads UDS trouble codes: ReadDTCInformation (19 02) from UDS ECUs the user lists, in the DTCs tab (normal addressing) | `obd2-uds-dtcs`, merged as `85e2b7c` (#32) | not offered yet |
+| Signal dashboard, phase 6a: raw message (bit grid with fading changes and the DBC's signals), message rate (with "missing") and bit flags widgets; a "message missing" trigger | `dashboard-phase6a-re`, merged as `3f28a31` (#33) | not offered yet |
+| Signal dashboard, phase 6b: cell grid (signals by pattern, min/max/avg/spread), XY plot with a fading trail, state timeline, histogram | `dashboard-phase6b-analysis`, merged as `2e49396` (#34) | not offered yet |
+| Signal dashboard, phase 6c: label widget, sparkline under a value, up to three needles on a gauge, compass | `dashboard-phase6c-polish`, merged as `1531618` (#35) | not offered yet |
+| Signal dashboard, phase 5e: J1939 DM1/DM2 and KWP2000 (18) trouble codes in the DTC list, with the J1939 transport protocol and a stale DM1 | `dashboard-phase5e-j1939-kwp`, merged as `036f652` (#36) | not offered yet |
+| OBD-II Poller clears trouble codes (dashboard phase 5f): Clear Codes in ECU... sends Mode 04 or UDS 14 FF FF FF to one ECU after a confirmation; the dashboard's DTC list opens it for a code's ECU | `obd2-dtc-clear`, merged as `df1d038` (#37) | not offered yet |
+| DBC signal encoder (dashboard phase 7a): writes signal values into a payload, the inverse of decoding; Intel float signals now decode right in graphs and gauges; signal attribute values (such as `GenSigStartValue`) load | `dbc-signal-encoder`, merged as `a9d26b1` (#39) | not offered yet |
+| DBC editor: deleting a signal or message deletes it (it was released with `free()` although made with `new`) and leaves nothing pointing at it | `dbc-handler-delete-fix`, merged as `105f8fd` (#42) | not offered yet |
+| Send Frames: double-click a row's MsgName to set its data by DBC signal value (multiplexed signals included) | `sender-signal-values`, merged as `0c1ba44` (#44) | not offered yet |
+| Signal dashboard, phase 7b: buttons and toggles that send a DBC signal's value, behind an Arm Controls switch, with confirmations, rate limits and every frame in the event log | `dashboard-phase7b-controls`, merged as `f263cbf` (#40) | not offered yet |
+| Signal dashboard, phase 7c: sliders and number boxes that send a value (once when let go, or while held), and a keep-alive that sends a message every N ms | `dashboard-phase7c-values`, merged as `de68944` (#41) | not offered yet |
+| Dashboard keep-alive rolling counter: a signal's value `counter` goes up one step with each frame sent | `keepalive-counter`, merged as `2b3fc1b` (#43) | not offered yet |
+| Signal dashboard, phase 8: layouts written by AI: the `.sdash` format written down (spec, JSON Schema, examples), Copy Signal List for AI, and Paste Layout, a forgiving import that repairs and reports before applying | `dashboard-ai-layouts`, merged as `5ef4589` (#45) | not offered yet |
+| Dashboard clock steady against bad timestamps: a lone far-off frame (garbled serial data) doesn't move it, sent frames never jump it, and an adapter clock jump during a capture is taken out instead of blanking graphs and firing Message Missing | `dashboard-clock-fix`, merged as `61ca3d0` (#47) | not offered yet |
+| GVRET timestamps: the device's 32-bit clock carried on through its 71.6-minute wrap, the time offset in 64 bits (it overflowed when a device had been on for over 36 minutes), garbled timestamps stamped on arrival, and a device clock that jumps or starts again followed within half a second | `gvret-timestamps`, merged as `99e811b` (#50) | not offered yet |
+| GVRET time sync guard: only the time sync reply asked for when connecting (within 2 s) is taken; one misread from frame data after a garbled stream is ignored instead of moving the device's time | `gvret-sync-guard`, merged as `864949a` (#57) | not offered yet |
+| FlexRay slot×cycle matrix: a grid of FlexRay slots against cycle counts for reverse engineering: a snapshot grid (P1), activity and multiplexing (P2), then live updates, click-to-filter, a graph and CSV export (P3); analysis only, it sends nothing | `claude/flexray-slot-cycle-matrix-7beb43` merged as `c43fa6f` (#17), `claude/flexray-matrix-p2` as `6927953` (#18), `claude/flexray-matrix-p3-8d3d42` as `29184ab` (#52) | not offered yet |
+| Signal dashboard, phase 9a: the dashboard follows the OBD-II Poller: DTC lists read the UDS ECUs listed in the poller (on its bus, not saved, shown in DTC Settings) and say when their filter or DTC Settings hides what the poller reads | `dashboard-poller-link` (#46), merged as `e4603ad` (#55) | not offered yet |
+| Signal dashboard, phase 9b: Read DTCs from the dashboard: the DTC list's right-click menu and empty-list links have the OBD-II Poller read the codes now or every 5 s (finding the ECUs first); the poller sends | `dashboard-read-dtcs` (#48), merged as `e4603ad` (#55) | not offered yet |
+| Signal dashboard, phase 9c: the poll set in the `.sdash` (`obd2` key): offered in a bar when the file opens (Start Polling, Load Only, Add to Current Poll / Replace), an opt-in "always start" kept on this computer only, a polling line with Stop, a poll the dashboard started stops when it closes; Options > OBD-II Polling... | `dashboard-poll-set` (#49), merged as `e4603ad` (#55) | not offered yet |
+| Signal dashboard, phase 9d: hints when the dashboard's OBD-II PIDs aren't polled ("not polled" tags, a count with Poll Them), a poll set worked out from the PID signals (offered for files without one, never written unless saved; From Layout in Options > OBD-II Polling...), "nothing is asking for trouble codes" in DTC lists and the Triggers dialog | `dashboard-poll-hints` (#51), merged as `e4603ad` (#55) | not offered yet |
+| Signal dashboard, phase 9e: poll sets written by an AI: Copy Signal List for AI tells it how to add `obd2` when an OBD DBC is loaded (an example from that DBC); Paste Layout reads `"pids"` and `"dtcSeconds"` shorthands, drops `onOpen` values other than ask/off, and joins a pasted poll set to the dashboard's on Add | `dashboard-poll-ai` (#53), merged as `e4603ad` (#55) | not offered yet |
+| Signal dashboard, phase 9f: Make DBC from the dashboard: when its OBD-II signals name a DBC file that isn't loaded, the bar offers Make DBC..., which has the OBD-II Poller write it for the ECUs the signals name and load it (writes a file, sends nothing) | `dashboard-make-obd-dbc` (#54), merged as `e4603ad` (#55) | not offered yet |
 | This file and the README notice | `fork-ci` only | removed upstream (`e56f5a3`) |
 
 **Builds:** every push to `fork-ci` builds a Linux x64 AppImage and a Windows x64 package. Download them from the
@@ -154,6 +184,464 @@ LilyGO T-2CAN-FD hardware.
 ---
 
 ## Change log
+
+### 2026-12-07: GVRET ignores time sync replies it didn't ask for (`gvret-sync-guard`)
+
+The two "clock jumps" on the first Astra car test (+1,754 s and +20.5 s) were most likely not the T-2CAN-FD's clock.
+Older ESP32RET firmware drops whatever `Serial.write()` doesn't take when USB is slow, which cuts frames. The GVRET
+binary protocol has no length prefix or checksum, so SavvyCAN's parser then resyncs on the next `0xF1` it finds,
+which may be inside frame data. `F1 01` there reads as a time sync reply, and its four bytes were taken as the
+device's time. Since #50, `GvretClock` follows that within half a second; this stops it happening at all.
+- `GvretClock::askForSync()` is called when SavvyCAN sends its one time sync request (on connecting).
+  `awaitingSync()` is true for `SyncReplyUs` (2 s) after it, until a reply is taken; `syncReply()` takes the reply
+  only then.
+- The parser checks `awaitingSync()` on `F1 01`. When no reply is expected, it goes back to looking for the next
+  `0xF1` straight away, instead of eating four more bytes as a time.
+- The unused `continuousTimeSync` flag is gone.
+- **Checked:** `TestGvretClock` (13 tests, 3 new) under AddressSanitizer and UBSan in the `savvycan-test:qt6.10`
+  image, all unit tests, and the Release app build. Not yet tried with a device.
+
+### 2026-12-07: Make DBC from the dashboard (`dashboard-make-obd-dbc`, dashboard phase 9f)
+
+- `DashPollSet::missingDbcs()` finds the DBC files a layout's `OBD2_ECU_` signals name that aren't loaded (widgets,
+  derived signals' and triggers' inputs), with the ECUs their message names give and the bus a signal names.
+- The dashboard's bar says which file is missing, with **Make DBC...** and Not Now. It comes before the "not polled"
+  line (nothing decodes until the file is loaded) and shows in log review too. The polling line adds it while a
+  poll runs. Make DBC... asks where to save (suggesting the file name the signals give, in the folder the poller's
+  Make DBC last used), then `PollerLink::makeDbc` has `Obd2Window::makeDbc(path, bus, ecus)` write and attach it:
+  the bus a signal names, else the dashboard's poll set's, else the poller's, else 0. A file saved under another
+  name is loaded but the status line says the signals still don't find it. Writes a file; sends nothing.
+- `Obd2Window::makeDbc` has an overload for given ECUs and bus; the poller's own Make DBC... uses it too.
+- Tests: `TestDashboard` 176 (`testMakeObdDbc`), `TestObd2Window` 36 (`testMakeDbcForEcus`), under ASan/UBSan.
+  Docs: `help/dashboard.md`, `help/obd2.md`.
+
+### 2026-12-06: Poll sets written by an AI (`dashboard-poll-ai`, dashboard phase 9e)
+
+- **Copy Signal List for AI**, with an OBD DBC loaded (`OBD2_ECU_*` messages from Make DBC), adds a paragraph after
+  the preamble: how to add a top-level `obd2` poll set, with an example from that DBC (its bus, its first ECU and
+  PID), that SavvyCAN asks before it polls, and that leaving it out is fine (the dashboard works it out from the
+  `PID_xx_` signals).
+- **Paste Layout** reads an `obd2` poll set more forgivingly: `"pids": ["0C", 13]` (items from all ECUs, added to
+  any `items`), `"dtcSeconds"` (when there's no `dtcIntervalMs`), `onOpen` in any case. An `onOpen` other than ask
+  or off is left out and reported as a problem; keys it doesn't use are kept and named.
+  `DashLayoutImport::pollSetKeys()` lists the keys, and the schema test checks `$defs/obd2` against it.
+- Add as pages joins a pasted poll set to the dashboard's when both are on the same bus and addressing (the
+  dashboard's `onOpen` and other keys stay), else keeps the dashboard's; the paste report says which before Apply.
+  Replace takes the pasted one. Nothing starts polling.
+- Tests: `TestDashboard` 175 (`testAiPollSetSignalList`, `testAiPollSetImport`, `testAiPollSetJoin`, and the
+  schema test) under ASan/UBSan. Docs: `docs/sdash-format.md` (Paste, Asking an AI), `docs/sdash.schema.json`,
+  `help/dashboard.md`.
+
+### 2026-12-06: The dashboard says when its OBD-II PIDs aren't polled (`dashboard-poll-hints`, dashboard phase 9d)
+
+- A new `dashboard/dashpollset.*` works out which OBD-II PIDs a layout shows from its signals' names (messages
+  `OBD2_ECU_7E8` or `OBD2_ECU_18DAF110`, signals `PID_0C_...`, as Make DBC writes them; supported-PID bitmaps
+  skipped), over widgets, derived signals' inputs and triggers' inputs, so it works without the DBC loaded. One
+  poller polls one bus: PIDs on other buses or addressing are left out and reported. DTC widgets and DTC triggers
+  add reading DTCs every 5 s.
+- Live, with the poller linked: a widget whose PID isn't polled shows "not polled" (tooltip: which PID, which ECU);
+  the bar counts them with **Poll Them** and **Not Now**, and the polling line says how many the running poll misses.
+  Poll Them offers the worked-out set, or the file's own with the missing PIDs added. Nothing in log review or while
+  the bus can't send.
+- A file with PID signals and no `obd2` key is offered the worked-out set on open; it's never written to the file
+  and never "always started". Read DTCs Now with the poller stopped loads it too.
+- **From Layout** in Options > OBD-II Polling... fills the form from the layout, keeping its UDS ECUs and mask.
+- DTC lists and the Triggers dialog say "Nothing is asking for trouble codes" when the poller isn't reading DTCs; a
+  missing `OBD2_ECU_` message's tooltip points to Make DBC....
+- Tests: `TestDashboard` 172 (`testDashPollSetFromLayout`, `testPollHints`, `testDtcCodesHint`,
+  `testPollSetDialogFromLayout`) under ASan/UBSan. Docs: `help/dashboard.md`, `docs/sdash-format.md`.
+
+### 2026-12-06: The dashboard brings its OBD-II polling with it (`dashboard-poll-set`, dashboard phase 9c)
+
+- A dashboard file can hold what the OBD-II Poller should poll for it: a new top-level `obd2` object with the keys
+  of a `.obd` poll set (bus, addressing, rate, PIDs and intervals, DTC interval, UDS ECUs, status mask) and
+  `"onOpen": "ask"` or `"off"`. **Options > OBD-II Polling...** edits it (From Poller, Import .obd..., Clear, PID
+  names from the PID table). Format version stays 1; older builds keep the key.
+- Opening such a file shows a bar: **Start Polling**, **Load Only**, **Not Now**, and "Always start this file's
+  polling on this computer", kept in QSettings under a hash of the file's path with a hash of its poll set (never in
+  the file), so a changed poll set or a moved file asks again. When the poller already runs: nothing to ask if it
+  covers the dashboard; **Add to Current Poll** (union, shorter interval wins) or **Replace** on the same bus;
+  **Replace** only on another bus or addressing. Start waits with the reason while the bus can't send; the offer
+  waits in log review.
+- While the poller runs, the bar shows what it polls with **Stop** and **Show Poller**. Closing the dashboard
+  (not minimising) stops a poll it started, unless the user changed it in the poller since; another file opened
+  keeps it until that file's offer is answered. New and Paste Layout (replace) stop it; pasting a poll set only
+  stores it. Read DTCs Now with the poller stopped loads the dashboard's poll set first.
+- Poll sets are read forgivingly (hex with or without `0x`, numbers, `ecu` left out meaning all ECUs), in a new
+  `bus_protocols/obd2_pollset.*` that the poller window's Save/Load Poll Set now uses too. A poll set can only tick
+  PIDs, set DTC reading and list UDS ECUs, so it can't ask for anything outside the poller's read-only requests;
+  the dashboard still sends nothing.
+- Docs: `docs/sdash-format.md` (OBD-II polling), `docs/sdash.schema.json` (`$defs/obd2`), a new example
+  `docs/sdash-examples/obd2-poll.sdash`, `help/dashboard.md`, `help/obd2.md`.
+- **Checked:** `TestDashboard` 168, `TestObd2Window` 35 and `TestObd2Poller` 32 tests under AddressSanitizer and
+  UBSan in the `savvycan-test:qt6.10` image; the app's changed files (MainWindow included) compile. Not yet tried on
+  a car.
+
+### 2026-12-06: Read DTCs from the dashboard (`dashboard-read-dtcs`, dashboard phase 9b)
+
+- Found on the Astra J test: the dashboard's DTC list stayed empty until DTC reading was started by hand in the
+  OBD-II Poller. Now the list's right-click menu (on a code or on empty space) has **Read DTCs Now (OBD-II Poller)**
+  and **Read DTCs Every 5 s**, and an empty list that nothing has replied to shows both as links.
+- The poller does the asking with its usual read-only requests. With no ECU found and no UDS ECU listed it finds
+  them first (Mode 01 PID 00). Every 5 s starts the poll if it isn't running, for that dashboard, and opens the
+  poller window behind the dashboard; unticking it stops a poll left with no PIDs. The dashboard's status line shows
+  what the poller says for 10 seconds. Not offered while reviewing a log. The dashboard still sends nothing.
+- **Checked:** `TestDashboard` 163 (with the clock fix merged in), `TestObd2Window` 32 and `TestObd2Poller` 32 tests under AddressSanitizer and
+  UBSan in the `savvycan-test:qt6.10` image; the app's changed files (MainWindow included) compile. Not yet tried on
+  a car.
+
+### 2026-12-06: The dashboard follows the OBD-II Poller (`dashboard-poller-link`, dashboard phase 9a)
+
+- Found on the Astra J test: a UDS ECU's reply ID had to be typed in the poller's UDS ECUs table and again in the
+  dashboard's DTC Settings. Now the dashboard's DTC lists read the UDS ECUs listed in the poller, on the poller's
+  bus, while they're listed. They aren't saved with the dashboard, and **Options > DTC Settings** shows them.
+- A DTC list says so in a grey line when its **Codes from** leaves out codes the poller reads, or when DTC Settings
+  doesn't read the poller's OBD-II replies (0x7E8-0x7EF or 0x18DAF1xx unticked).
+- Underneath: the poller window reports its state (`Obd2Window::linkState()`, `linkStateChanged()`, coalesced, not
+  sent for every reply) and remembers when a dashboard started the poll (`startPollingFor()`) until the user changes
+  it; MainWindow passes the state to `DashboardWindow::pollerChanged()`. The dashboard still sends nothing. The plan
+  for the rest (Read DTCs from the dashboard, the poll set in the `.sdash`) is `docs/dashboard-poller-plan.md`.
+- **Checked:** `TestDashboard` 162 (after merging the clock fix), `TestObd2Window` 30 and `TestObd2Poller` 32 tests under AddressSanitizer and
+  UBSan in the `savvycan-test:qt6.10` image; the app's changed files (MainWindow included) compile. Not yet tried on
+  a car.
+
+### 2026-12-06: GVRET timestamps that wrap, jump and get garbled (`gvret-timestamps`)
+
+The dashboard clock fix (#47) made the dashboard put up with bad timestamps. This fixes them where they come from,
+in the GVRET driver, so logs and the frame list get them right too. A GVRET device stamps frames with a 32-bit
+microsecond counter. SavvyCAN added a time offset, worked out once when it connected, to put them on the clock that
+sent frames are stamped by. That went wrong in four ways:
+- **The counter wraps every 71.6 minutes.** Received frames then jumped back 4,295 s, while sent frames carried on.
+- **The offset was a 32-bit number.** It overflowed when the device had been on for more than about 36 minutes
+  before SavvyCAN connected.
+- **Garbled timestamps were taken as they came.** The T-2CAN-FD gives frames with random timestamps when its
+  serial stream is misread.
+- **A jump in the device's clock was never noticed.** On the first Astra car test, the T-2CAN-FD's clock jumped
+  1,754 s ahead, then 20.5 s more. From then on, every OBD-II answer was stamped about 30 minutes after its request.
+
+The changes:
+- **New `GvretClock` (`connections/gvretclock.h`, header only).** It turns each frame's 32-bit timestamp into host
+  time: the time basis plus the time since it, the clock sent frames are stamped by.
+  - The counter's turn nearest host time is taken, so the wrap doesn't show.
+  - A frame up to 100 ms ahead of host time brings the device's time back to it: a fast device clock never stamps
+    frames later than they came in.
+  - A frame behind host time keeps the device's time, up to 30 s: frames that waited in a buffer really are older.
+    If frames stay more than 1 s behind by the same amount for 5 s, the device's clock fell behind, and is taken
+    from host time again.
+  - Any other frame is stamped with the time it came in. If frames stay off by the same amount for half a second
+    (and at least 3 frames), the device's clock jumped or started again, and its time is taken from host time again.
+  - All in 64 bits. The time sync reply sets it when connecting, or the first frame if there's no reply.
+- **`connections/gvretserial.*`** uses it in place of `timeBasis`, `rebuildLocalTimeBasis()` and the check on every
+  tick. Host time carries on across Reset Timestamps, so a reset needs nothing more. The "use system time" option is
+  unchanged.
+- **Tests:** `TestGvretClock`, 10 cases:
+  - steady, and a device on for an hour before connecting;
+  - the counter wrapping;
+  - garbled timestamps;
+  - a jump ahead, and a device starting again;
+  - a backlog read all at once;
+  - a clock that falls behind, and a fast clock over an hour;
+  - the first frame seeding the clock.
+- **Car log:** its received timestamps were replayed as the device's counter, with host time from the
+  computer-stamped requests. Frames more than 1 s from host time went from 768,748 to 0, with one correction at
+  each of the two jumps, and every garbled frame was stamped with host time.
+- **Help:** a paragraph on timestamps in Connecting To GVRET Devices.
+
+### 2026-12-06: A dashboard clock that bad timestamps can't break (`dashboard-clock-fix`)
+
+Found in the first car test of the dashboard (a 2011 Astra J on a LilyGO T-2CAN-FD). About a minute in, three
+things went wrong while the gauges stayed right:
+- the graphs went blank;
+- message rates read 0/s or 55/s instead of 20/s and 80/s;
+- Message Missing triggers fired with gaps such as "no frame for 3724547 ms".
+
+There were two causes:
+- **Garbled frames with random timestamps.** Bus 0 was on but not wired, and gave 40 garbled frames with
+  timestamps up to 6,183 s. Each one pushed the dashboard's clock ahead.
+- **The adapter's clock jumped 1,754 s ahead.** The frames SavvyCAN sent kept being stamped by the computer's
+  clock, so each OBD-II request (20 a second) looked like a playback starting again, and cleared the graphs.
+
+The changes:
+- **New `FrameClock` in `dashboard/signalhub.*`.**
+  - A received frame more than 1 s behind the clock, or more than 5 s ahead, moves it only when the next received
+    frame agrees: a playback starting again, or a clock jump. On its own it's a stray. It is held until the next
+    frame decides, then shown with the clock's time.
+  - Sent frames never move the clock that far.
+  - A jump ahead larger than the time that really passed is taken out of frame times from then on. `realTimeUs()`
+    maps hub times back for log review, the frame list, log notes, Find in Log and snapshot files.
+  - Loading, reviewing and replaying a log use the same rules.
+- **Checked:**
+  - `TestDashboard` gains four tests: the clock itself, stray timestamps, an adapter clock jump with sent frames on
+    the old clock, and a real gap in a log kept as a gap. It's 160/160 under AddressSanitizer and UBSan.
+  - Two tests where a playback "started again" with a single frame now give it a second.
+  - The car log, replayed as it was recorded, no longer blanks the graphs or fires false alerts.
+
+### 2026-12-06: Dashboard layouts written by AI (`dashboard-ai-layouts`, dashboard phase 8)
+
+- **The `.sdash` format is written down** for people and AIs: `docs/sdash-format.md` covers the file, the grid and
+  every widget type with its settings, defaults and ranges; `docs/sdash.schema.json` is a JSON Schema (draft
+  2020-12); `docs/sdash-examples/` has four complete dashboards that use every widget type between them.
+- **Dashboard > Copy Signal List for AI** (also Options in the dashboard window) copies the loaded DBC files'
+  signals as compact text, with a paragraph pointing the AI to the format: file and bus, message name, ID, length
+  and CAN or CAN FD, then each signal's unit, range, value names and multiplexing.
+- **Paste Layout...** (Options, and the Dashboard menu) reads what the AI wrote: a whole file, a page or a list of
+  widgets, even inside a Markdown block. It fills in what's missing, matches signal names without regard to case
+  (filling in file and message), moves overlapping widgets, puts right values in the wrong form, and reports every
+  change, each control and any signal it can't find (with the closest name) before anything is applied. Then it
+  adds new pages or replaces the dashboard. Controls arrive disarmed.
+- Chosen instead of an MCP server, which works only with clients that speak MCP; it stays a possible later step.
+- **Checked:** `TestDashboard` 156 tests under AddressSanitizer and UBSan, in the `savvycan-test:qt6.10` image;
+  the Release app builds. Not yet tried with a real chat's output.
+
+### 2026-12-06: A rolling counter in the dashboard's keep-alive (`keepalive-counter`)
+
+- A keep-alive signal whose value is `counter` goes up by one step (its factor) with each frame sent, from its
+  lowest value to its highest (the DBC's range, else what its bits hold), then round again. Each start counts from
+  the lowest, and a frame held back or refused sends the same count again.
+- Checksums aren't worked out: each ECU has its own algorithm, so they wait for a bench ECU that needs one.
+- **Checked:** `TestDashboard` gains a test (counting, wrapping, restarting, Properties).
+
+### 2026-12-06: Dashboard sliders, number boxes and keep-alives (`dashboard-phase7c-values`, dashboard phase 7c)
+
+- **Add > Slider** and **Add > Number Box** send a number for a DBC signal, kept inside a range (the DBC's unless
+  set) and on a step (the DBC's factor unless set). They send once when let go, or 1 to 10 times a second while
+  held. The number box steps with - and +, or takes a typed number.
+- **Add > Keep-Alive** sends a message every 100 ms to 60 s until it's stopped or the controls are disarmed, with
+  a value for each signal chosen (blank keeps the last frame seen, or the DBC's start values). It counts the frames
+  it sends, and writes starting and stopping to the event log rather than every frame.
+- Same rules as the buttons and toggles: nothing sends until Arm Controls, confirmations unless turned off, the rate
+  limits, and a frame the connection won't take stops a keep-alive.
+- **Checked:** `TestDashboard` 147 tests under AddressSanitizer and UBSan, in the `savvycan-test:qt6.10` image.
+  Not yet tried on a bus.
+
+### 2026-12-06: Send Frames rows set by signal value (`sender-signal-values`)
+
+- In **Send Frames**, double-clicking a row's **MsgName** (its ID must be in a loaded DBC) opens **Signal Values**:
+  each signal with its value decoded from the row's data. Change any of them and the data is encoded from them
+  (multiplexors first, so a multiplexed signal goes in the right place); a value out of range or not a number is
+  shown in red and OK waits until it's fixed. Remote frames have no data, so they're refused.
+- **Checked:** `TestDbcEncode` gains a test of the dialog (decode, encode, multiplexing, errors) under
+  AddressSanitizer and UBSan, in the `savvycan-test:qt6.10` image.
+
+### 2026-12-06: Dashboard buttons and toggles that send frames (`dashboard-phase7b-controls`, dashboard phase 7b)
+
+- **Add > Button** sends a value of a DBC signal when clicked, or one value while held and another when let go.
+  **Add > Toggle** switches a signal between two values. Values are numbers or value-table names.
+- Nothing sends until **Arm Controls** in the toolbar; a red bar says which buses frames go out on. Closing the
+  window, Edit Layout, Pause, reviewing a log, opening another dashboard, changing a control or a bus that can't
+  send any more (disconnected, listen-only) disarm them; a held button lets go first.
+- Each frame takes its ID, length and CAN FD from the DBC, and the message's other signals keep the bytes of the
+  last frame of that message seen on that bus (else the DBC's start values, or 0).
+- Asks before sending unless turned off per control; at most 10 frames a second per control and 50 for the
+  dashboard; every frame sent, and arming and disarming, goes into the event log.
+- **Checked:** `TestDashboard` 140 tests under AddressSanitizer and UBSan, in the `savvycan-test:qt6.10` image.
+  Not yet tried on a bus.
+
+### 2026-12-06: Deleting DBC signals and messages (`dbc-handler-delete-fix`)
+
+- Deleting a signal or a message in the DBC editor released it with `free()` although it was made with `new`, so
+  its destructor never ran (AddressSanitizer: alloc-dealloc-mismatch). They're deleted now; a deleted message takes
+  its signals with it.
+- A deleted signal leaves nothing pointing at it: it leaves its multiplexor's list, the signals it multiplexed
+  become plain signals, and the message forgets it as its multiplexor. Decoding and saving check for a missing
+  multiplexor instead of following a null pointer.
+- **Checked:** `TestDbcEncode` gains a test that fails under AddressSanitizer on the old code. Not fixed here: a
+  graph or search window that uses a signal deleted in the editor still holds a pointer to it.
+
+### 2026-12-06: DBC signal encoder, and three decoding fixes (`dbc-signal-encoder`, dashboard phase 7a)
+
+- `dbc/dbc_encode.*` writes a value into a frame's payload for a DBC signal: both byte orders, signed, unsigned
+  and float, factor and offset, value names, multiplexors set to select the signal, other bits left alone. Values
+  the signal can't hold are refused with a reason. Nothing uses it to send yet: it's the base for the dashboard's
+  controls (7b, 7c).
+- **Fixed:** float signals in Intel byte order decoded wrongly in graphs, gauges and the dashboard (the frame
+  details already showed them right).
+- **Fixed:** a negative 64-bit signed signal hit undefined behaviour in the decoder.
+- **Fixed:** signal attribute values in a DBC (`BA_ ... SG_ ...`) loaded as 0, and so were saved back as 0.
+- **Checked:** `TestDbcEncode` 17 tests under AddressSanitizer and UBSan, in the `savvycan-test:qt6.10` image,
+  including a round trip over every signal of the example DBCs.
+
+### 2026-12-05: OBD-II Poller clears trouble codes, after asking (`obd2-dtc-clear`, dashboard phase 5f)
+
+- **Clear Codes in ECU...** in the OBD-II Poller's DTCs tab: pick an ECU found, all OBD-II ECUs, or a listed UDS ECU;
+  the dialog says what clearing does (codes, freeze frames, readiness monitors; can't be undone) and only sends
+  Mode 04 or UDS `14 FF FF FF` when you press Clear Codes. Cancel is the default.
+- The ECU's answer is shown under the list (cleared, or refused with the reason), and its codes are read again.
+- The poller's safety list is unchanged: polling, Read DTCs and one-off requests still refuse Mode 04; only the two
+  clear calls the dialog makes can send it.
+- The Dashboard's DTC list has **Clear Codes in ...** in a code's right-click menu, which opens the poller's dialog
+  for that ECU; the dashboard still never sends.
+- **Checked:** `TestObd2Poller` 32, `TestObd2Window` 29 and `TestDashboard` 130 under AddressSanitizer and UBSan, in
+  the `savvycan-test:qt6.10` image. Help pages and roadmaps updated (5e marked merged). Not yet tried on a car.
+
+### 2026-12-05: Dashboard reads J1939 and KWP2000 trouble codes (`dashboard-phase5e-j1939-kwp`, dashboard phase 5e)
+
+- **J1939:** the DTC list reads DM1 (active) and DM2 (previously active) broadcasts from any ECU, single frames and
+  multi-packet messages (BAM and RTS/CTS), shown as `SPN 110 FMI 0` with the lamps and occurrence count. The ECU is
+  its source address. Active codes grey out when that ECU's DM1 stops for 3 s. DTC Settings can turn it off.
+- **KWP2000:** replies to ReadDTCsByStatus (`18`) on the usual reply IDs, with the status in words.
+- **Codes from** in the list's Properties can pick KWP2000 or J1939; trigger patterns and the descriptions CSV take
+  `SPN 110 FMI 0` and `SPN 110`.
+- **Checked:** `TestDashboard` 129 tests under AddressSanitizer and UBSan, in the `savvycan-test:qt6.10` image.
+  Help page and roadmap updated (6c marked merged). Not yet tried with a live bus.
+
+### 2026-12-05: Dashboard labels, sparklines, needles and compass (`dashboard-phase6c-polish`, dashboard phase 6c)
+
+- **Label:** text with no signal for headings and notes, with size (or fitted), alignment and colour.
+- **Sparkline:** a Value can draw a small line of the last N seconds under the number.
+- **Several needles:** a gauge shows up to three signals on one dial (actual and target), each needle its own
+  colour, with a legend; drop signals on a gauge to add needles.
+- **Compass:** a dial that wraps at 360° for a heading or steering angle; the needle takes the short way round.
+- **Checked:** `TestDashboard` 125 tests under AddressSanitizer and UBSan, in the `savvycan-test:qt6.10` image.
+  Help page and roadmap updated (6b marked merged). Not yet tried with a live bus.
+
+### 2026-12-05: Dashboard analysis widgets (`dashboard-phase6b-analysis`, dashboard phase 6b)
+
+- **Cell Grid:** many alike signals (cell voltages, temperatures) as small bars, added by a pattern such as
+  `Cell_V_*` or `BMS_Cells.*` and sorted by the number in their names. A header gives min and max (with their
+  cells, outlined blue and red), average and spread; zones colour the bars.
+- **XY Plot:** one signal against another as a trail of the last N seconds that fades with age, the newest point
+  marked; fitted or fixed X and Y ranges.
+- **State Timeline:** value-table signals as coloured, labelled bands over time, a row each; a click reviews that
+  moment.
+- **Histogram:** how often a signal had each value over its window, with fitted or fixed-width bins and the current
+  value marked.
+- **Checked:** `TestDashboard` 119 tests under AddressSanitizer and UBSan, in the `savvycan-test:qt6.10` image.
+  Help page and roadmap updated. Not yet tried with a live bus.
+
+### 2026-12-05: Dashboard reverse-engineering widgets (`dashboard-phase6a-re`, dashboard phase 6a)
+
+- **Raw Message:** a message's bytes as a bit grid (up to 64 bytes for CAN FD) or hex. Changed bits light up and
+  fade, and a loaded DBC's signals are drawn over the bits with their names. Works on IDs no DBC has.
+- **Message Rate:** frames per second, period, jitter and longest gap over a window; **MISSING** in red when no
+  frame comes for N periods while the bus carries on.
+- **Bit Flags:** a signal's bits, or several signals, as labelled lamps (value-table names, or typed).
+- A message picker (DBC messages and every ID seen, or a typed ID), Properties rows for each, and a trigger
+  condition **a message goes missing** that flashes the widgets showing it. The hub follows raw messages through
+  live frames, reloads and log review the same way.
+- **Checked:** `TestDashboard` 110 tests under AddressSanitizer and UBSan, in the `savvycan-test:qt6.10` image.
+  Help page and roadmap updated. Not yet tried with a live bus.
+
+### 2026-12-05: OBD-II Poller reads UDS trouble codes (`obd2-uds-dtcs`, dashboard phase 5d)
+
+- **UDS ECUs** in the OBD-II Poller's DTCs tab: name, request ID and reply ID (hex, 11 or 29-bit). Their codes
+  are read with ReadDTCInformation by status mask (19 02, mask FF by default) along with the OBD-II ECUs', once
+  or while polling, and join the same list with their failure type (P0301-1C) and status in words. An ECU
+  that refuses is named and not asked again; rows that can't be used are named. Poll sets keep the list.
+- The safety rule gains exactly one UDS request, `19 02 <mask>`, sent only to a listed ECU at its own request
+  ID. Clearing (Mode 04, UDS 14) and everything else UDS are still refused.
+- Normal addressing only: extended addressing (BMW) needs the ISO-TP handler to send the address byte, a
+  follow-up.
+- **Checked:** `TestObd2Poller` 31 and `TestObd2Window` 28 tests under AddressSanitizer and UBSan, in the
+  `savvycan-test:qt6.10` image. Help page and both roadmaps updated. Not yet tried on a car.
+
+### 2026-12-05: OBD-II Poller reads trouble codes (`obd2-dtc-polling`, dashboard phase 5c)
+
+- The poller's read-only list gains **Mode 03, 07 and 0A** (stored, pending and permanent DTCs). Mode 04
+  (clear DTCs) and every writing or control service are still refused.
+- A **DTCs** tab in Send Frames > OBD-II Poller: **Read DTCs Now**, or **Read DTCs while polling** every N
+  seconds (5 by default). Codes are asked of each ECU found, one at a time (replies of several frames work);
+  each row shows the ECU, code, kind, whether it's still present, times seen, and first and last seen. A mode
+  an ECU refuses is named and not asked again. Clear List empties the list only. Poll sets keep the setting.
+- The replies are in the capture, so the dashboard's DTC List and DTC triggers see them too.
+- **Checked:** `TestObd2Poller` 29 and `TestObd2Window` 27 tests under AddressSanitizer and UBSan, and every
+  unit test program, in the `savvycan-test:qt6.10` image. Help pages and both roadmaps updated. Not yet
+  tried on a car.
+
+### 2026-12-04: signal dashboard, phase 5b (`dashboard-phase5b-triggers`)
+
+- **Triggers...** in the dashboard toolbar (and Dashboard > Triggers...): when a formula over DBC signals
+  becomes true (`Pack_Temp > 55`), or a DTC appears (`P03*`, optionally only new codes), after an optional hold
+  time and with an optional wait before acting again, the dashboard can show an alert banner (info, warning,
+  alarm; a sound if wanted; until acknowledged or for N seconds), flash the widgets showing those signals, add
+  a log marker, switch to a page, write a CSV snapshot of every signal, and start or stop continuous logging.
+  Triggers act only on frames as they arrive, never on loading or reviewing a log.
+- **Find in Log** in the Triggers dialog lists every time a trigger would have acted in the loaded frames;
+  double-click one to see that moment.
+- **Event Log** under Add: triggers acting and DTCs appearing and going, newest first; click one to review it.
+- MainWindow can start continuous logging to a given file (never overwriting) and stop it without the notes
+  dialog, for triggers; `FrameFileIO::openContinuousNative(path)` opens a log without the file dialog.
+- **Checked:** `TestDashboard` now has 98 tests, under AddressSanitizer and UBSan, in the
+  `savvycan-test:qt6.10` image. Help page updated. Not yet tried on Windows or with a live bus.
+
+### 2026-12-04: signal dashboard, phase 5a (`dashboard-phase5a-dtc`)
+
+- **DTC List** under Add: the diagnostic trouble codes the ECUs report, read from the replies to requests
+  something else sends (the OBD-II Poller, the UDS Scanner, a tester); the dashboard never sends. OBD-II Mode
+  03/07/0A replies (`P0301`) and UDS `19 02` replies (`P0301-1C`, with the status in words), including replies
+  of several frames. Each row: code, description, ECU, kind or status, times seen, last seen; present codes
+  first, new ones marked, cleared ones greyed. Click a row to review the log where the code first appeared.
+  Works live, on loaded logs and at the review cursor.
+- **Options > DTC Settings**: the reply IDs read (`0x7E8`-`0x7EF` and `0x18DAF1xx` by default, plus more
+  IDs or ranges with optional extended addressing) and a CSV of code descriptions, saved in the `.sdash` file.
+- `bus_protocols/dtc_decode.*` decodes the codes with no GUI, for the OBD-II Poller to use later.
+- **Checked:** `TestDashboard` now has 91 tests, under AddressSanitizer and UBSan, in the
+  `savvycan-test:qt6.10` image. Help page updated. Not yet tried with real DTC replies or on Windows.
+
+### 2026-11-29: signal dashboard, phase 4 (`dashboard-phase4`)
+
+- **Dashboard menu** on the main window, in place of RE Tools > Dashboard: Show Dashboard, New Dashboard, Open
+  Dashboard..., Derived Signals....
+- **Derived signals** (toolbar Derived...): a name, a formula over DBC signals (`Pack_V * Pack_I / 1000`), a unit
+  and an optional range. Arithmetic, comparisons, logic, bit operations and common functions; Insert Signal picks
+  a signal exactly. They show in the Signals panel and work in every widget, and are saved in the `.sdash` file.
+- **Log review**: double-click a frame in the frame list (or click in a graph window) and the dashboard shows every
+  signal's value at that moment, with graphs centred on it; click a dashboard graph to move, and the frame list
+  follows. New frames or Live go back to the newest values. Options > Follow the Time Cursor.
+- **Fast updates** (Options, off by default): values update as frames arrive, about 50 times a second.
+- **Statistic** (min, average, max over the last N seconds) and **Table** (many signals as rows) widgets.
+- **Checked:** `TestDashboard` now has 84 tests, under AddressSanitizer and UBSan, in the `savvycan-test:qt6.10`
+  image. Help page updated. Not yet tried on Windows or with a live bus.
+
+### 2026-11-29: signal dashboard, phase 3 (`dashboard-phase3-layout`)
+
+- **Graph** widget under Add: one or more signals over the last N seconds (30 by default), ending at the newest
+  frame, with each signal's current value in the legend and an auto-fitting or fixed vertical axis. Works the same
+  live and on a loaded log, whose history is filled in from the frame list.
+- **Pages** as tabs: add (+), rename (double-click), reorder (drag), delete (right-click; never the last). All pages
+  are saved in the `.sdash` file.
+- **Edit Layout** (Ctrl+E): drag widgets to move them and drag their corner grip to resize them, snapping to the
+  grid and never overlapping. Outside edit mode nothing moves.
+- **Signals panel** (toolbar Signals): the loaded DBCs' signals with search; drag one or more onto the page for
+  values, or onto a graph to add lines. Double-click adds a value.
+- **Full Screen** (F11; Esc leaves it).
+- **Checked:** `TestDashboard` now has 70 tests, under AddressSanitizer and UBSan, including real mouse drags in
+  edit mode; the CMake app builds, in the `savvycan-test:qt6.10` image. The unit tests now build QCustomPlot.
+  Help page updated.
+
+### 2026-11-29: signal dashboard, phase 2 (`dashboard-phase2-widgets`)
+
+- **New widgets** under the toolbar's Add menu: **Gauge** (dial with ticks, zone bands, needle and the value under
+  it; sweep from 90° to 330°), **Bar** (horizontal or vertical; fills from zero when the range spans it) and
+  **Indicator** (a lamp, for switches, states and warnings).
+- **Colour zones** for every widget type: the value, needle, bar fill or lamp takes the colour of the zone the value
+  is in. An indicator without zones lights whenever the value isn't 0.
+- **Range** of gauges and bars: set in Properties, or from the DBC; DBCs that leave it at `[0|0]` get the range
+  the signal's bits can hold.
+- Needles and bars **slide** to new values (can be turned off); the number always shows the value as it is.
+- **Properties** shows only the settings for the widget's type and can change the type in place. Right-click >
+  **Duplicate** adds a copy in the first free space.
+- **Checked:** `TestDashboard` now has 56 tests, under AddressSanitizer and UBSan, and the CMake app builds, in
+  the `savvycan-test:qt6.10` image. The help page covers the new widgets and zones.
+
+### 2026-11-29: signal dashboard, phase 1 (`dashboard-phase1`)
+
+A new window, **RE Tools > Dashboard**, for watching DBC signals as large numbers instead of rows in the Signal
+Viewer. The plan for all four phases is in `docs/dashboard-roadmap.md`.
+
+- **Values:** Add Value... picks a signal from the loaded DBC files (with a search box) and places it on a
+  12-column grid that scales with the window. Value-table signals show the value's name; decimals come from the
+  DBC scale unless set. Properties set the title, bus, decimals, unit, stale timeout and place.
+- **Stale and missing:** a value turns grey when its signal stops while other traffic carries on, or when a live
+  bus goes quiet. A signal not in any loaded DBC shows "not found", and the status line names missing DBC files.
+- **Safe with DBC changes:** signals are stored and looked up by name at the start of every batch of frames, never
+  kept as pointers, so removing, reloading or editing a DBC while the dashboard is open is safe.
+- **Files:** `.sdash` (JSON, format version 1); the last one reopens at start, and quitting with unsaved changes
+  asks first. Fields this version doesn't know are written back unchanged.
+- **Reads** the frame list (live capture, loaded logs, playback; the filtered list when the preference says so).
+  Hidden or paused, it decodes nothing and catches up from the newest frames when shown again.
+- **Checked:** `TestDashboard` (37 tests) under AddressSanitizer and UBSan, and the CMake app build, in the
+  `savvycan-test:qt6.10` image. Help page `help/dashboard.md` (F1).
 
 ### 2026-10-29: every window fits small screens (`fix-window-sizing`)
 

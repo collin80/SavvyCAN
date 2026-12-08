@@ -79,6 +79,8 @@ qt_add_executable(SavvyCAN WIN32 MACOSX_BUNDLE
     connections/serialbusconnection.cpp connections/serialbusconnection.h
     connections/socketcand.cpp connections/socketcand.h
     dbc/dbc_classes.cpp dbc/dbc_classes.h
+    dbc/dbc_encode.cpp dbc/dbc_encode.h
+    dbc/signalvaluesdialog.cpp dbc/signalvaluesdialog.h
     dbc/dbchandler.cpp dbc/dbchandler.h
     dbc/dbcloadsavewindow.cpp dbc/dbcloadsavewindow.h
     dbc/dbcmaineditor.cpp dbc/dbcmaineditor.h
@@ -154,6 +156,9 @@ qt_add_executable(SavvyCAN WIN32 MACOSX_BUNDLE
     re/dbccomparatorwindow.cpp re/dbccomparatorwindow.h
     re/discretestatewindow.cpp re/discretestatewindow.h
     re/filecomparatorwindow.cpp re/filecomparatorwindow.h
+    re/flexrayscheduleanalysis.cpp re/flexrayscheduleanalysis.h
+    re/flexrayschedulewindow.cpp re/flexrayschedulewindow.h
+    re/flexrayslotcyclemodel.cpp re/flexrayslotcyclemodel.h
     re/flowviewwindow.cpp re/flowviewwindow.h
     re/frameinfowindow.cpp re/frameinfowindow.h
     re/fuzzingwindow.cpp re/fuzzingwindow.h
@@ -169,6 +174,36 @@ qt_add_executable(SavvyCAN WIN32 MACOSX_BUNDLE
     re/temporalgraphwindow.cpp re/temporalgraphwindow.h
     re/udsscanwindow.cpp re/udsscanwindow.h
     re/obd2window.cpp re/obd2window.h
+    dashboard/dashboardcanvas.cpp dashboard/dashboardcanvas.h
+    dashboard/dashboardwindow.cpp dashboard/dashboardwindow.h
+    dashboard/dashdtc.cpp dashboard/dashdtc.h
+    dashboard/dashevents.cpp dashboard/dashevents.h
+    dashboard/dashsender.cpp dashboard/dashsender.h
+    dashboard/dashcontrols.cpp dashboard/dashcontrols.h
+    dashboard/dashtriggerdialog.cpp dashboard/dashtriggerdialog.h
+    dashboard/dtctracker.cpp dashboard/dtctracker.h
+    dashboard/pollerlink.h
+    bus_protocols/dtc_decode.cpp bus_protocols/dtc_decode.h
+    bus_protocols/obd2_pollset.cpp bus_protocols/obd2_pollset.h
+    dashboard/dashexpr.cpp dashboard/dashexpr.h
+    dashboard/dashgauges.cpp dashboard/dashgauges.h
+    dashboard/dashgraph.cpp dashboard/dashgraph.h
+    dashboard/dashlayout.cpp dashboard/dashlayout.h
+    dashboard/dashpanels.cpp dashboard/dashpanels.h
+    dashboard/dashre.cpp dashboard/dashre.h
+    dashboard/dashanalysis.cpp dashboard/dashanalysis.h
+    dashboard/dashextras.cpp dashboard/dashextras.h
+    dashboard/messagepickerdialog.cpp dashboard/messagepickerdialog.h
+    dashboard/dashwidget.cpp dashboard/dashwidget.h
+    dashboard/dashwidgetdialog.cpp dashboard/dashwidgetdialog.h
+    dashboard/deriveddialog.cpp dashboard/deriveddialog.h
+    dashboard/dashimport.cpp dashboard/dashimport.h
+    dashboard/pastelayoutdialog.cpp dashboard/pastelayoutdialog.h
+    dashboard/pollsetdialog.cpp dashboard/pollsetdialog.h
+    dashboard/dashpollset.cpp dashboard/dashpollset.h
+    dashboard/signalhub.cpp dashboard/signalhub.h
+    dashboard/signalpickerdialog.cpp dashboard/signalpickerdialog.h
+    dashboard/signalref.cpp dashboard/signalref.h
     scriptcontainer.cpp scriptcontainer.h
     scriptingwindow.cpp scriptingwindow.h
     signalviewerwindow.cpp signalviewerwindow.h
@@ -180,7 +215,7 @@ qt_add_executable(SavvyCAN WIN32 MACOSX_BUNDLE
     utils/HexSpinBox.h
     utils/lfqueue.h
     images.qrc icons.qrc
-    ui/bisectwindow.ui ui/canbridgewindow.ui ui/candatagrid.ui ui/connectionwindow.ui ui/dbccomparatorwindow.ui ui/dbcloadsavewindow.ui ui/dbcmaineditor.ui ui/dbcmessageeditor.ui ui/dbcnodeduplicateeditor.ui ui/dbcnodeeditor.ui ui/dbcnoderebaseeditor.ui ui/dbcsignaleditor.ui ui/discretestatewindow.ui ui/filecomparatorwindow.ui ui/udsfirmwareuploaderwindow.ui ui/flowviewwindow.ui ui/frameinfowindow.ui ui/frameplaybackwindow.ui ui/framesenderwindow.ui ui/fuzzingwindow.ui ui/graphingwindow.ui ui/helpwindow.ui ui/isotp_interpreterwindow.ui ui/mainsettingsdialog.ui ui/mainwindow.ui ui/motorcontrollerconfigwindow.ui ui/newconnectiondialog.ui ui/newgraphdialog.ui ui/rangestatewindow.ui ui/scriptingwindow.ui ui/searchwindow.ui ui/signalviewerwindow.ui ui/snifferwindow.ui ui/temporalgraphwindow.ui ui/udsscanwindow.ui
+    ui/bisectwindow.ui ui/canbridgewindow.ui ui/candatagrid.ui ui/connectionwindow.ui ui/dbccomparatorwindow.ui ui/dbcloadsavewindow.ui ui/dbcmaineditor.ui ui/dbcmessageeditor.ui ui/dbcnodeduplicateeditor.ui ui/dbcnodeeditor.ui ui/dbcnoderebaseeditor.ui ui/dbcsignaleditor.ui ui/discretestatewindow.ui ui/filecomparatorwindow.ui ui/flexrayschedulewindow.ui ui/udsfirmwareuploaderwindow.ui ui/flowviewwindow.ui ui/frameinfowindow.ui ui/frameplaybackwindow.ui ui/framesenderwindow.ui ui/fuzzingwindow.ui ui/graphingwindow.ui ui/helpwindow.ui ui/isotp_interpreterwindow.ui ui/mainsettingsdialog.ui ui/mainwindow.ui ui/motorcontrollerconfigwindow.ui ui/newconnectiondialog.ui ui/newgraphdialog.ui ui/rangestatewindow.ui ui/scriptingwindow.ui ui/searchwindow.ui ui/signalviewerwindow.ui ui/snifferwindow.ui ui/temporalgraphwindow.ui ui/udsscanwindow.ui
 )
 
 get_filename_component(QT_TRANSLATIONS_DIR "${QT6_INSTALL_TRANSLATIONS}"
@@ -278,6 +313,37 @@ endif()
 if(WIN32)
     set_target_properties(SavvyCAN PROPERTIES WIN32_EXECUTABLE TRUE)
     target_sources(SavvyCAN PRIVATE icons/SavvyIcon.rc)
+
+    # gs_usb (candleLight) backend — Windows only. Ports collin80/SavvyCAN#835 by BennyEvans.
+    # Build the LGPLv3 candle_api WinUSB driver from vendored source (libs/candle_api/src)
+    # as a shared library and dynamically link SavvyCAN against it (GPLv3 + LGPL DLL is
+    # license-compatible). candle_api depends only on Windows SDK libs (SetupApi/winusb/Ole32).
+    # See libs/candle_api/README.md.
+    add_library(candle_api SHARED
+        libs/candle_api/src/candle.c
+        libs/candle_api/src/candle_ctrl_req.c
+    )
+    target_compile_definitions(candle_api PRIVATE
+        CANDLE_API_LIBRARY UNICODE NTDDI_VERSION=NTDDI_VISTA _WIN32_WINNT=_WIN32_WINNT_VISTA
+    )
+    set_target_properties(candle_api PROPERTIES PREFIX "" AUTOMOC OFF AUTOUIC OFF AUTORCC OFF)
+    target_link_libraries(candle_api PRIVATE SetupApi winusb Ole32)
+
+    target_sources(SavvyCAN PRIVATE
+        connections/gs_usb_driver/gs_usb.cpp connections/gs_usb_driver/gs_usb.h
+        connections/gs_usb_driver/gs_usb_reader.cpp connections/gs_usb_driver/gs_usb_reader.h
+        connections/gs_usb_driver/gs_usb_definitions.h
+        connections/gs_usb_driver/gs_usb_functions.h
+    )
+    target_compile_definitions(SavvyCAN PRIVATE GS_USB_DRIVER_ENABLED)
+    target_link_libraries(SavvyCAN PRIVATE candle_api)
+
+    # Put candle_api.dll next to SavvyCAN.exe so it is found at run time and by packaging.
+    add_custom_command(TARGET SavvyCAN POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            $<TARGET_FILE:candle_api> $<TARGET_FILE_DIR:SavvyCAN>
+        VERBATIM
+    )
 endif()
 
 if(UNIX AND NOT APPLE)

@@ -20,6 +20,14 @@ devices will present as serial ports on the connected PC. To connect to a dongle
 You can also connect to some GVRET devices over the network (A0, EVTV ESP32Due). These devices broadcast their address. Once you've selected "Network Connection (GVRET)" you should see a list of IP addresses that appear to have GVRET devices on them. You can also manually enter the proper IP address but if the device did not automatically register itself it is unlikely to work with a manual entry either.
 
 
+Timestamps: a GVRET device stamps each frame with its own microsecond clock, and SavvyCAN puts that on the same clock as the frames it sends. The device's timing is kept, with three things taken care of:
+* the device's clock wraps every 71.6 minutes, and long captures carry on through it;
+* a frame with a garbled timestamp (as a misread serial stream can give) is stamped with the time it came in;
+* if the device's clock jumps, or the device starts again, SavvyCAN notices within half a second and follows it. Until then, frames are stamped with the time they came in.
+
+SavvyCAN asks the device for its time once, when it connects, and takes only the reply that comes within 2 seconds. The GVRET protocol has no framing, so after a garbled stretch of the serial stream, frame data can read like a time reply; that's ignored rather than taken as the device's time.
+
+
 Connecting to QT SerialBus Compatible Devices
 =============================================
 
@@ -57,6 +65,16 @@ Captured frames go to bus 0 (FR1) and bus 1 (FR2) of the connection and show "F"
 Timestamps: with firmware that supports record format 2 (see the pico-flexray README), SavvyCAN asks for it when it connects, and each frame is stamped with the board's own microsecond clock at the end of the frame, mapped onto SavvyCAN's clock. Frame-to-frame timing is then the board's, good enough to see the slot schedule. With stock firmware, frames are stamped by the PC when each USB transfer arrives, so frames that arrive together share a timestamp. The debug console says which one you have.
 
 FlexRay frames are saved in SavvyCAN's native CSV format with "FR" in the flags column after the data. The Frame Info window's per-byte statistics cover the first 8 bytes and Flow View shows the first 64 bytes of longer frames.
+
+Connecting to gs_usb (candleLight) devices
+==========================================
+
+On Windows, SavvyCAN can connect to **gs_usb / candleLight** devices — CANable, CANtact, CAN Bus Debugger and similar — over their native USB protocol (no serial/slcan layer). They are detected automatically (they appear in the "Detected devices" list), or you can pick "gs_usb (candleLight: CANable, CANtact, ...)" under Manual setup. The Port list shows the connected gs_usb devices and the CAN speed list is read from each device's own supported bit-timings (e.g. "500000 (SP: 87.6%)").
+
+- **Windows only:** the backend links the LGPL `candle_api.dll`, which is shipped next to `SavvyCAN.exe`. The gs_usb option is hidden on other platforms (on Linux, gs_usb is a SocketCAN kernel driver — use "QT SerialBus Devices" there).
+- **Driver:** the device must present the **gs_usb WinUSB interface** (GUID `c15b4308-04d3-11e6-b3ea-6057189e6443`). candleLight firmware installs this automatically. If the device was previously set up with a *generic* WinUSB driver (e.g. via Zadig) it won't be found — reinstall so Windows binds the gs_usb interface, or add that interface GUID to the device.
+- **Speed:** the bit rate is chosen from the device's supported timings at connect time and can be changed later in the connection window's bus settings.
+- Received frames show "C" (classic CAN) in the Type column. Firmware that only advertises classic CAN will reject outgoing frames longer than 8 bytes.
 
 Connecting to Socketcand
 ========================

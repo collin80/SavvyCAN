@@ -1,0 +1,46 @@
+{
+  "format": "savvycan-dashboard",
+  "version": 1,
+  "dbcFiles": ["bench_hvac.dbc"],
+  "pages": [
+    {
+      "name": "Bench",
+      "columns": 12,
+      "widgets": [
+        {"type": "label", "x": 0, "y": 0, "w": 12, "h": 1, "signals": [],
+         "text": "Bench only: these controls send frames once you click Arm Controls", "textColour": "#d03030"},
+
+        {"type": "button", "x": 0, "y": 1, "w": 3, "h": 2, "title": "Recirculate (hold)",
+         "signals": [{"file": "bench_hvac.dbc", "message": "HVAC_Cmd", "signal": "Recirc", "bus": 0}],
+         "pressValue": "1", "releaseValue": "0", "confirm": true},
+
+        {"type": "toggle", "x": 3, "y": 1, "w": 3, "h": 2, "title": "A/C",
+         "signals": [{"file": "bench_hvac.dbc", "message": "HVAC_Cmd", "signal": "AC_On", "bus": 0}],
+         "onValue": "On", "offValue": "Off", "confirm": true},
+
+        {"type": "slider", "x": 6, "y": 1, "w": 4, "h": 2, "title": "Fan speed",
+         "signals": [{"file": "bench_hvac.dbc", "message": "HVAC_Cmd", "signal": "Fan_Speed", "bus": 0}],
+         "min": 0, "max": 7, "step": 1, "sendWhileHeld": false, "confirm": true},
+
+        {"type": "numberbox", "x": 10, "y": 1, "w": 2, "h": 2, "title": "Set temperature",
+         "signals": [{"file": "bench_hvac.dbc", "message": "HVAC_Cmd", "signal": "Temp_Set", "bus": 0}],
+         "min": 16, "max": 28, "step": 0.5, "decimals": 1, "sendWhileHeld": true, "holdRate": 4, "confirm": true},
+
+        {"type": "periodic", "x": 0, "y": 3, "w": 3, "h": 2, "title": "Keep ECU awake",
+         "signals": [
+           {"file": "bench_hvac.dbc", "message": "NM_Wake", "signal": "Wake", "bus": 0},
+           {"file": "bench_hvac.dbc", "message": "NM_Wake", "signal": "Node", "bus": 0}
+         ],
+         "values": ["1", ""], "intervalMs": 200, "confirm": true},
+
+        {"type": "value", "x": 3, "y": 3, "w": 3, "h": 2, "title": "Fan (actual)",
+         "signals": [{"file": "bench_hvac.dbc", "message": "HVAC_Status", "signal": "Fan_Actual"}],
+         "staleMs": 1000},
+
+        {"type": "eventlog", "x": 6, "y": 3, "w": 6, "h": 4, "title": "Frames sent",
+         "signals": [],
+         "triggerEvents": false, "dtcEvents": false, "controlEvents": true}
+      ]
+    }
+  ]
+}

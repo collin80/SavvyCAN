@@ -5,6 +5,7 @@
 #include "can_structs.h"
 #include <QDateTime>
 #include <QFileDialog>
+#include <QDir>
 #include <QFileInfo>
 #include <QtSerialPort/QSerialPortInfo>
 #include "connections/canconmanager.h"
@@ -26,6 +27,7 @@
 #include "mcp/mcpfiles.h"
 #include "mcp/mcpactivitywindow.h"
 #include "mcp/mcptransmit.h"
+#include "dashboard/dashimport.h"
 
 #include <QClipboard>
 #include <QInputDialog>
@@ -154,10 +156,12 @@ MainWindow::MainWindow(QWidget *parent) :
     snifferWindow = nullptr;
     bisectWindow = nullptr;
     signalViewerWindow = nullptr;
+    dashboardWindow = nullptr;
     temporalGraphWindow = nullptr;
     dbcComparatorWindow = nullptr;
     canBridgeWindow = nullptr;
     searchWindow = nullptr;
+    flexRayScheduleWindow = nullptr;
     actNextPreset = nullptr; //made with the Log Notes panel, below
     actUndoMarker = nullptr;
     dbcHandler = DBCHandler::getReference();
@@ -213,9 +217,26 @@ MainWindow::MainWindow(QWidget *parent) :
     connect(ui->actionMotorControlConfig, &QAction::triggered, this, &MainWindow::showMCConfigWindow);
     connect(ui->actionCapture_Bisector, &QAction::triggered, this, &MainWindow::showBisectWindow);
     connect(ui->actionSignal_Viewer, &QAction::triggered, this, &MainWindow::showSignalViewer);
+    connect(ui->actionDashboard, &QAction::triggered, this, &MainWindow::showDashboard);
+    connect(ui->actionDashboard_New, &QAction::triggered, this, [this]() { showDashboard(); dashboardWindow->newDashboard(); });
+    connect(ui->actionDashboard_Open, &QAction::triggered, this, [this]() { showDashboard(); dashboardWindow->openDashboard(); });
+    connect(ui->actionDashboard_Derived, &QAction::triggered, this, [this]() { showDashboard(); dashboardWindow->editDerivedSignals(); });
+    connect(ui->actionDashboard_Triggers, &QAction::triggered, this, [this]() { showDashboard(); dashboardWindow->editTriggers(); });
+    connect(ui->actionDashboard_CopySignals, &QAction::triggered, this, [this]() {
+        if (dashboardWindow)
+        {
+            dashboardWindow->copySignalList(); //with the dashboard's derived signals
+            return;
+        }
+        QApplication::clipboard()->setText(DashAi::signalListText(dbcHandler));
+        statusBar()->showMessage(tr("Signal list copied: paste it into an AI chat, then paste its answer with "
+                                    "Dashboard > Paste Layout..."), 8000);
+    });
+    connect(ui->actionDashboard_Paste, &QAction::triggered, this, [this]() { showDashboard(); dashboardWindow->pasteLayout(); });
     connect(ui->actionSave_Continuous_Logfile, &QAction::triggered, this, &MainWindow::handleContinousLogging);
     connect(ui->actionSave_Continuous_Filtered_Logfile, &QAction::triggered, this, &MainWindow::handleContinousLoggingFiltered);
     connect(ui->actionTemporal_Graph, &QAction::triggered, this, &MainWindow::showTemporalGraphWindow);
+    connect(ui->actionFlexRay_Schedule, &QAction::triggered, this, &MainWindow::showFlexRayScheduleWindow);
     connect(ui->actionCAN_Bridge, &QAction::triggered, this, &MainWindow::showCANBridgeWindow);
     connect(ui->actionFrame_Search, &QAction::triggered, this, &MainWindow::showSearchWindow);
 
@@ -495,8 +516,10 @@ void MainWindow::killEmAll()
     killWindow(udsFirmwareUploaderWindow);
     killWindow(motorctrlConfigWindow);
     killWindow(signalViewerWindow);
+    killWindow(dashboardWindow);
     killWindow(temporalGraphWindow);
     killWindow(canBridgeWindow);
+    killWindow(flexRayScheduleWindow);
 
     //trying to kill this window can cause a fault to happen. It's closed last just in case.
     killWindow(connectionWindow);
@@ -553,6 +576,21 @@ void MainWindow::closeEvent(QCloseEvent *event)
                 event->ignore();
                 return;
             }
+        }
+    }
+
+    if (dashboardWindow && dashboardWindow->isDirty())
+    {
+        QString name = dashboardWindow->fileName().isEmpty() ? tr("The dashboard")
+                                                             : QFileInfo(dashboardWindow->fileName()).fileName();
+        confirmDialog = QMessageBox::question(this, tr("Unsaved Dashboard"),
+                                              tr("%1 has unsaved changes.\nReally close without saving?").arg(name),
+                                              QMessageBox::Yes | QMessageBox::No);
+        if (confirmDialog != QMessageBox::Yes)
+        {
+            event->ignore();
+            raiseChildWindow(dashboardWindow);
+            return;
         }
     }
 
@@ -1950,6 +1988,8 @@ void MainWindow::addFrameToDisplay(CommFrame &frame, bool autoRefresh = false)
 //try to find the relevant frame in the list and focus on it.
 void MainWindow::gotCenterTimeID(uint32_t ID, double timestamp)
 {
+    //a graph or flow window's cursor: the dashboard shows that moment too
+    if (dashboardWindow && sender() != dashboardWindow) dashboardWindow->gotCenterTimeID(ID, timestamp);
     int idx = model->getIndexFromTimeID(ID, timestamp);
     if (idx > -1)
     {
@@ -2678,7 +2718,7 @@ void MainWindow::handleContinousLoggingFiltered()
 }
 
 //Continuous logging stopped: the notes go at the end of the log it wrote, after asking for what was seen
-void MainWindow::finishContinuousLogNotes()
+void MainWindow::finishContinuousLogNotes(bool ask)
 {
     const QString path = FrameFileIO::continuousFileName();
     LogNotes notes = notesForSaving(model->getListReference(), false);
@@ -2690,7 +2730,7 @@ void MainWindow::finishContinuousLogNotes()
     notes.logFile = QFileInfo(path).fileName();
 
     bool withNotes = notes.hasUserFields() || !notes.markers.isEmpty();
-    if (LogNotesDialog::askOnSave())
+    if (ask && LogNotesDialog::askOnSave())
     {
         LogNotesDialog dialog(LogNotesDialog::Finishing, this);
         dialog.setNotes(notes);
@@ -2708,6 +2748,34 @@ void MainWindow::finishContinuousLogNotes()
     logNotes = notes;
     logNotes.logFile.clear();
     updateLogNotesPanel();
+}
+
+bool MainWindow::startContinuousLogging(const QString &path)
+{
+    if (continuousLogging || path.isEmpty()) return false;
+    //never over an earlier log: a trigger can start logging many times in one session
+    QString target = path;
+    const QFileInfo info(path);
+    for (int n = 2; QFileInfo::exists(target); n++)
+        target = info.dir().filePath(QString("%1_%2.%3").arg(info.completeBaseName()).arg(n)
+                                         .arg(info.suffix().isEmpty() ? QString("csv") : info.suffix()));
+    if (!FrameFileIO::openContinuousNative(target)) return false;
+    continuousFrameCount = 0;
+    continuousLoggingUseFilter = false;
+    continuousLogging = true;
+    ui->actionSave_Continuous_Logfile->setText(tr("Cease Continuous Logging"));
+    return true;
+}
+
+void MainWindow::stopContinuousLogging()
+{
+    if (!continuousLogging) return;
+    continuousLogging = false;
+    ui->actionSave_Continuous_Logfile->setText(tr("Start Continuous Logging"));
+    ui->actionSave_Continuous_Filtered_Logfile->setText(tr("Start Continuous Logging (Filtered)"));
+    ui->lblContMsg->setText("");
+    FrameFileIO::closeContinuousNative();
+    finishContinuousLogNotes(false); //a trigger stopped it: no dialog in the middle of a capture
 }
 
 void MainWindow::handleSaveFilteredFile()
@@ -2991,6 +3059,62 @@ void MainWindow::showCANBridgeWindow()
     raiseChildWindow(canBridgeWindow);
 }
 
+void MainWindow::showFlexRayScheduleWindow()
+{
+    if (!flexRayScheduleWindow)
+    {
+        if (!useFiltered)
+            flexRayScheduleWindow = new FlexRayScheduleWindow(model->getListReference());
+        else
+            flexRayScheduleWindow = new FlexRayScheduleWindow(model->getFilteredListReference());
+    }
+    raiseChildWindow(flexRayScheduleWindow);
+}
+
+//Isolate a single frame/slot ID in the main frame list, keeping the filter-list checkboxes and the
+//model's filter state in step (the same plumbing filterSetAll/filterClearAll use). Used by the FlexRay
+//schedule view's click-to-filter.
+void MainWindow::filterMainListToID(int ID)
+{
+    inhibitFilterUpdate = true;
+    for (int i = 0; i < ui->listFilters->count(); i++)
+    {
+        QListWidgetItem *item = ui->listFilters->item(i);
+        const bool match = (FilterUtility::getIdAsInt(item) == ID);
+        item->setCheckState(match ? Qt::Checked : Qt::Unchecked);
+    }
+    inhibitFilterUpdate = false;
+
+    model->setAllFilters(false);
+    model->setFilterState(static_cast<unsigned int>(ID), true);
+    manageRowExpansion();
+}
+
+//Open a graphing window and plot a slot's payload (a plain raw byte-0 graph to start from - the user
+//can refine it in the graph window). Used by the FlexRay schedule view's double-click/graph action.
+void MainWindow::graphFlexRaySlot(int ID, int bus)
+{
+    showGraphingWindow(); //creates a new window and sets lastGraphingWindow
+    if (!lastGraphingWindow) return;
+
+    GraphParams param;
+    param.ID = static_cast<uint32_t>(ID);
+    param.bus = bus;
+    param.startBit = 0;
+    param.numBits = 8;
+    param.intelFormat = false;
+    param.isSigned = false;
+    param.scale = 1.0;
+    param.bias = 0.0;
+    param.stride = 1;
+    param.associatedSignal = nullptr;
+    param.graphName = QStringLiteral("Slot 0x%1 byte0")
+                          .arg(QStringLiteral("%1").arg(ID, 3, 16, QLatin1Char('0')).toUpper());
+    param.lineColor = QColor(31, 119, 180);
+    param.lineWidth = 1;
+    lastGraphingWindow->createGraph(param);
+}
+
 void MainWindow::showSearchWindow()
 {
     if (!searchWindow)
@@ -3115,6 +3239,13 @@ void MainWindow::showUDSScanWindow()
 
 void MainWindow::showObd2Window()
 {
+    obd2WindowCreate();
+    raiseChildWindow(obd2Window);
+    obd2Window->raise();
+}
+
+void MainWindow::obd2WindowCreate()
+{
     if (!obd2Window)
     {
         //The poller runs in a thread of its own and gets its answers straight from the connections' threads
@@ -3157,9 +3288,16 @@ void MainWindow::showObd2Window()
         obd2Window->setGraphOpener([this](int bus, const QList<Obd2Window::GraphSignal> &sigs, QString *error) {
             return graphObd2Signals(bus, sigs, error);
         });
+        //the dashboard follows what the poller does (it reads the UDS ECUs listed here); it never sends
+        connect(obd2Window, &Obd2Window::linkStateChanged, this, &MainWindow::obd2LinkChanged);
+        obd2LinkChanged();
     }
-    raiseChildWindow(obd2Window);
-    obd2Window->raise();
+}
+
+//What the OBD-II Poller is doing, for the dashboard's DTC lists (docs/dashboard-poller-plan.md)
+void MainWindow::obd2LinkChanged()
+{
+    if (dashboardWindow && obd2Window) dashboardWindow->pollerChanged(obd2Window->linkState());
 }
 
 //Loads the DBC file the OBD-II Poller wrote and attaches it to its bus. A copy already loaded from that file is used
@@ -3335,6 +3473,122 @@ void MainWindow::showSignalViewer()
             signalViewerWindow = new SignalViewerWindow(model->getFilteredListReference());
     }
     raiseChildWindow(signalViewerWindow);
+}
+
+void MainWindow::showDashboard()
+{
+    if (!dashboardWindow)
+    {
+        const QVector<CommFrame> *frames = useFiltered ? model->getFilteredListReference() : model->getListReference();
+        dashboardWindow = new DashboardWindow(frames, dbcHandler, CANConManager::getInstance()->getNumBuses());
+        dashboardWindow->setHelpCallback([]() { HelpWindow::getRef()->showHelp("dashboard.md"); });
+        connect(this, &MainWindow::framesUpdated, dashboardWindow, &DashboardWindow::updatedFrames);
+        //fast updates: frames as the connections hand them over, timed like the frame list's
+        connect(CANConManager::getInstance(), &CANConManager::framesReceived, dashboardWindow,
+                [this](CANConnection *, QVector<CommFrame> &frames) {
+                    if (dashboardWindow) dashboardWindow->receivedFrames(frames, model->getTimeOffset());
+                });
+        //log review: the frame list's double-click shows that moment, and a click on a dashboard graph picks the frame
+        connect(this, &MainWindow::sendCenterTimeID, dashboardWindow, &DashboardWindow::gotCenterTimeID);
+        connect(dashboardWindow, &DashboardWindow::sendCenterTimeID, this, &MainWindow::gotCenterTimeID);
+        //trigger actions: a log marker, and starting or stopping the continuous log
+        dashboardWindow->setMarkerCallback([this](qint64 timeUs, const QString &text) { addMarkerAt(timeUs, text, false); });
+        //a DTC list's Clear Codes: the OBD-II Poller asks which ECU and to confirm, and sends it
+        dashboardWindow->setClearCodesCallback([this](int bus, quint32 ecu, bool uds) {
+            showObd2Window();
+            if (obd2Window) obd2Window->askToClear(bus, ecu, uds);
+        });
+        //controls that send frames: through the connection that has the bus, and only to a bus that can send
+        dashboardWindow->setSendCallback([](const CommFrame &frame, QString *error) {
+            if (CANConManager::getInstance()->sendFrame(frame)) return true;
+            if (error) *error = tr("The connection didn't take the frame.");
+            return false;
+        });
+        dashboardWindow->setBusCheck([](int bus) -> QString {
+            int busBase = 0;
+            for (CANConnection *conn : CANConManager::getInstance()->getConnections())
+            {
+                if (bus < busBase + conn->getNumBuses())
+                {
+                    if (conn->getStatus() != CANCon::CONNECTED) return tr("The connection for bus %1 isn't connected.").arg(bus);
+                    CANBus settings;
+                    if (!conn->getBusSettings(bus - busBase, settings)) return tr("Bus %1's settings can't be read.").arg(bus);
+                    if (!settings.isActive()) return tr("Bus %1 is turned off in the connection settings.").arg(bus);
+                    if (settings.isListenOnly()) return tr("Bus %1 is listen-only.").arg(bus);
+                    return QString();
+                }
+                busBase += conn->getNumBuses();
+            }
+            return tr("No connection has bus %1.").arg(bus);
+        });
+        connect(CANConManager::getInstance(), &CANConManager::connectionStatusUpdated, dashboardWindow,
+                &DashboardWindow::connectionsChanged);
+        dashboardWindow->setLoggingCallback([this](bool start, const QString &path) {
+            if (!start)
+            {
+                stopContinuousLogging();
+                return true;
+            }
+            return startContinuousLogging(path);
+        });
+        //a DTC list's Read DTCs: the OBD-II Poller asks (read-only), made if needed; the dashboard never sends
+        PollerLink link;
+        link.readDtcsNow = [this]() {
+            obd2WindowCreate();
+            return obd2Window->readDtcsForDashboard();
+        };
+        link.setDtcPolling = [this](bool on, int seconds, const QString &dashboardPath) {
+            obd2WindowCreate();
+            const QString text = obd2Window->setDtcPollingForDashboard(on, seconds, dashboardPath);
+            //a poll started from the dashboard: the poller window opens behind it, to be seen and stopped there
+            if (on && !obd2Window->isVisible())
+            {
+                obd2Window->show();
+                if (dashboardWindow)
+                {
+                    dashboardWindow->raise();
+                    dashboardWindow->activateWindow();
+                }
+            }
+            return text;
+        };
+        //phase 9c: the dashboard's own poll set. Loading or starting it opens the poller window behind the dashboard.
+        auto showPollerBehind = [this]() {
+            if (obd2Window->isVisible()) return;
+            obd2Window->show();
+            if (dashboardWindow)
+            {
+                dashboardWindow->raise();
+                dashboardWindow->activateWindow();
+            }
+        };
+        link.usePollSet = [this, showPollerBehind](const QJsonObject &obd2, PollerLink::Use use, const QString &path) {
+            obd2WindowCreate();
+            const QString text = obd2Window->usePollSetForDashboard(obd2, use, path);
+            showPollerBehind();
+            return text;
+        };
+        link.stopPolling = [this](const QString &path) {
+            return obd2Window ? obd2Window->stopPollingForDashboard(path) : QString();
+        };
+        link.showPoller = [this]() { showObd2Window(); };
+        link.currentPollSet = [this]() {
+            return obd2Window ? obd2Window->currentPollSet().toJson() : QJsonObject();
+        };
+        link.renameOwner = [this](const QString &from, const QString &to) {
+            if (obd2Window) obd2Window->renamePollOwner(from, to);
+        };
+        //phase 9f: the dashboard's missing OBD DBC, written and loaded by the poller's Make DBC (sends nothing)
+        link.makeDbc = [this](const QString &path, int bus, const QList<quint32> &ecus) {
+            obd2WindowCreate();
+            QString error;
+            if (obd2Window->makeDbc(path, bus, ecus, &error)) return QString();
+            return error.isEmpty() ? tr("The DBC file couldn't be written.") : error;
+        };
+        dashboardWindow->setPollerLink(link);
+        obd2LinkChanged(); //a poller opened before the dashboard
+    }
+    raiseChildWindow(dashboardWindow);
 }
 
 void MainWindow::showConnectionSettingsWindow()

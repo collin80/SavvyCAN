@@ -1,0 +1,100 @@
+{
+  "format": "savvycan-dashboard",
+  "version": 1,
+  "dbcFiles": ["ev_bms.dbc"],
+  "derived": [
+    {
+      "name": "Power",
+      "expression": "Pack_V * Pack_I / 1000",
+      "unit": "kW",
+      "min": -80,
+      "max": 160,
+      "inputs": [
+        {"name": "Pack_V", "file": "ev_bms.dbc", "message": "BMS_Pack", "signal": "Pack_V", "bus": -1},
+        {"name": "Pack_I", "file": "ev_bms.dbc", "message": "BMS_Pack", "signal": "Pack_I", "bus": -1}
+      ]
+    }
+  ],
+  "triggers": [
+    {
+      "name": "Pack over temperature",
+      "condition": "formula",
+      "expression": "Pack_Temp_Max > 55",
+      "inputs": [
+        {"name": "Pack_Temp_Max", "file": "ev_bms.dbc", "message": "BMS_Pack", "signal": "Pack_Temp_Max", "bus": -1}
+      ],
+      "when": "becomes",
+      "holdMs": 2000,
+      "severity": "alarm",
+      "message": "Battery pack above 55 degC",
+      "sound": true,
+      "flash": true
+    }
+  ],
+  "pages": [
+    {
+      "name": "Battery",
+      "columns": 12,
+      "widgets": [
+        {"type": "label", "x": 0, "y": 0, "w": 12, "h": 1, "signals": [],
+         "text": "Battery pack", "align": "left"},
+
+        {"type": "gauge", "x": 0, "y": 1, "w": 3, "h": 3, "title": "Pack voltage",
+         "signals": [{"file": "ev_bms.dbc", "message": "BMS_Pack", "signal": "Pack_V"}],
+         "min": 250, "max": 420, "decimals": 1,
+         "zones": [
+           {"from": 250, "to": 300, "colour": "#d03030"},
+           {"from": 300, "to": 400, "colour": "#2eb84b"},
+           {"from": 400, "to": 420, "colour": "#e0a020"}
+         ]},
+
+        {"type": "gauge", "x": 3, "y": 1, "w": 3, "h": 3, "title": "Pack current",
+         "signals": [{"file": "ev_bms.dbc", "message": "BMS_Pack", "signal": "Pack_I"}],
+         "min": -200, "max": 400, "sweep": 270},
+
+        {"type": "value", "x": 6, "y": 1, "w": 3, "h": 2, "title": "Power",
+         "signals": [{"derived": "Power"}],
+         "decimals": 1, "sparkline": true, "seconds": 60},
+
+        {"type": "bar", "x": 9, "y": 1, "w": 3, "h": 2, "title": "State of charge",
+         "signals": [{"file": "ev_bms.dbc", "message": "BMS_Pack", "signal": "SOC"}],
+         "min": 0, "max": 100, "orientation": "horizontal",
+         "zones": [{"from": 0, "to": 15, "colour": "#d03030"}]},
+
+        {"type": "indicator", "x": 6, "y": 3, "w": 2, "h": 1, "title": "Contactor",
+         "signals": [{"file": "ev_bms.dbc", "message": "BMS_Status", "signal": "Contactor"}],
+         "litColour": "#2eb84b", "showValue": false},
+
+        {"type": "flags", "x": 8, "y": 3, "w": 4, "h": 1, "title": "Faults",
+         "signals": [{"file": "ev_bms.dbc", "message": "BMS_Status", "signal": "Fault_Word"}],
+         "labels": ["Over V", "Under V", "Over T", "Isolation"], "litColour": "#d03030", "columns": 4},
+
+        {"type": "cells", "x": 0, "y": 4, "w": 8, "h": 4, "title": "Cell voltages",
+         "signals": [
+           {"file": "ev_bms.dbc", "message": "BMS_Cells", "signal": "Cell_V_1"},
+           {"file": "ev_bms.dbc", "message": "BMS_Cells", "signal": "Cell_V_2"},
+           {"file": "ev_bms.dbc", "message": "BMS_Cells", "signal": "Cell_V_3"},
+           {"file": "ev_bms.dbc", "message": "BMS_Cells", "signal": "Cell_V_4"}
+         ],
+         "pattern": "Cell_V_*", "min": 2.8, "max": 4.2, "decimals": 3,
+         "zones": [{"from": 4.15, "to": 4.2, "colour": "#d03030"}]},
+
+        {"type": "graph", "x": 8, "y": 4, "w": 4, "h": 4, "title": "Voltage and current",
+         "signals": [
+           {"file": "ev_bms.dbc", "message": "BMS_Pack", "signal": "Pack_V"},
+           {"file": "ev_bms.dbc", "message": "BMS_Pack", "signal": "Pack_I"}
+         ],
+         "seconds": 120},
+
+        {"type": "timeline", "x": 0, "y": 8, "w": 8, "h": 2, "title": "BMS state",
+         "signals": [{"file": "ev_bms.dbc", "message": "BMS_Status", "signal": "BMS_State"}],
+         "seconds": 120},
+
+        {"type": "stats", "x": 8, "y": 8, "w": 4, "h": 2, "title": "Hottest module",
+         "signals": [{"file": "ev_bms.dbc", "message": "BMS_Pack", "signal": "Pack_Temp_Max"}],
+         "seconds": 300,
+         "zones": [{"from": 50, "to": 100, "colour": "#d03030"}]}
+      ]
+    }
+  ]
+}

@@ -103,6 +103,8 @@ SOURCES += main.cpp\
     re/sniffer/snifferwindow.cpp \
     dbc/dbcmessageeditor.cpp \
     dbc/dbc_classes.cpp \
+    dbc/dbc_encode.cpp \
+    dbc/signalvaluesdialog.cpp \
     dbc/dbchandler.cpp \
     dbc/dbcloadsavewindow.cpp \
     dbc/dbcmaineditor.cpp \
@@ -111,6 +113,9 @@ SOURCES += main.cpp\
     dbc/dbcnoderebaseeditor.cpp \
     re/discretestatewindow.cpp \
     re/filecomparatorwindow.cpp \
+    re/flexrayscheduleanalysis.cpp \
+    re/flexrayschedulewindow.cpp \
+    re/flexrayslotcyclemodel.cpp \
     re/flowviewwindow.cpp \
     re/frameinfowindow.cpp \
     re/fuzzingwindow.cpp \
@@ -118,6 +123,35 @@ SOURCES += main.cpp\
     re/rangestatewindow.cpp \
     re/udsscanwindow.cpp \
     re/obd2window.cpp \
+    dashboard/dashboardcanvas.cpp \
+    dashboard/dashboardwindow.cpp \
+    dashboard/dashdtc.cpp \
+    dashboard/dashevents.cpp \
+    dashboard/dashsender.cpp \
+    dashboard/dashcontrols.cpp \
+    dashboard/dashtriggerdialog.cpp \
+    dashboard/dtctracker.cpp \
+    bus_protocols/dtc_decode.cpp \
+    bus_protocols/obd2_pollset.cpp \
+    dashboard/dashexpr.cpp \
+    dashboard/dashgauges.cpp \
+    dashboard/dashgraph.cpp \
+    dashboard/dashlayout.cpp \
+    dashboard/dashpanels.cpp \
+    dashboard/dashre.cpp \
+    dashboard/dashanalysis.cpp \
+    dashboard/dashextras.cpp \
+    dashboard/messagepickerdialog.cpp \
+    dashboard/dashwidget.cpp \
+    dashboard/dashwidgetdialog.cpp \
+    dashboard/deriveddialog.cpp \
+    dashboard/dashimport.cpp \
+    dashboard/pastelayoutdialog.cpp \
+    dashboard/pollsetdialog.cpp \
+    dashboard/dashpollset.cpp \
+    dashboard/signalhub.cpp \
+    dashboard/signalpickerdialog.cpp \
+    dashboard/signalref.cpp \
     connections/canbus.cpp \
     connections/canconnectionmodel.cpp \
     connections/connectionwindow.cpp \
@@ -235,6 +269,8 @@ HEADERS  += mainwindow.h \
     re/sniffer/sniffermodel.h \
     re/sniffer/snifferwindow.h \
     dbc/dbc_classes.h \
+    dbc/dbc_encode.h \
+    dbc/signalvaluesdialog.h \
     dbc/dbchandler.h \
     dbc/dbcloadsavewindow.h \
     dbc/dbcmaineditor.h \
@@ -243,6 +279,9 @@ HEADERS  += mainwindow.h \
     dbc/dbcnodeeditor.h \
     re/discretestatewindow.h \
     re/filecomparatorwindow.h \
+    re/flexrayscheduleanalysis.h \
+    re/flexrayschedulewindow.h \
+    re/flexrayslotcyclemodel.h \
     re/flowviewwindow.h \
     re/frameinfowindow.h \
     re/fuzzingwindow.h \
@@ -250,6 +289,36 @@ HEADERS  += mainwindow.h \
     re/rangestatewindow.h \
     re/udsscanwindow.h \
     re/obd2window.h \
+    dashboard/dashboardcanvas.h \
+    dashboard/dashboardwindow.h \
+    dashboard/dashdtc.h \
+    dashboard/dashevents.h \
+    dashboard/dashsender.h \
+    dashboard/dashcontrols.h \
+    dashboard/dashtriggerdialog.h \
+    dashboard/dtctracker.h \
+    dashboard/pollerlink.h \
+    bus_protocols/dtc_decode.h \
+    bus_protocols/obd2_pollset.h \
+    dashboard/dashexpr.h \
+    dashboard/dashgauges.h \
+    dashboard/dashgraph.h \
+    dashboard/dashlayout.h \
+    dashboard/dashpanels.h \
+    dashboard/dashre.h \
+    dashboard/dashanalysis.h \
+    dashboard/dashextras.h \
+    dashboard/messagepickerdialog.h \
+    dashboard/dashwidget.h \
+    dashboard/dashwidgetdialog.h \
+    dashboard/deriveddialog.h \
+    dashboard/dashimport.h \
+    dashboard/pastelayoutdialog.h \
+    dashboard/pollsetdialog.h \
+    dashboard/dashpollset.h \
+    dashboard/signalhub.h \
+    dashboard/signalpickerdialog.h \
+    dashboard/signalref.h \
     connections/canbus.h \
     connections/canconnectionmodel.h \
     connections/connectionwindow.h \
@@ -293,6 +362,7 @@ FORMS    += ui/candatagrid.ui \
     ui/dbcnodeeditor.ui \
     ui/discretestatewindow.ui \
     ui/filecomparatorwindow.ui \
+    ui/flexrayschedulewindow.ui \
     ui/flowviewwindow.ui \
     ui/frameinfowindow.ui \
     ui/frameplaybackwindow.ui \
@@ -333,6 +403,24 @@ packagesExist(libusb-1.0) {
 
 win32-g++ {
    LIBS += libopengl32
+}
+
+# gs_usb (candleLight) backend — Windows only. Ports collin80/SavvyCAN#835 by BennyEvans.
+# The LGPLv3 candle_api WinUSB driver source (libs/candle_api/src, LICENSE + README in
+# libs/candle_api/) is compiled in here; it depends only on Windows SDK libs. GPLv3 + LGPL
+# is license-compatible. NOTE: the CMake build (used by CI) instead builds candle_api as a
+# separate dynamically-linked DLL — see CMakeLists.txt.
+win32 {
+   DEFINES += GS_USB_DRIVER_ENABLED CANDLE_API_LIBRARY UNICODE NTDDI_VERSION=NTDDI_VISTA _WIN32_WINNT=_WIN32_WINNT_VISTA
+   SOURCES += connections/gs_usb_driver/gs_usb.cpp \
+              connections/gs_usb_driver/gs_usb_reader.cpp \
+              libs/candle_api/src/candle.c \
+              libs/candle_api/src/candle_ctrl_req.c
+   HEADERS += connections/gs_usb_driver/gs_usb.h \
+              connections/gs_usb_driver/gs_usb_reader.h \
+              connections/gs_usb_driver/gs_usb_definitions.h \
+              connections/gs_usb_driver/gs_usb_functions.h
+   LIBS += -lSetupApi -lwinusb -lOle32
 }
 
 unix {

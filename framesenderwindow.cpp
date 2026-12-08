@@ -8,6 +8,8 @@
 #include "helpwindow.h"
 #include "connections/canconmanager.h"
 #include "triggerdialog.h"
+#include "dbc/signalvaluesdialog.h"
+#include <QMessageBox>
 
 //Column order of the tokens in a .fsd file (after the leading enable token). This is the original column
 //order; the FD and BRS columns were added later and are appended at the end so old files still load and
@@ -82,6 +84,8 @@ void FrameSenderWindow::setupGrid()
     ui->tableSender->setColumnWidth(ST_COLS::SENDTAB_COL_MODS, 270);
     ui->tableSender->setColumnWidth(ST_COLS::SENDTAB_COL_COUNT, 80);
     ui->tableSender->setHorizontalHeaderLabels(headers);
+    if (QTableWidgetItem *nameHeader = ui->tableSender->horizontalHeaderItem(ST_COLS::SENDTAB_COL_MSGNAME))
+        nameHeader->setToolTip(tr("The DBC message with this ID. Double-click it to set the data by signal value."));
 }
 
 FrameSenderWindow::~FrameSenderWindow()
@@ -557,6 +561,11 @@ void FrameSenderWindow::loadSenderFile(QString filename)
 
 void FrameSenderWindow::onCellDoubleTap(int row, int column)
 {
+    if (column == ST_COLS::SENDTAB_COL_MSGNAME)
+    {
+        editSignalValues(row);
+        return;
+    }
     if (column == ST_COLS::SENDTAB_COL_TRIGGER)
     {
         if (row == ui->tableSender->rowCount() - 1)
@@ -592,6 +601,29 @@ void FrameSenderWindow::onCellDoubleTap(int row, int column)
         delete td;
         td = nullptr;
     }
+}
+
+void FrameSenderWindow::editSignalValues(int row)
+{
+    if (row < 0 || row >= sendingData.count()) return;
+    const quint32 id = sendingData[row].frameId();
+    DBC_MESSAGE *msg = dbcHandler->findMessage(id);
+    if (!msg)
+    {
+        QMessageBox::information(this, tr("Signal Values"),
+                                 tr("No message in the loaded DBC files has ID 0x%1.").arg(id, 0, 16).toUpper());
+        return;
+    }
+    if (sendingData[row].frameType() == CommFrame::RemoteRequestFrame)
+    {
+        QMessageBox::information(this, tr("Signal Values"), tr("A remote frame carries no data to set."));
+        return;
+    }
+    SignalValuesDialog dialog(msg, sendingData[row].payload(), this);
+    if (dialog.exec() != QDialog::Accepted) return;
+    sendingData[row].setPayload(dialog.payload()); //the encoder grows it to the message's length if shorter
+    fitPayloadToFrameType(row); //classic: max 8, FD: pad to the next valid FD length; updates Len
+    updateGridRow(row);
 }
 
 void FrameSenderWindow::onCellChanged(int row, int col)

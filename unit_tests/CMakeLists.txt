@@ -94,6 +94,8 @@ target_link_libraries(TestObd2Poller
 add_executable(TestObd2Window
     test_obd2_window.cpp
     ../re/obd2window.cpp  # the class under test
+    ../bus_protocols/dtc_decode.cpp
+    ../bus_protocols/obd2_pollset.cpp
     ../bus_protocols/obd2_poller.cpp
     ../bus_protocols/obd2_dbc.cpp
     ../bus_protocols/obd2_pids.cpp
@@ -248,13 +250,52 @@ target_include_directories(TestDbcMessageEditor PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/../dbc
 )
 
-target_link_libraries(TestDbcMessageEditor
+target_link_libraries(TestDbcMessageEditor)
+
+###### FlexRay slot x cycle analysis ######
+add_executable(TestFlexRaySchedule
+    test_flexray_schedule.cpp
+    ../re/flexrayscheduleanalysis.cpp  # the code under test (pure aggregator + P2 analysis, no GUI)
+)
+
+target_include_directories(TestFlexRaySchedule PRIVATE ${SAVVYCAN_INCLUDE_DIRS})
+
+target_link_libraries(TestFlexRaySchedule
+    Qt6::Core
+    Qt6::Test
+    Qt6::SerialBus
+)
+
+###### GVRET timestamps ######
+add_executable(TestGvretClock
+    test_gvret_clock.cpp  # connections/gvretclock.h, header only
+)
+
+target_include_directories(TestGvretClock PRIVATE ${SAVVYCAN_INCLUDE_DIRS})
+
+target_link_libraries(TestGvretClock
+    Qt6::Core
+    Qt6::Test
+)
+
+###### DBC signal encoder ######
+add_executable(TestDbcEncode
+    test_dbc_encode.cpp
+    ../dbc/dbc_encode.cpp  # the code under test
+    ../dbc/signalvaluesdialog.cpp  # the Send Frames window's signal values
+    ../dbc/dbchandler.cpp
+    ../dbc/dbc_classes.cpp
+    ../utility.cpp
+)
+
+target_include_directories(TestDbcEncode PRIVATE ${SAVVYCAN_INCLUDE_DIRS} ${CMAKE_CURRENT_SOURCE_DIR}/../dbc)
+
+target_link_libraries(TestDbcEncode
     Qt6::Core
     Qt6::Test
     Qt6::SerialBus
     Qt6::Widgets
 )
-
 
 ###### theme helpers test ######
 add_executable(TestTheme
@@ -299,7 +340,55 @@ add_executable(TestPlotTheme
 
 target_include_directories(TestPlotTheme PRIVATE ${SAVVYCAN_INCLUDE_DIRS})
 
-target_link_libraries(TestPlotTheme
+target_link_libraries(TestPlotTheme)
+
+###### signal dashboard ######
+set(TEST_SOURCES_DASHBOARD
+    test_dashboard.cpp
+    ../dashboard/dashboardcanvas.cpp  # the code under test
+    ../dashboard/dashboardwindow.cpp
+    ../dashboard/dashdtc.cpp
+    ../dashboard/dashevents.cpp
+    ../dashboard/dashsender.cpp
+    ../dashboard/dashcontrols.cpp
+    ../dashboard/dashtriggerdialog.cpp
+    ../dashboard/dtctracker.cpp
+    ../bus_protocols/dtc_decode.cpp
+    ../dashboard/dashexpr.cpp
+    ../dashboard/dashgauges.cpp
+    ../dashboard/dashgraph.cpp
+    ../dashboard/dashlayout.cpp
+    ../dashboard/dashpanels.cpp
+    ../dashboard/dashre.cpp
+    ../dashboard/dashanalysis.cpp
+    ../dashboard/dashextras.cpp
+    ../dashboard/messagepickerdialog.cpp
+    ../dashboard/dashwidget.cpp
+    ../dashboard/dashwidgetdialog.cpp
+    ../dashboard/deriveddialog.cpp
+    ../dashboard/dashimport.cpp
+    ../dashboard/pastelayoutdialog.cpp
+    ../dashboard/pollsetdialog.cpp
+    ../dashboard/dashpollset.cpp
+    ../bus_protocols/obd2_pollset.cpp
+    ../bus_protocols/obd2_pids.cpp
+    ../dashboard/signalhub.cpp
+    ../dashboard/signalpickerdialog.cpp
+    ../dashboard/signalref.cpp
+    ../dbc/dbchandler.cpp
+    ../dbc/dbc_classes.cpp
+    ../dbc/dbc_encode.cpp
+    ../utility.cpp
+    ../qcustomplot.cpp  # the graph widget draws with it
+)
+
+find_package(Qt6 ${QT_MIN_VERSION} CONFIG REQUIRED COMPONENTS PrintSupport)
+add_executable(TestDashboard ${TEST_SOURCES_DASHBOARD})
+
+target_include_directories(TestDashboard PRIVATE ${SAVVYCAN_INCLUDE_DIRS} ${CMAKE_CURRENT_SOURCE_DIR}/../dbc)
+
+target_link_libraries(TestDashboard
+>>>>>>> df97a2d36ff5a488d545a8ad5cd811b9b8cd9def
     Qt6::Core
     Qt6::Test
     Qt6::SerialBus
@@ -323,3 +412,8 @@ add_test(NAME TestDbcMessageEditor COMMAND TestDbcMessageEditor)
 add_test(NAME TestTheme COMMAND TestTheme)
 add_test(NAME TestJSEdit COMMAND TestJSEdit)
 add_test(NAME TestPlotTheme COMMAND TestPlotTheme)
+add_test(NAME TestDashboard COMMAND TestDashboard)
+add_test(NAME TestFlexRaySchedule COMMAND TestFlexRaySchedule)
+add_test(NAME TestGvretClock COMMAND TestGvretClock)
+add_test(NAME TestDbcEncode COMMAND TestDbcEncode)
+

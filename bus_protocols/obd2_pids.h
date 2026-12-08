@@ -22,7 +22,11 @@ namespace OBD2
     enum Service
     {
         SHOW_CURRENT_DATA = 0x01,
+        SHOW_STORED_DTCS = 0x03,
+        CLEAR_DTCS = 0x04,          //changes what the ECU holds: only Obd2Poller::clearDtcs() sends it
+        SHOW_PENDING_DTCS = 0x07,
         VEHICLE_INFO = 0x09,
+        PERMANENT_DTCS = 0x0A,
         POSITIVE_REPLY_OFFSET = 0x40
     };
 

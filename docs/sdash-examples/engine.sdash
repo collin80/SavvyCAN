@@ -1,0 +1,69 @@
+{
+  "format": "savvycan-dashboard",
+  "version": 1,
+  "dbcFiles": ["engine.dbc"],
+  "dtc": {"obd11Bit": true, "obd29Bit": false, "j1939": false},
+  "triggers": [
+    {
+      "name": "Engine ECU silent",
+      "condition": "missing",
+      "missingMessage": {"id": 256, "bus": -1},
+      "missingPeriods": 5,
+      "severity": "alarm",
+      "showPage": "Faults"
+    }
+  ],
+  "pages": [
+    {
+      "name": "Drive",
+      "columns": 12,
+      "widgets": [
+        {"type": "gauge", "x": 0, "y": 0, "w": 3, "h": 3, "title": "Engine speed",
+         "signals": [{"file": "engine.dbc", "message": "ENGINE", "signal": "RPM"}],
+         "min": 0, "max": 8000, "decimals": 0,
+         "zones": [{"from": 6500, "to": 8000, "colour": "#d03030"}]},
+
+        {"type": "value", "x": 3, "y": 0, "w": 3, "h": 2, "title": "Speed",
+         "signals": [{"file": "engine.dbc", "message": "VEHICLE", "signal": "Speed"}],
+         "decimals": 0, "sparkline": true, "seconds": 30},
+
+        {"type": "indicator", "x": 3, "y": 2, "w": 3, "h": 1, "title": "Coolant",
+         "signals": [{"file": "engine.dbc", "message": "ENGINE", "signal": "Coolant"}],
+         "zones": [
+           {"from": -40, "to": 104, "colour": "#2eb84b"},
+           {"from": 105, "to": 215, "colour": "#d03030"}
+         ]},
+
+        {"type": "bar", "x": 6, "y": 0, "w": 2, "h": 3, "title": "Throttle",
+         "signals": [{"file": "engine.dbc", "message": "ENGINE", "signal": "Throttle"}],
+         "min": 0, "max": 100, "orientation": "vertical", "smooth": true},
+
+        {"type": "compass", "x": 8, "y": 0, "w": 3, "h": 3, "title": "Heading",
+         "signals": [{"file": "engine.dbc", "message": "VEHICLE", "signal": "Heading"}],
+         "compassPoints": true},
+
+        {"type": "histogram", "x": 0, "y": 3, "w": 6, "h": 3, "title": "Where the engine runs",
+         "signals": [{"file": "engine.dbc", "message": "ENGINE", "signal": "RPM"}],
+         "seconds": 120, "binWidth": 250},
+
+        {"type": "timeline", "x": 6, "y": 3, "w": 6, "h": 3, "title": "Gear",
+         "signals": [{"file": "engine.dbc", "message": "ENGINE", "signal": "Gear"}],
+         "seconds": 60}
+      ]
+    },
+    {
+      "name": "Faults",
+      "columns": 12,
+      "widgets": [
+        {"type": "label", "x": 0, "y": 0, "w": 12, "h": 1, "signals": [],
+         "text": "Trouble codes read from the bus (the dashboard only listens)", "align": "left", "textSize": 18},
+
+        {"type": "dtclist", "x": 0, "y": 1, "w": 8, "h": 4, "signals": [],
+         "dtcSource": "obd", "presentOnly": false},
+
+        {"type": "eventlog", "x": 8, "y": 1, "w": 4, "h": 4, "signals": [],
+         "triggerEvents": true, "dtcEvents": true, "controlEvents": false}
+      ]
+    }
+  ]
+}

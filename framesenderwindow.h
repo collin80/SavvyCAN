@@ -87,6 +87,7 @@ private:
     bool rowIsFD(int line);
     void setCheckState(int line, int col, bool checked);
     void fitPayloadToFrameType(int line);
+    void editSignalValues(int row); //double-click on the message name: set the data by signal value
 };
 
 #endif // FRAMESENDERWINDOW_H

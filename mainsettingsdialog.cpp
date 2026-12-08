@@ -106,7 +106,7 @@ MainSettingsDialog::MainSettingsDialog(QWidget *parent) :
     QString decPass = crypto.decryptToString(encPass);
     ui->lineRemotePassword->setText(decPass);
 
-    ui->cbLoadConnections->setChecked(settings.value("Main/SaveRestoreConnections", false).toBool());
+    ui->cbLoadConnections->setChecked(settings.value("Main/SaveRestoreConnections", true).toBool());
 
     ui->spinFontSize->setValue(settings.value("Main/FontSize", ui->cbDisplayHex->font().pointSize()).toUInt());
     ui->cbFontFixedWidth->setChecked(settings.value("Main/FontFixedWidth", false).toBool());
@@ -171,7 +171,7 @@ MainSettingsDialog::MainSettingsDialog(QWidget *parent) :
     if (QSysInfo::WordSize > 32)
     {
         qDebug() << "64 bit OS detected. Requesting a large preallocation";
-        maxFramesDefault = 10000000;
+        maxFramesDefault = 5000000;
     }
     else //if compiling for 32 bit you can't ask for gigabytes of preallocation so tone it down.
     {

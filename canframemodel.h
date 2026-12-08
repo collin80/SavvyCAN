@@ -81,6 +81,7 @@ public:
     void insertFrames(const QVector<CommFrame> &newFrames);
     void sortByColumn(int column);
     int getIndexFromTimeID(unsigned int ID, double timestamp);
+    int64_t getTimeOffset() const { return timeOffset; } //taken off each new frame's timestamp as it's added
     const QVector<CommFrame> *getListReference() const; //thou shalt not modify these frames externally!
     const QVector<CommFrame> *getFilteredListReference() const; //Thus saith the Lord, NO.
     const QMap<int, bool> *getFiltersReference() const; //this neither
@@ -113,6 +114,7 @@ private:
     bool any_busfilters_are_configured(void);
     bool any_dirfilters_are_configured(void);
     bool any_lengthfilters_are_configured(void);
+    void trimToFrameLimit(int incomingCount = 0); //roll capture buffer over at preallocSize; call with 'mutex' held
 
     QVector<CommFrame> frames;
     QVector<CommFrame> filteredFrames;

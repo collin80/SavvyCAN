@@ -460,6 +460,22 @@
     <addaction name="actionSignal_Viewer"/>
     <addaction name="actionTemporal_Graph"/>
     <addaction name="actionFrame_Search"/>
+    <addaction name="actionFlexRay_Schedule"/>
+   </widget>
+   <widget class="QMenu" name="menuDashboard">
+    <property name="title">
+     <string>Dashboard</string>
+    </property>
+    <addaction name="actionDashboard"/>
+    <addaction name="separator"/>
+    <addaction name="actionDashboard_New"/>
+    <addaction name="actionDashboard_Open"/>
+    <addaction name="separator"/>
+    <addaction name="actionDashboard_Derived"/>
+    <addaction name="actionDashboard_Triggers"/>
+    <addaction name="separator"/>
+    <addaction name="actionDashboard_CopySignals"/>
+    <addaction name="actionDashboard_Paste"/>
    </widget>
    <widget class="QMenu" name="menuSend_Frames">
     <property name="title">
@@ -512,6 +528,7 @@
    </widget>
    <addaction name="menuFile"/>
    <addaction name="menu_RE_Tools"/>
+   <addaction name="menuDashboard"/>
    <addaction name="menuSend_Frames"/>
    <addaction name="menuConnection"/>
   </widget>
@@ -699,6 +716,44 @@
     <string>Capture Bisector</string>
    </property>
   </action>
+  <action name="actionDashboard">
+   <property name="text">
+    <string>Show Dashboard</string>
+   </property>
+  </action>
+  <action name="actionDashboard_New">
+   <property name="text">
+    <string>New Dashboard</string>
+   </property>
+  </action>
+  <action name="actionDashboard_Open">
+   <property name="text">
+    <string>Open Dashboard...</string>
+   </property>
+  </action>
+  <action name="actionDashboard_Triggers">
+   <property name="text">
+    <string>Triggers...</string>
+   </property>
+  </action>
+  <action name="actionDashboard_Derived">
+   <property name="text">
+    <string>Derived Signals...</string>
+   </property>
+  </action>
+  <action name="actionDashboard_CopySignals">
+   <property name="text">
+    <string>Copy Signal List for AI</string>
+   </property>
+   <property name="toolTip">
+    <string>Copy the loaded DBC files' signals, with a pointer to the dashboard layout format, for an AI chat</string>
+   </property>
+  </action>
+  <action name="actionDashboard_Paste">
+   <property name="text">
+    <string>Paste Layout...</string>
+   </property>
+  </action>
   <action name="actionSignal_Viewer">
    <property name="text">
     <string>Signal Viewer</string>
@@ -717,6 +772,14 @@
   <action name="actionTemporal_Graph">
    <property name="text">
     <string>Temporal Graph</string>
+   </property>
+  </action>
+  <action name="actionFlexRay_Schedule">
+   <property name="text">
+    <string>FlexRay Schedule</string>
+   </property>
+   <property name="toolTip">
+    <string>Slot x cycle matrix of FlexRay traffic (the cycle-multiplexed schedule)</string>
    </property>
   </action>
   <action name="actionDBC_Comparison">

@@ -21,6 +21,12 @@ This screen is laid out as a data grid.
   then this line will be active.
 * The second field is "Bus" and sets which bus to use for sending.
 * The third field is "ID" and is the ID to use for sending. It can be specified in hex or decimal formats.
+* "MsgName" shows the DBC message with that ID, when a loaded DBC file has one. **Double-click it to set the
+  data by signal value**: a list of the message's signals with their values in the frame. Type a number (in the
+  signal's unit) or one of its value names for the ones to change; the others keep what the frame has, and the
+  data below the list shows the bytes as they will be. Setting a multiplexed signal also sets its multiplexor.
+  A value the signal can't hold is refused; one outside the DBC's minimum and maximum is written with a warning.
+  OK writes the bytes into the Data field (growing it to the message's length if it was shorter).
 * The fourth field is "Len" and sets the number of data bytes for this frame. Classic CAN frames carry up to
   8 bytes. CAN FD frames carry up to 64; a length that isn't a valid CAN FD size is padded with zeros up to
   the next one (12, 16, 20, 24, 32, 48 or 64).

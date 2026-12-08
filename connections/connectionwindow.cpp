@@ -10,6 +10,9 @@
 #include "connections/canconmanager.h"
 #include "connections/picoflexray.h"
 #include "connections/piflexconfigdialog.h"
+#ifdef GS_USB_DRIVER_ENABLED
+#include "connections/gs_usb_driver/gs_usb.h"
+#endif
 #include "canbus.h"
 #include <QSettings>
 #include <QPushButton>
@@ -50,7 +53,9 @@ ConnectionWindow::ConnectionWindow(QWidget *parent) :
     ui->btnSendText->setEnabled(false);
     ui->lineSend->setEnabled(false);
 
-    if (settings.value("Main/SaveRestoreConnections", false).toBool())
+    /* Default ON: a fresh/unset config saves and restores connections out of the box.
+       An explicit "false" already in a user's ini is still honored (opt-out preserved). */
+    if (settings.value("Main/SaveRestoreConnections", true).toBool())
     {
         /* load connection configuration */
         loadConnections();
@@ -79,18 +84,7 @@ ConnectionWindow::ConnectionWindow(QWidget *parent) :
     connect(ui->tableConnections, &QAbstractItemView::doubleClicked, this, &ConnectionWindow::handleConnDoubleClicked);
 
 
-    ui->cbBusSpeed->addItem("33333");
-    ui->cbBusSpeed->addItem("50000");
-    ui->cbBusSpeed->addItem("83333");
-    ui->cbBusSpeed->addItem("100000");
-    ui->cbBusSpeed->addItem("125000");
-    ui->cbBusSpeed->addItem("250000");
-    ui->cbBusSpeed->addItem("500000");
-    ui->cbBusSpeed->addItem("1000000");
-    //ui->cbBusSpeed->addItem("75000");
-    //ui->cbBusSpeed->addItem("166666");
-    //ui->cbBusSpeed->addItem("233333");
-    //ui->cbBusSpeed->addItem("400000");
+    populateStandardBusSpeeds();
 
     //CAN FD data phase rates (the list used to be empty apart from the bus's current rate)
     ui->cbDataRate->addItem("1000000");
@@ -269,12 +263,17 @@ void ConnectionWindow::consoleEnableChanged(bool checked) {
 
 void ConnectionWindow::handleNewConn()
 {
-    NewConnectionDialog *thisDialog = new NewConnectionDialog(&remoteDeviceIPGVRET, &remoteDeviceKayak);
+#ifdef GS_USB_DRIVER_ENABLED
+    // Enumerate gs_usb (candleLight) devices before opening the dialog so it can list them.
+    GSUSBDevice::getConnectedDevices(remoteDeviceGSUSB);
+#endif
+    NewConnectionDialog *thisDialog = new NewConnectionDialog(&remoteDeviceIPGVRET, &remoteDeviceKayak, &remoteDeviceGSUSB);
     CANCon::type newType;
     QString newPort;
     QString newDriver;
     int newSerialSpeed;
     int newBusSpeed;
+    int newSamplePoint = -1;
     bool newCanFd;
     int newDataRate;
     bool newListenOnly = false;
@@ -288,6 +287,7 @@ void ConnectionWindow::handleNewConn()
         newDriver = thisDialog->getDriverName();
         newSerialSpeed = thisDialog->getSerialSpeed();
         newBusSpeed = thisDialog->getBusSpeed();
+        newSamplePoint = thisDialog->getSamplePoint();
         newCanFd=thisDialog->isCanFd();
         newDataRate = thisDialog->getDataRate();
 
@@ -304,7 +304,7 @@ void ConnectionWindow::handleNewConn()
             newActive = cfg.value("Main/LastSerialBusActive", true).toBool();
         }
 
-        conn = create(newType, newPort, newDriver, newSerialSpeed, newBusSpeed, newCanFd, newDataRate, newListenOnly, newActive);
+        conn = create(newType, newPort, newDriver, newSerialSpeed, newBusSpeed, newCanFd, newDataRate, newListenOnly, newActive, newSamplePoint);
         if (conn)
         {
             connModel->add(conn);
@@ -340,6 +340,7 @@ void ConnectionWindow::handleResetConn()
     QString port, driver;
     CANCon::type type;
     int serSpeed, busSpeed, dataRate;
+    int samplePoint = -1;
     bool canFd;
 
     int selIdx = ui->tableConnections->selectionModel()->currentIndex().row();
@@ -361,6 +362,7 @@ void ConnectionWindow::handleResetConn()
     if (conn_p->getBusSettings(0, bus))
     {
         busSpeed = bus.getSpeed();
+        samplePoint = bus.getSamplePoint();
         canFd = bus.isCanFD();
         dataRate = bus.getDataRate();
         listenOnly = bus.isListenOnly();
@@ -377,7 +379,7 @@ void ConnectionWindow::handleResetConn()
     /* Stop before opening a replacement on the same port. */
     conn_p->stop();
 
-    CANConnection* replacement = create(type, port, driver, serSpeed, busSpeed, canFd, dataRate, listenOnly, active);
+    CANConnection* replacement = create(type, port, driver, serSpeed, busSpeed, canFd, dataRate, listenOnly, active, samplePoint);
     if (replacement) {
         connModel->replace(selIdx, replacement);
         delete conn_p; //replace() no longer deletes the displaced connection; we own it now
@@ -427,7 +429,25 @@ void ConnectionWindow::saveBusSettings()
             return;
         }
 
-        bus.setSpeed(ui->cbBusSpeed->currentText().toInt());
+        if (conn_p->getType() == CANCon::type::GSUSB) {
+#ifdef GS_USB_DRIVER_ENABLED
+            // gs_usb bitrates are device-specific timings; map the selected index back to
+            // bitrate + sample point rather than parsing the display string as an int.
+            GSUSBDevice* device = static_cast<GSUSBDevice*>(conn_p);
+            int currentSpeedIndex = ui->cbBusSpeed->currentIndex();
+            if ((currentSpeedIndex >= 0) && device->isDeviceConnected()) {
+                QList<GSUSB_timing_t> supportedTiming;
+                GSUSBDevice::getSupportedTimings(device->getDeviceHandle(), supportedTiming);
+                if (supportedTiming.length() > currentSpeedIndex) {
+                    const GSUSB_timing_t timing = supportedTiming.at(currentSpeedIndex);
+                    bus.setSpeed((int) timing.bitrate);
+                    bus.setSamplePoint((int) timing.samplePoint);
+                }
+            }
+#endif
+        } else {
+            bus.setSpeed(ui->cbBusSpeed->currentText().toInt());
+        }
         bus.setActive(ui->ckEnable->isChecked());
         bus.setListenOnly(ui->ckListenOnly->isChecked());
         bus.setCanFD(ui->canFDEnable->isChecked());
@@ -445,6 +465,26 @@ void ConnectionWindow::saveBusSettings()
 
         conn_p->setBusSettings(offset, bus);
     }
+}
+
+void ConnectionWindow::populateStandardBusSpeeds()
+{
+    // The standard static CAN bitrate list shared by all non-gs_usb backends. gs_usb clears this
+    // combo and refills it from the device's own supported timings, so it must be rebuilt here
+    // whenever a non-gs_usb bus is shown (otherwise leftover gs_usb "(SP: …)" rows remain).
+    ui->cbBusSpeed->clear();
+    ui->cbBusSpeed->addItem("33333");
+    ui->cbBusSpeed->addItem("50000");
+    ui->cbBusSpeed->addItem("83333");
+    ui->cbBusSpeed->addItem("100000");
+    ui->cbBusSpeed->addItem("125000");
+    ui->cbBusSpeed->addItem("250000");
+    ui->cbBusSpeed->addItem("500000");
+    ui->cbBusSpeed->addItem("1000000");
+    //ui->cbBusSpeed->addItem("75000");
+    //ui->cbBusSpeed->addItem("166666");
+    //ui->cbBusSpeed->addItem("233333");
+    //ui->cbBusSpeed->addItem("400000");
 }
 
 void ConnectionWindow::populateBusDetails(int offset)
@@ -488,17 +528,47 @@ void ConnectionWindow::populateBusDetails(int offset)
         }
 
         bool found = false;
-        for (int i = 0; i < ui->cbBusSpeed->count(); i++)
-        {
-            if (bus.getSpeed() == ui->cbBusSpeed->itemText(i).toInt())
-            {
-                found = true;
-                ui->cbBusSpeed->setCurrentIndex(i);
-                break;
+        if (conn_p->getType() == CANCon::type::GSUSB) {
+#ifdef GS_USB_DRIVER_ENABLED
+            // gs_usb: populate the speed list from the device's supported timings and select
+            // the one matching the current bitrate + sample point. The enable checkbox is N/A.
+            ui->ckEnable->setEnabled(false);
+            ui->cbBusSpeed->clear();
+            GSUSBDevice* device = static_cast<GSUSBDevice*>(conn_p);
+            if (device->isDeviceConnected()) {
+                QList<GSUSB_timing_t> supportedTiming;
+                GSUSBDevice::getSupportedTimings(device->getDeviceHandle(), supportedTiming);
+                int selectionIndex = -1;
+                for (int i = 0; i < supportedTiming.length(); i++) {
+                    const GSUSB_timing_t timing = supportedTiming.at(i);
+                    ui->cbBusSpeed->addItem(GSUSBDevice::timingToString(timing));
+                    if ((selectionIndex < 0) && (bus.getSpeed() == (int) timing.bitrate)
+                        && (bus.getSamplePoint() == (int) timing.samplePoint)) {
+                        selectionIndex = i;
+                    }
+                }
+                if (selectionIndex >= 0) {
+                    ui->cbBusSpeed->setCurrentIndex(selectionIndex);
+                    found = true;
+                }
             }
+#endif
+        } else {
+            ui->ckEnable->setEnabled(true);
+            // Rebuild the standard bitrate list: a previously-shown gs_usb bus may have cleared this
+            // combo and refilled it with device-specific "(SP: …)" rows, which must not leak here.
+            populateStandardBusSpeeds();
+            for (int i = 0; i < ui->cbBusSpeed->count(); i++)
+            {
+                if (bus.getSpeed() == ui->cbBusSpeed->itemText(i).toInt())
+                {
+                    found = true;
+                    ui->cbBusSpeed->setCurrentIndex(i);
+                    break;
+                }
+            }
+            if (!found) ui->cbBusSpeed->addItem(QString::number(bus.getSpeed()));
         }
-
-        if (!found) ui->cbBusSpeed->addItem(QString::number(bus.getSpeed()));
         found = false;
         for (int i = 0; i < ui->cbDataRate->count(); i++)
         {
@@ -588,12 +658,12 @@ void ConnectionWindow::handleSendText() {
     emit sendDebugData(bytes);
 }
 
-CANConnection* ConnectionWindow::create(CANCon::type pTye, QString pPortName, QString pDriver, int pSerialSpeed, int pBusSpeed, bool pCanFd, int pDataRate, bool pListenOnly, bool pActive)
+CANConnection* ConnectionWindow::create(CANCon::type pTye, QString pPortName, QString pDriver, int pSerialSpeed, int pBusSpeed, bool pCanFd, int pDataRate, bool pListenOnly, bool pActive, int pSamplePoint)
 {
     CANConnection* conn_p = nullptr;
 
     /* create connection */
-    conn_p = CanConFactory::create(pTye, pPortName, pDriver, pSerialSpeed, pBusSpeed, pCanFd, pDataRate, pListenOnly, pActive);
+    conn_p = CanConFactory::create(pTye, pPortName, pDriver, pSerialSpeed, pBusSpeed, pCanFd, pDataRate, pListenOnly, pActive, pSamplePoint);
     if(conn_p)
     {
         /* connect signal */
@@ -623,6 +693,7 @@ void ConnectionWindow::loadConnections()
     QVector<int>    DataRates;
     QVector<int>    isCanFds;
     QVector<int>    serialSpeeds;
+    QVector<int>    samplePoints;
     QVector<int>    listenOnlys;
     QVector<int>    actives;
 
@@ -666,6 +737,12 @@ void ConnectionWindow::loadConnections()
     serialSpeeds.reserve(vlist.size());
     for (const QVariant &v : std::as_const(vlist))
         serialSpeeds << v.toInt();
+    vlist.clear();
+
+    vlist = settings.value("connections/samplePoints").toList();
+    samplePoints.reserve(vlist.size());
+    for (const QVariant &v : std::as_const(vlist))
+        samplePoints << v.toInt();
     vlist.clear();
 
     vlist = settings.value("connections/listenOnlys").toList();
@@ -718,6 +795,10 @@ void ConnectionWindow::loadConnections()
         err++;
     }
 
+    /* samplePoints is optional (older sessions / non-gs_usb won't have it); pad with -1 (unset) */
+    while (samplePoints.count() < driverNames.count())
+        samplePoints.append(-1);
+
     /* listenOnlys is optional (older sessions won't have it); pad with zeros if missing */
     while (listenOnlys.count() < driverNames.count())
         listenOnlys.append(0);
@@ -731,7 +812,7 @@ void ConnectionWindow::loadConnections()
 
     for(int i = 0 ; i < portNames.count() ; i++)
     {
-        CANConnection* conn_p = create((CANCon::type)devTypes[i], portNames[i], driverNames[i], serialSpeeds[i], busSpeeds[i], isCanFds[i] ? true : false, DataRates[i], listenOnlys[i] ? true : false, actives[i] ? true : false);
+        CANConnection* conn_p = create((CANCon::type)devTypes[i], portNames[i], driverNames[i], serialSpeeds[i], busSpeeds[i], isCanFds[i] ? true : false, DataRates[i], listenOnlys[i] ? true : false, actives[i] ? true : false, samplePoints[i]);
         /* add connection to model */
         connModel->add(conn_p);
     }
@@ -743,13 +824,25 @@ void ConnectionWindow::loadConnections()
 
 void ConnectionWindow::saveConnections()
 {
+    QSettings settings;
+
+    /* Honor the Settings -> "Save/Restore CAN bus connections" checkbox for SAVING, not
+       just restoring. loadConnections() is already gated on this setting (default off),
+       but saving used to run unconditionally. With restore disabled the connection list
+       was empty at the next shutdown, so QSettings wrote @Invalid() for every key and
+       wiped any previously-saved connections. Gate the save the same way so the checkbox
+       truly controls both save and restore, and an opt-out user's saved set is left intact.
+       Default ON (matches loadConnections): fresh/unset configs persist; explicit false opts out. */
+    if (!settings.value("Main/SaveRestoreConnections", true).toBool())
+        return;
+
     QList<CANConnection*>& conns = CANConManager::getInstance()->getConnections();
 
-    QSettings settings;
     QVector<QString> portNames;
     QVector<QString> driverNames;
     QVector<int> devTypes;
     QVector<int> serialSpeeds;
+    QVector<int> samplePoints;
     QVector<int> busSpeeds;
     QVector<int> DataRates;
     QVector<int> CanFds;
@@ -768,12 +861,14 @@ void ConnectionWindow::saveConnections()
            If the bus is not yet configured (device not connected), store zeros/defaults. */
         if (conn_p->getBusSettings(0, bus)) {
             busSpeeds.append(bus.getSpeed());
+            samplePoints.append(bus.getSamplePoint());
             CanFds.append(bus.isCanFD() ? 1 : 0);
             DataRates.append(bus.getDataRate());
             ListenOnlys.append(bus.isListenOnly() ? 1 : 0);
             Actives.append(bus.isActive() ? 1 : 0);
         } else {
             busSpeeds.append(0);
+            samplePoints.append(-1);
             CanFds.append(0);
             DataRates.append(0);
             ListenOnlys.append(0);
@@ -808,6 +903,12 @@ void ConnectionWindow::saveConnections()
     for (int v : serialSpeeds)
         vlist << v;
     settings.setValue("connections/serialSpeeds", vlist);
+
+    vlist.clear();
+    vlist.reserve(samplePoints.size());
+    for (int v : samplePoints)
+        vlist << v;
+    settings.setValue("connections/samplePoints", vlist);
 
     vlist.clear();
     vlist.reserve(busSpeeds.size());

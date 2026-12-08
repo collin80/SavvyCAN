@@ -5,6 +5,7 @@
 #include <QCheckBox>
 #include <QCloseEvent>
 #include <QComboBox>
+#include <QDialogButtonBox>
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -15,12 +16,15 @@
 #include <QJsonDocument>
 #include <QKeyEvent>
 #include <QLabel>
+#include <QLineEdit>
 #include <QMessageBox>
 #include <QPushButton>
 #include <QSettings>
 #include <QSpinBox>
 #include <QTableWidget>
+#include <QTabWidget>
 #include <QThread>
+#include <QTimer>
 #include <QVBoxLayout>
 #include <algorithm>
 #include <cmath>
@@ -67,6 +71,8 @@ Obd2Window::Obd2Window(Obd2Poller *poller, int numBuses, QWidget *parent)
     connect(poller, &Obd2Poller::pidUnsupported, this, &Obd2Window::pidUnsupported);
     connect(poller, &Obd2Poller::requestTimedOut, this, &Obd2Window::requestTimedOut);
     connect(poller, &Obd2Poller::vehicleInfoRead, this, &Obd2Window::vehicleInfoRead);
+    connect(poller, &Obd2Poller::dtcsRead, this, &Obd2Window::dtcsRead);
+    connect(poller, &Obd2Poller::dtcsCleared, this, &Obd2Window::dtcsCleared);
     connect(poller, &Obd2Poller::stateChanged, this, &Obd2Window::stateUpdated);
 
     state = poller->state();
@@ -108,9 +114,15 @@ void Obd2Window::runPollerInThread()
 
 void Obd2Window::stateUpdated(const Obd2Poller::State &newState)
 {
+    //stats change with every reply: the dashboard only hears of what it shows
+    bool linkChanged = newState.running != state.running || newState.ecus.size() != state.ecus.size();
+    for (int i = 0; !linkChanged && i < newState.ecus.size(); i++)
+        linkChanged = newState.ecus[i].replyId != state.ecus[i].replyId;
     state = newState;
+    if (linkChanged) scheduleLinkUpdate();
     updateControls();
     statsChanged();
+    updateDtcStatus(); //an ECU may have refused a DTC mode
 }
 
 Obd2Poller::Addressing Obd2Window::addressingMode() const
@@ -192,6 +204,97 @@ void Obd2Window::buildLayout(int numBuses)
     pidTable->setColumnWidth(COL_UPDATES, 70);
     pidTable->setColumnWidth(COL_TIMEOUTS, 70);
 
+    //DTCs: read-only, from the ECUs found by discovery
+    ckDtcPolling = new QCheckBox(tr("Read DTCs while polling, every"));
+    ckDtcPolling->setToolTip(tr("Ask each ECU found for its stored (Mode 03), pending (07) and permanent (0A) codes"));
+    spinDtcSeconds = new QSpinBox;
+    spinDtcSeconds->setRange(1, 600);
+    spinDtcSeconds->setValue(5);
+    spinDtcSeconds->setSuffix(tr(" s"));
+    btnReadDtcs = new QPushButton(tr("Read DTCs Now"));
+    btnReadDtcs->setToolTip(tr("Ask each ECU found for its codes once (discover the ECUs first)"));
+    btnClearDtcs = new QPushButton(tr("Clear List"));
+    btnClearDtcs->setToolTip(tr("Empty this list. Nothing is sent: the codes stay in the ECUs."));
+    btnClearCodes = new QPushButton(tr("Clear Codes in ECU..."));
+    btnClearCodes->setToolTip(tr("Erase the trouble codes in an ECU (Mode 04, or UDS 14). Asks which ECU, and to "
+                                 "confirm, first."));
+    dtcTableWidget = new QTableWidget(0, DTC_COL_COUNT);
+    dtcTableWidget->setHorizontalHeaderLabels({tr("ECU"), tr("Code"), tr("Kind"), tr("Present"), tr("Times"),
+                                               tr("First seen"), tr("Last seen")});
+    dtcTableWidget->verticalHeader()->hide();
+    dtcTableWidget->verticalHeader()->setDefaultSectionSize(dtcTableWidget->fontMetrics().height() + 6);
+    dtcTableWidget->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    dtcTableWidget->setSelectionBehavior(QAbstractItemView::SelectRows);
+    dtcTableWidget->horizontalHeader()->setStretchLastSection(true);
+    lblDtcStatus = new QLabel;
+    lblDtcStatus->setWordWrap(true);
+    QWidget *dtcPage = new QWidget;
+    QVBoxLayout *dtcLayout = new QVBoxLayout(dtcPage);
+    QHBoxLayout *dtcControls = new QHBoxLayout;
+    dtcControls->addWidget(ckDtcPolling);
+    dtcControls->addWidget(spinDtcSeconds);
+    dtcControls->addSpacing(16);
+    dtcControls->addWidget(btnReadDtcs);
+    dtcControls->addStretch(1);
+    dtcControls->addWidget(btnClearDtcs);
+    dtcControls->addWidget(btnClearCodes);
+    dtcLayout->addLayout(dtcControls);
+    dtcLayout->addWidget(dtcTableWidget, 1);
+    dtcLayout->addWidget(lblDtcStatus);
+    QLabel *dtcNote = new QLabel(tr("Stored codes (Mode 03), pending codes (07) and permanent codes (0A) from the "
+                                     "OBD-II ECUs found, and 19 02 from the UDS ECUs listed, read only. "
+                                     "Clear Codes in ECU... is the one thing here that erases them, after asking."));
+    dtcNote->setWordWrap(true);
+    dtcNote->setStyleSheet("color: gray;");
+    //UDS ECUs: their DTCs come from ReadDTCInformation (19 02), asked of each at its own request ID
+    udsTableWidget = new QTableWidget(0, 3);
+    udsTableWidget->setObjectName("udsTable");
+    udsTableWidget->setHorizontalHeaderLabels({tr("UDS ECU"), tr("Request ID"), tr("Reply ID")});
+    udsTableWidget->verticalHeader()->hide();
+    udsTableWidget->verticalHeader()->setDefaultSectionSize(udsTableWidget->fontMetrics().height() + 6);
+    udsTableWidget->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
+    udsTableWidget->setMaximumHeight(udsTableWidget->fontMetrics().height() * 7);
+    udsTableWidget->setToolTip(tr("Other ECUs to read DTCs from with UDS (19 02), each by its own request and reply "
+                                     "IDs in hex, such as 7A0 and 7A8. Normal addressing only."));
+    QPushButton *addUds = new QPushButton(tr("Add UDS ECU"));
+    QPushButton *removeUds = new QPushButton(tr("Remove"));
+    udsMaskEdit = new QLineEdit("FF");
+    udsMaskEdit->setObjectName("udsMaskEdit");
+    udsMaskEdit->setMaximumWidth(udsMaskEdit->fontMetrics().horizontalAdvance("MMMM"));
+    udsMaskEdit->setToolTip(tr("The DTC status mask sent with 19 02, in hex: FF reports every code the ECU has stored, "
+                               "09 only those failing now or confirmed"));
+    QHBoxLayout *udsButtons = new QHBoxLayout;
+    udsButtons->addWidget(addUds);
+    udsButtons->addWidget(removeUds);
+    udsButtons->addSpacing(16);
+    udsButtons->addWidget(new QLabel(tr("Status mask:")));
+    udsButtons->addWidget(udsMaskEdit);
+    udsButtons->addStretch(1);
+    dtcLayout->addWidget(udsTableWidget);
+    dtcLayout->addLayout(udsButtons);
+    connect(addUds, &QPushButton::clicked, this, [this]() {
+        updatingUds = true;
+        const int row = udsTableWidget->rowCount();
+        udsTableWidget->insertRow(row);
+        for (int c = 0; c < 3; c++) udsTableWidget->setItem(row, c, new QTableWidgetItem);
+        updatingUds = false;
+        udsTableWidget->setCurrentCell(row, 0);
+        udsTableWidget->editItem(udsTableWidget->item(row, 0));
+    });
+    connect(removeUds, &QPushButton::clicked, this, [this]() {
+        const int row = udsTableWidget->currentRow();
+        if (row < 0) return;
+        udsTableWidget->removeRow(row);
+        udsEcusChanged();
+    });
+    connect(udsTableWidget, &QTableWidget::itemChanged, this, [this]() { if (!updatingUds) udsEcusChanged(); });
+    connect(udsMaskEdit, &QLineEdit::editingFinished, this, &Obd2Window::udsEcusChanged);
+    dtcLayout->addWidget(dtcNote);
+
+    tabs = new QTabWidget;
+    tabs->addTab(pidTable, tr("PIDs"));
+    tabs->addTab(dtcPage, tr("DTCs"));
+
     btnStart = new QPushButton(tr("Start Polling"));
     btnStop = new QPushButton(tr("Stop"));
     btnSave = new QPushButton(tr("Save Poll Set..."));
@@ -221,7 +324,7 @@ void Obd2Window::buildLayout(int numBuses)
     QVBoxLayout *layout = new QVBoxLayout(this);
     layout->addLayout(setup);
     layout->addWidget(lblWarning);
-    layout->addWidget(pidTable, 1);
+    layout->addWidget(tabs, 1);
     layout->addWidget(lblVin);
     layout->addWidget(lblStatus);
     layout->addLayout(buttons);
@@ -242,6 +345,11 @@ void Obd2Window::buildLayout(int numBuses)
     connect(btnMakeDbc, &QPushButton::clicked, this, &Obd2Window::makeDbcDialog);
     connect(btnGraph, &QPushButton::clicked, this, &Obd2Window::graphPolledPids);
     connect(pidTable, &QTableWidget::itemChanged, this, &Obd2Window::tableChanged);
+    connect(ckDtcPolling, &QCheckBox::toggled, this, &Obd2Window::dtcSettingsChanged);
+    connect(spinDtcSeconds, &QSpinBox::valueChanged, this, &Obd2Window::dtcSettingsChanged);
+    connect(btnReadDtcs, &QPushButton::clicked, this, &Obd2Window::readDtcs);
+    connect(btnClearDtcs, &QPushButton::clicked, this, &Obd2Window::clearDtcList);
+    connect(btnClearCodes, &QPushButton::clicked, this, &Obd2Window::clearCodesDialog);
 }
 
 void Obd2Window::setListenOnlyCheck(std::function<bool(int bus)> check)
@@ -286,7 +394,16 @@ QList<quint32> Obd2Window::dbcEcus() const
 
 bool Obd2Window::makeDbc(const QString &path, QString *error)
 {
-    QList<quint32> ecus = dbcEcus();
+    return makeDbc(path, currentBus(), dbcEcus(), error);
+}
+
+bool Obd2Window::makeDbc(const QString &path, int bus, const QList<quint32> &ecus, QString *error)
+{
+    if (ecus.isEmpty())
+    {
+        if (error) *error = tr("No ECUs to write the DBC for.");
+        return false;
+    }
     QFile file(path);
     if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate))
     {
@@ -295,8 +412,8 @@ bool Obd2Window::makeDbc(const QString &path, QString *error)
     }
     file.write(OBD2::makeDbc(ecus).toUtf8());
     file.close();
-    if (dbcLoader && !dbcLoader(path, currentBus(), ecus, error)) return false;
-    lblStatus->setText(tr("DBC written to %1 and attached to bus %2").arg(path).arg(currentBus()));
+    if (dbcLoader && !dbcLoader(path, bus, ecus, error)) return false;
+    lblStatus->setText(tr("DBC written to %1 and attached to bus %2").arg(path).arg(bus));
     return true;
 }
 
@@ -354,6 +471,12 @@ QString Obd2Window::ecuText(quint32 ecuReplyId) const
     if (ecuReplyId == 0)
         return tr("All (%1)").arg(addressingMode() == Obd2Poller::Addressing::Standard11Bit ? QString("0x7DF")
                                                                                             : QString("0x18DB33F1"));
+    for (int r = 0; r < udsTableWidget->rowCount(); r++) //a UDS ECU listed with a name
+    {
+        QTableWidgetItem *reply = udsTableWidget->item(r, 2), *name = udsTableWidget->item(r, 0);
+        if (reply && name && !name->text().trimmed().isEmpty() && reply->text().toUInt(nullptr, 16) == ecuReplyId)
+            return QString("%1 (%2)").arg(name->text().trimmed(), hex(ecuReplyId, ecuReplyId > 0x7FF ? 8 : 3));
+    }
     return hex(ecuReplyId, ecuReplyId > 0x7FF ? 8 : 3);
 }
 
@@ -457,6 +580,7 @@ void Obd2Window::rebuildTable()
 
 void Obd2Window::setPolled(quint32 ecuReplyId, quint8 pid, bool polled, int intervalMs)
 {
+    pollChanged();
     int row = rowFor(ecuReplyId, pid);
     updatingTable = true;
     if (row < 0) row = addRow(ecuReplyId, pid, polled, intervalMs);
@@ -486,6 +610,7 @@ void Obd2Window::tableChanged()
 {
     if (updatingTable) return;
     applyPollList();
+    pollChanged();
 }
 
 void Obd2Window::updateControls()
@@ -537,9 +662,11 @@ void Obd2Window::busChanged()
     int bus = currentBus();
     call([p = poller, bus]() { p->setBus(bus); });
     state.ecus.clear(); //the poller forgets them too
+    clearDtcList(); //another bus or addressing: other ECUs
     cbVinEcu->clear();
     rebuildTable();
     updateWarning();
+    pollChanged();
 }
 
 void Obd2Window::addressingChanged()
@@ -547,8 +674,10 @@ void Obd2Window::addressingChanged()
     Obd2Poller::Addressing mode = addressingMode();
     call([p = poller, mode]() { p->setAddressing(mode); });
     state.ecus.clear();
+    clearDtcList(); //another bus or addressing: other ECUs
     cbVinEcu->clear();
     rebuildTable();
+    pollChanged();
 }
 
 void Obd2Window::rateChanged(int perSecond)
@@ -574,6 +703,18 @@ void Obd2Window::discoveryFinished()
 {
     rebuildTable();
     updateControls();
+    if (readAfterDiscovery || startAfterDiscovery)
+    {
+        const bool read = readAfterDiscovery, start = startAfterDiscovery;
+        readAfterDiscovery = startAfterDiscovery = false;
+        if (state.ecus.isEmpty()) setDtcStatus(tr("No ECU answered on bus %1.").arg(currentBus()));
+        else
+        {
+            if (read) readDtcs();
+            if (start && startPollingFor(startAfterDiscoveryFor))
+                setDtcStatus(tr("Reading DTCs every %1 s.").arg(spinDtcSeconds->value()));
+        }
+    }
     int count = state.ecus.size();
     if (count == 0) lblStatus->setText(tr("No ECU answered. Check the bus, its speed and the addressing."));
     else
@@ -587,25 +728,163 @@ void Obd2Window::discoveryFinished()
 
 void Obd2Window::startPolling()
 {
+    pollStartedBy.clear(); //started here: the user's
+    askPollerToStart();
+    scheduleLinkUpdate();
+}
+
+bool Obd2Window::startPollingFor(const QString &dashboardPath)
+{
+    const bool started = askPollerToStart();
+    if (started) pollStartedBy = dashboardPath;
+    scheduleLinkUpdate();
+    return started;
+}
+
+bool Obd2Window::askPollerToStart()
+{
     applyPollList();
     bool any = false;
     for (int row = 0; row < pidTable->rowCount(); row++)
     {
         if (pidTable->item(row, COL_POLL)->checkState() == Qt::Checked) any = true;
     }
-    if (!any)
+    if (!any && !ckDtcPolling->isChecked())
     {
-        lblStatus->setText(tr("Tick the PIDs to poll first."));
-        return;
+        lblStatus->setText(tr("Tick the PIDs to poll, or Read DTCs while polling, first."));
+        return false;
     }
     call([p = poller]() { p->start(); });
     updateControls();
+    return true;
 }
 
 void Obd2Window::stopPolling()
 {
     call([p = poller]() { p->stop(); });
+    pollStartedBy.clear();
     updateControls();
+    scheduleLinkUpdate();
+}
+
+void Obd2Window::pollChanged()
+{
+    pollStartedBy.clear(); //the user has made it their own
+    scheduleLinkUpdate();
+}
+
+void Obd2Window::scheduleLinkUpdate()
+{
+    if (linkUpdatePending) return;
+    linkUpdatePending = true;
+    QTimer::singleShot(0, this, [this]() {
+        linkUpdatePending = false;
+        emit linkStateChanged();
+    });
+}
+
+void Obd2Window::setDtcStatus(const QString &text)
+{
+    if (lblDtcStatus->text() == text) return;
+    lblDtcStatus->setText(text);
+    scheduleLinkUpdate();
+}
+
+QString Obd2Window::cantSendReason() const
+{
+    if (cbBus->count() == 0) return tr("No bus is open.");
+    if (listenOnlyCheck && listenOnlyCheck(currentBus()))
+        return tr("Bus %1 is listen-only, so no requests can be sent.").arg(currentBus());
+    return QString();
+}
+
+bool Obd2Window::anyPidTicked() const
+{
+    for (int row = 0; row < pidTable->rowCount(); row++)
+        if (pidTable->item(row, COL_POLL)->checkState() == Qt::Checked) return true;
+    return false;
+}
+
+QString Obd2Window::readDtcsForDashboard()
+{
+    const QString problem = cantSendReason();
+    if (!problem.isEmpty())
+    {
+        setDtcStatus(problem);
+        return problem;
+    }
+    if (!state.ecus.isEmpty() || !udsEcus().isEmpty())
+    {
+        readDtcs();
+        return dtcStatusText();
+    }
+    readAfterDiscovery = true;
+    discover();
+    setDtcStatus(tr("Finding the ECUs on bus %1 first...").arg(currentBus()));
+    return dtcStatusText();
+}
+
+QString Obd2Window::setDtcPollingForDashboard(bool on, int seconds, const QString &dashboardPath)
+{
+    seconds = qBound(spinDtcSeconds->minimum(), seconds, spinDtcSeconds->maximum());
+    if (!on)
+    {
+        startAfterDiscovery = false;
+        setDtcPolling(false, spinDtcSeconds->value());
+        if (state.running && !anyPidTicked()) stopPolling(); //nothing left to ask
+        setDtcStatus(tr("DTCs are no longer read while polling."));
+        return dtcStatusText();
+    }
+    const QString problem = cantSendReason();
+    if (!problem.isEmpty())
+    {
+        setDtcStatus(problem);
+        return problem;
+    }
+    setDtcPolling(true, seconds);
+    if (state.running)
+    {
+        setDtcStatus(tr("Reading DTCs every %1 s.").arg(seconds));
+        return dtcStatusText();
+    }
+    if (state.ecus.isEmpty() && udsEcus().isEmpty())
+    {
+        startAfterDiscovery = true;
+        startAfterDiscoveryFor = dashboardPath;
+        discover();
+        setDtcStatus(tr("Finding the ECUs on bus %1 first...").arg(currentBus()));
+        return dtcStatusText();
+    }
+    if (startPollingFor(dashboardPath)) setDtcStatus(tr("Reading DTCs every %1 s.").arg(seconds));
+    return dtcStatusText();
+}
+
+PollerStatus Obd2Window::linkState() const
+{
+    PollerStatus s;
+    s.exists = true;
+    s.running = state.running;
+    s.bus = currentBus();
+    s.addressing29 = addressingMode() == Obd2Poller::Addressing::Extended29Bit;
+    for (int row = 0; row < pidTable->rowCount(); row++)
+    {
+        QTableWidgetItem *poll = pidTable->item(row, COL_POLL);
+        if (poll->checkState() != Qt::Checked) continue;
+        PollerStatus::Item item;
+        item.ecuReplyId = poll->data(ROLE_ECU).toUInt();
+        item.pid = quint8(poll->data(ROLE_PID).toUInt());
+        item.intervalMs = qMax(0, pidTable->item(row, COL_INTERVAL)->text().toInt());
+        s.items.append(item);
+    }
+    for (const Obd2Poller::Ecu &ecu : state.ecus) s.ecus.append(ecu.replyId);
+    s.dtcIntervalMs = ckDtcPolling->isChecked() ? spinDtcSeconds->value() * 1000 : 0;
+    for (const Obd2Poller::UdsEcu &ecu : udsEcus()) s.udsEcus.append({ecu.name, ecu.requestId, ecu.replyId});
+    s.udsStatusMask = quint8(udsMaskEdit->text().toUInt(nullptr, 16) & 0xFF);
+    s.startedBy = pollStartedBy;
+    s.dtcStatus = lblDtcStatus->text();
+    if (cbBus->count() == 0) s.problem = tr("No bus is open.");
+    else if (listenOnlyCheck && listenOnlyCheck(s.bus)) s.problem = tr("Bus %1 is listen-only.").arg(s.bus);
+    return s;
 }
 
 void Obd2Window::readVin()
@@ -650,6 +929,12 @@ void Obd2Window::pidUnsupported(quint32 ecuReplyId, quint8 pid)
 
 void Obd2Window::requestTimedOut(quint32 ecuReplyId, const QByteArray &request)
 {
+    if (!request.isEmpty() && (quint8(request[0]) == OBD2::CLEAR_DTCS || Obd2Poller::isUdsClearRequest(request)))
+    {
+        clearAnswers << (ecuReplyId == 0 ? tr("no ECU answered") : tr("no answer from %1").arg(ecuText(ecuReplyId)));
+        setClearNote(tr("Clear: %1; codes may not be cleared.").arg(clearAnswers.join("; ")));
+        return;
+    }
     if (request.size() < 2 || static_cast<quint8>(request[0]) != OBD2::SHOW_CURRENT_DATA) return;
     int row = rowFor(ecuReplyId, static_cast<quint8>(request[1]));
     if (row < 0) return;
@@ -673,28 +958,30 @@ void Obd2Window::statsChanged()
                            .arg(s.repliesLastSecond));
 }
 
-QJsonObject Obd2Window::pollSetToJson() const
+OBD2PollSet::PollSet Obd2Window::currentPollSet() const
 {
-    QJsonArray items;
+    OBD2PollSet::PollSet set;
+    set.bus = currentBus();
+    set.addressing29 = cbAddressing->currentIndex() == 1;
+    set.maxRequestRate = spinRate->value();
     for (int row = 0; row < pidTable->rowCount(); row++)
     {
         QTableWidgetItem *poll = pidTable->item(row, COL_POLL);
         if (poll->checkState() != Qt::Checked) continue;
-        quint32 ecu = poll->data(ROLE_ECU).toUInt();
-        QJsonObject item;
-        item["ecu"] = ecu == 0 ? QString("all") : hex(ecu, ecu > 0x7FF ? 8 : 3);
-        item["pid"] = hex(poll->data(ROLE_PID).toUInt(), 2);
-        item["intervalMs"] = qMax(0, pidTable->item(row, COL_INTERVAL)->text().toInt());
-        items.append(item);
+        set.items.append({poll->data(ROLE_ECU).toUInt(), quint8(poll->data(ROLE_PID).toUInt()),
+                          qMax(0, pidTable->item(row, COL_INTERVAL)->text().toInt())});
     }
+    set.dtcIntervalMs = ckDtcPolling->isChecked() ? spinDtcSeconds->value() * 1000 : 0;
+    for (const Obd2Poller::UdsEcu &ecu : udsEcus()) set.udsEcus.append({ecu.name, ecu.requestId, ecu.replyId});
+    set.udsStatusMask = int(udsMaskEdit->text().toUInt(nullptr, 16) & 0xFF);
+    return set;
+}
 
-    QJsonObject json;
+QJsonObject Obd2Window::pollSetToJson() const
+{
+    QJsonObject json = currentPollSet().toJson();
     json["format"] = POLL_SET_FORMAT;
     json["version"] = POLL_SET_VERSION;
-    json["bus"] = qMax(0, cbBus->currentIndex());
-    json["addressing"] = cbAddressing->currentIndex() == 1 ? "29-bit" : "11-bit";
-    json["maxRequestRate"] = spinRate->value();
-    json["items"] = items;
     return json;
 }
 
@@ -707,34 +994,100 @@ bool Obd2Window::pollSetFromJson(const QJsonObject &json, QString *error)
     if (json["format"].toString() != POLL_SET_FORMAT) return fail(tr("This isn't a SavvyCAN OBD-II poll set."));
     if (json["version"].toInt() > POLL_SET_VERSION)
         return fail(tr("This poll set was saved by a newer SavvyCAN (version %1).").arg(json["version"].toInt()));
+    OBD2PollSet::PollSet set; //read all of it before changing anything
+    if (!OBD2PollSet::PollSet::fromJson(json, &set, error)) return false;
+    applyPollSet(set, error);
+    return true;
+}
 
-    //read every item before changing anything
-    struct Item { quint32 ecu; quint8 pid; int interval; };
-    QList<Item> items;
-    for (const QJsonValue &value : json["items"].toArray())
+void Obd2Window::applyPollSet(const OBD2PollSet::PollSet &set, QString *note)
+{
+    if (set.bus < cbBus->count()) cbBus->setCurrentIndex(set.bus);
+    cbAddressing->setCurrentIndex(set.addressing29 ? 1 : 0);
+    if (set.maxRequestRate > 0) spinRate->setValue(set.maxRequestRate);
+    setDtcPolling(set.dtcIntervalMs > 0,
+                  set.dtcIntervalMs > 0 ? qMax(1, set.dtcIntervalMs / 1000) : spinDtcSeconds->value());
+    QList<Obd2Poller::UdsEcu> uds;
+    for (const OBD2PollSet::UdsEcu &e : set.udsEcus)
     {
-        QJsonObject o = value.toObject();
-        bool okEcu = true, okPid = false;
-        QString ecuString = o["ecu"].toString();
-        quint32 ecu = (ecuString == "all") ? 0 : ecuString.toUInt(&okEcu, 0);
-        uint pid = o["pid"].toString().toUInt(&okPid, 0);
-        if (!okEcu || !okPid || pid > 0xFF) return fail(tr("A PID in the poll set can't be read: %1 %2")
-                                                             .arg(ecuString, o["pid"].toString()));
-        items.append({ecu, static_cast<quint8>(pid), qMax(0, o["intervalMs"].toInt())});
+        Obd2Poller::UdsEcu ecu;
+        ecu.name = e.name;
+        ecu.requestId = e.request;
+        ecu.replyId = e.reply;
+        uds.append(ecu);
     }
-
-    int bus = json["bus"].toInt();
-    if (bus >= 0 && bus < cbBus->count()) cbBus->setCurrentIndex(bus);
-    cbAddressing->setCurrentIndex(json["addressing"].toString() == "29-bit" ? 1 : 0);
-    if (json.contains("maxRequestRate")) spinRate->setValue(json["maxRequestRate"].toInt());
+    udsMaskEdit->setText(QString::number(set.udsStatusMask & 0xFF, 16).toUpper().rightJustified(2, '0'));
+    setUdsEcus(uds);
 
     updatingTable = true;
     for (int row = 0; row < pidTable->rowCount(); row++) pidTable->item(row, COL_POLL)->setCheckState(Qt::Unchecked);
     updatingTable = false;
-    for (const Item &item : items) setPolled(item.ecu, item.pid, true, item.interval);
+    for (const OBD2PollSet::Item &item : set.items) setPolled(item.ecu, item.pid, true, item.intervalMs);
+    applyPollList(); //also when the set has no PIDs: none are polled now
 
-    if (bus >= cbBus->count() && error) *error = tr("Bus %1 isn't open; using bus %2.").arg(bus).arg(cbBus->currentIndex());
-    return true;
+    if (set.bus >= cbBus->count() && note)
+        *note = tr("Bus %1 isn't open; using bus %2.").arg(set.bus).arg(cbBus->currentIndex());
+}
+
+QString Obd2Window::usePollSetForDashboard(const QJsonObject &obd2, PollerLink::Use use, const QString &dashboardPath)
+{
+    OBD2PollSet::PollSet set;
+    QString error;
+    if (!OBD2PollSet::PollSet::fromJson(obd2, &set, &error)) return error;
+    if (use == PollerLink::Use::Start && state.running) use = PollerLink::Use::Replace; //Start is offered when stopped
+    if (use == PollerLink::Use::Add && !state.running) use = PollerLink::Use::Start;
+
+    QString note;
+    if (use == PollerLink::Use::Add)
+    {
+        const OBD2PollSet::PollSet now = currentPollSet();
+        if (!OBD2PollSet::sameBus(now, set)) return tr("The poll runs on another bus or addressing; use Replace.");
+        applyPollSet(OBD2PollSet::merged(now, set), &note);
+        pollStartedBy = dashboardPath; //after applying, which made it the user's
+        scheduleLinkUpdate();
+        lblStatus->setText(tr("Added a dashboard's poll set: %1.").arg(currentPollSet().describe()));
+        return tr("Added to the poll: now %1.").arg(currentPollSet().describe());
+    }
+    startAfterDiscovery = false;
+    if (use == PollerLink::Use::Replace && state.running) stopPolling();
+    applyPollSet(set, &note);
+    const QString prefix = note.isEmpty() ? QString() : note + " ";
+    if (use == PollerLink::Use::Load) return prefix + tr("Loaded %1; not started.").arg(set.describe());
+
+    const QString problem = cantSendReason();
+    if (!problem.isEmpty()) return prefix + problem;
+    //DTCs alone need the ECUs found first, as Read DTCs while polling does
+    if (!anyPidTicked() && state.ecus.isEmpty() && udsEcus().isEmpty() && ckDtcPolling->isChecked())
+    {
+        startAfterDiscovery = true;
+        startAfterDiscoveryFor = dashboardPath;
+        discover();
+        return prefix + tr("Finding the ECUs on bus %1 first...").arg(currentBus());
+    }
+    if (!startPollingFor(dashboardPath)) return prefix + lblStatus->text();
+    lblStatus->setText(tr("Polling for a dashboard: %1.").arg(set.describe()));
+    return prefix + tr("Polling %1.").arg(set.describe());
+}
+
+QString Obd2Window::stopPollingForDashboard(const QString &dashboardPath)
+{
+    if (!dashboardPath.isEmpty())
+    {
+        startAfterDiscovery = startAfterDiscovery && startAfterDiscoveryFor != dashboardPath;
+        if (pollStartedBy != dashboardPath) return QString(); //the user's, or another file's
+    }
+    if (!state.running) return QString();
+    stopPolling();
+    lblStatus->setText(dashboardPath.isEmpty() ? tr("Stopped from the dashboard.")
+                                               : tr("Stopped: the dashboard that started it closed."));
+    return tr("Polling stopped.");
+}
+
+void Obd2Window::renamePollOwner(const QString &from, const QString &to)
+{
+    if (pollStartedBy.isEmpty() || pollStartedBy != from) return;
+    pollStartedBy = to;
+    scheduleLinkUpdate();
 }
 
 bool Obd2Window::savePollSet(const QString &filename, QString *error) const
@@ -817,4 +1170,438 @@ void Obd2Window::keyPressEvent(QKeyEvent *event)
         return;
     }
     QDialog::keyPressEvent(event);
+}
+
+// ---------- DTCs ----------
+
+void Obd2Window::setDtcPolling(bool on, int seconds)
+{
+    spinDtcSeconds->setValue(seconds);
+    ckDtcPolling->setChecked(on);
+    dtcSettingsChanged();
+}
+
+bool Obd2Window::isDtcPolling() const
+{
+    return ckDtcPolling->isChecked();
+}
+
+void Obd2Window::dtcSettingsChanged()
+{
+    const int ms = ckDtcPolling->isChecked() ? spinDtcSeconds->value() * 1000 : 0;
+    call([p = poller, ms]() { p->setDtcInterval(ms); });
+    pollChanged();
+}
+
+void Obd2Window::readDtcs()
+{
+    if (state.ecus.isEmpty() && udsEcus().isEmpty())
+    {
+        setDtcStatus(tr("Discover the ECUs first, or list UDS ECUs: DTCs are asked of each ECU."));
+        return;
+    }
+    setDtcStatus(tr("Reading DTCs..."));
+    call([p = poller]() { p->readDtcs(); });
+}
+
+void Obd2Window::clearDtcList()
+{
+    dtcRows.clear();
+    lastDtcRead = QDateTime();
+    rebuildDtcTable();
+    setDtcStatus(QString());
+}
+
+void Obd2Window::dtcsRead(quint32 ecuReplyId, const QByteArray &payload)
+{
+    DtcDecode::Reply reply;
+    if (!DtcDecode::decode(payload, &reply)) return;
+    const QDateTime now = QDateTime::currentDateTime();
+    lastDtcRead = now;
+    //the latest reply of a kind from an ECU says what's present now
+    for (DtcRow &row : dtcRows)
+        if (row.ecu == ecuReplyId && row.dtc.kind == reply.kind) row.present = false;
+    for (const DtcDecode::Dtc &dtc : reply.dtcs)
+    {
+        auto it = std::find_if(dtcRows.begin(), dtcRows.end(), [&](const DtcRow &row) {
+            return row.ecu == ecuReplyId && row.dtc.kind == dtc.kind && row.dtc.code == dtc.code;
+        });
+        if (it == dtcRows.end())
+        {
+            DtcRow row;
+            row.ecu = ecuReplyId;
+            row.dtc = dtc;
+            row.first = now;
+            dtcRows.append(row);
+            it = dtcRows.end() - 1;
+        }
+        it->last = now;
+        it->count++;
+        it->dtc.status = dtc.status;
+        it->present = DtcDecode::isActive(dtc);
+    }
+    rebuildDtcTable();
+}
+
+void Obd2Window::rebuildDtcTable()
+{
+    QList<DtcRow> sorted = dtcRows;
+    //present ones first, then by ECU and code
+    std::stable_sort(sorted.begin(), sorted.end(), [](const DtcRow &a, const DtcRow &b) {
+        if (a.present != b.present) return a.present;
+        if (a.ecu != b.ecu) return a.ecu < b.ecu;
+        if (a.dtc.kind != b.dtc.kind) return int(a.dtc.kind) < int(b.dtc.kind);
+        return a.dtc.code < b.dtc.code;
+    });
+    dtcTableWidget->setRowCount(sorted.size());
+    const QColor gone = palette().color(QPalette::Disabled, QPalette::Text);
+    for (int r = 0; r < sorted.size(); r++)
+    {
+        const DtcRow &row = sorted[r];
+        QString kind = DtcDecode::kindName(row.dtc.kind);
+        const QString words = DtcDecode::statusText(row.dtc);
+        if (!words.isEmpty()) kind += ": " + words;
+        const QStringList texts = {ecuText(row.ecu), row.dtc.text(), kind,
+                                   row.present ? tr("yes") : tr("cleared"), QString::number(row.count),
+                                   row.first.toString("HH:mm:ss"), row.last.toString("HH:mm:ss")};
+        for (int c = 0; c < texts.size(); c++)
+        {
+            auto *item = new QTableWidgetItem(texts[c]);
+            if (!row.present) item->setForeground(gone);
+            dtcTableWidget->setItem(r, c, item);
+        }
+    }
+    updateDtcStatus();
+}
+
+void Obd2Window::updateDtcStatus()
+{
+    if (!lastDtcRead.isValid()) return;
+    int present = 0;
+    for (const DtcRow &row : dtcRows) present += row.present ? 1 : 0;
+    QString text = present == 0 ? tr("No DTCs present (read at %1).").arg(lastDtcRead.toString("HH:mm:ss"))
+                       : present == 1 ? tr("1 DTC present (read at %1).").arg(lastDtcRead.toString("HH:mm:ss"))
+                                      : tr("%1 DTCs present (read at %2).").arg(present).arg(lastDtcRead.toString("HH:mm:ss"));
+    //the modes an ECU refused, so a missing kind isn't mistaken for "no codes"
+    QStringList refused;
+    for (const Obd2Poller::Ecu &ecu : state.ecus)
+    {
+        QStringList modes;
+        if (ecu.unsupportedServices.contains(OBD2::SHOW_STORED_DTCS)) modes << tr("stored (03)");
+        if (ecu.unsupportedServices.contains(OBD2::SHOW_PENDING_DTCS)) modes << tr("pending (07)");
+        if (ecu.unsupportedServices.contains(OBD2::PERMANENT_DTCS)) modes << tr("permanent (0A)");
+        if (!modes.isEmpty()) refused << tr("%1 doesn't report %2 codes").arg(ecuText(ecu.replyId), modes.join(", "));
+    }
+    for (quint32 id : state.udsRefused) refused << tr("%1 doesn't support 19 02").arg(ecuText(id));
+    refused.sort();
+    if (!refused.isEmpty()) text += " " + refused.join("; ") + ".";
+    if (!clearNote.isEmpty()) text += " " + clearNote;
+    setDtcStatus(text);
+}
+
+QString Obd2Window::dtcStatusText() const
+{
+    return lblDtcStatus->text();
+}
+
+// ---------- UDS ECUs ----------
+
+void Obd2Window::setUdsEcus(const QList<Obd2Poller::UdsEcu> &ecus)
+{
+    updatingUds = true;
+    udsTableWidget->setRowCount(ecus.size());
+    for (int r = 0; r < ecus.size(); r++)
+    {
+        const Obd2Poller::UdsEcu &ecu = ecus[r];
+        udsTableWidget->setItem(r, 0, new QTableWidgetItem(ecu.name));
+        udsTableWidget->setItem(r, 1, new QTableWidgetItem(QString::number(ecu.requestId, 16).toUpper()));
+        udsTableWidget->setItem(r, 2, new QTableWidgetItem(QString::number(ecu.replyId, 16).toUpper()));
+    }
+    updatingUds = false;
+    udsEcusChanged();
+}
+
+QList<Obd2Poller::UdsEcu> Obd2Window::udsEcus() const
+{
+    QList<Obd2Poller::UdsEcu> list;
+    for (int r = 0; r < udsTableWidget->rowCount(); r++)
+    {
+        auto text = [this, r](int c) {
+            QTableWidgetItem *item = udsTableWidget->item(r, c);
+            return item ? item->text().trimmed() : QString();
+        };
+        bool okRequest = false, okReply = false;
+        QString request = text(1), reply = text(2);
+        if (request.startsWith("0x", Qt::CaseInsensitive)) request = request.mid(2);
+        if (reply.startsWith("0x", Qt::CaseInsensitive)) reply = reply.mid(2);
+        Obd2Poller::UdsEcu ecu;
+        ecu.name = text(0);
+        ecu.requestId = request.toUInt(&okRequest, 16);
+        ecu.replyId = reply.toUInt(&okReply, 16);
+        if (!okRequest || !okReply || ecu.requestId == 0 || ecu.replyId == 0 || ecu.requestId == ecu.replyId
+            || ecu.requestId > 0x1FFFFFFF || ecu.replyId > 0x1FFFFFFF)
+            continue;
+        bool taken = false;
+        for (const Obd2Poller::UdsEcu &other : list) taken = taken || other.replyId == ecu.replyId;
+        if (!taken) list.append(ecu);
+    }
+    return list;
+}
+
+void Obd2Window::udsEcusChanged()
+{
+    //say which rows can't be used, so a typo doesn't just quietly do nothing
+    QStringList problems;
+
+    QSet<QString> replies;
+    for (int r = 0; r < udsTableWidget->rowCount(); r++)
+    {
+        auto text = [this, r](int c) {
+            QTableWidgetItem *item = udsTableWidget->item(r, c);
+            return item ? item->text().trimmed() : QString();
+        };
+        if (text(1).isEmpty() && text(2).isEmpty()) continue; //still being filled in
+        QString request = text(1), reply = text(2);
+        if (request.startsWith("0x", Qt::CaseInsensitive)) request = request.mid(2);
+        if (reply.startsWith("0x", Qt::CaseInsensitive)) reply = reply.mid(2);
+        bool okRequest = false, okReply = false;
+        const uint requestId = request.toUInt(&okRequest, 16), replyId = reply.toUInt(&okReply, 16);
+        const QString which = text(0).isEmpty() ? tr("Row %1").arg(r + 1) : text(0);
+        if (!okRequest || !okReply || requestId == 0 || replyId == 0 || requestId > 0x1FFFFFFF || replyId > 0x1FFFFFFF)
+            problems << tr("%1: the IDs must be in hex, such as 7A0 and 7A8").arg(which);
+        else if (requestId == replyId) problems << tr("%1: the request and reply IDs must differ").arg(which);
+        else if (replies.contains(reply.toUpper())) problems << tr("%1: another UDS ECU has that reply ID").arg(which);
+        else
+        {
+            replies.insert(reply.toUpper());
+        }
+    }
+    bool okMask = false;
+    const uint mask = udsMaskEdit->text().trimmed().toUInt(&okMask, 16);
+    if (!okMask || mask > 0xFF)
+    {
+        problems << tr("The status mask must be one byte in hex, such as FF");
+        udsMaskEdit->setText("FF");
+    }
+    udsError = problems.join("; ");
+    if (!udsError.isEmpty()) setDtcStatus(udsError + ".");
+
+    const QList<Obd2Poller::UdsEcu> ecus = udsEcus();
+    const quint8 statusMask = quint8(udsMaskEdit->text().toUInt(nullptr, 16) & 0xFF);
+    call([p = poller, ecus, statusMask]() {
+        p->setUdsStatusMask(statusMask);
+        p->setUdsEcus(ecus);
+    });
+    pollChanged();
+
+}
+
+// ---------- clearing DTCs ----------
+
+QString Obd2Window::functionalText() const
+{
+    return addressingMode() == Obd2Poller::Addressing::Standard11Bit ? QString("0x7DF") : QString("0x18DB33F1");
+}
+
+bool Obd2Window::isObdReplyId(quint32 id) const
+{
+    if (addressingMode() == Obd2Poller::Addressing::Standard11Bit) return id >= 0x7E8 && id <= 0x7EF;
+    return (id & 0x1FFFFF00) == 0x18DAF100;
+}
+
+QList<Obd2Window::ClearTarget> Obd2Window::clearTargets() const
+{
+    QList<ClearTarget> list;
+    for (const Obd2Poller::Ecu &ecu : state.ecus) list.append({false, ecu.replyId});
+    if (hasAskedTarget && !askedTarget.uds && !list.contains(askedTarget)) list.append(askedTarget);
+    std::sort(list.begin(), list.end(), [](const ClearTarget &a, const ClearTarget &b) { return a.replyId < b.replyId; });
+    list.append({false, 0});
+    for (const Obd2Poller::UdsEcu &ecu : udsEcus()) list.append({true, ecu.replyId});
+    return list;
+}
+
+QString Obd2Window::clearTargetName(const ClearTarget &t) const
+{
+    if (!t.uds && t.replyId == 0) return tr("All OBD-II ECUs (%1)").arg(functionalText());
+    if (!t.uds) return tr("OBD-II ECU %1").arg(ecuText(t.replyId));
+    for (const Obd2Poller::UdsEcu &ecu : udsEcus())
+    {
+        if (ecu.replyId != t.replyId) continue;
+        const QString ids = tr("%1 to %2").arg(hex(ecu.requestId, ecu.requestId > 0x7FF ? 8 : 3),
+                                               hex(ecu.replyId, ecu.replyId > 0x7FF ? 8 : 3));
+        return ecu.name.trimmed().isEmpty() ? tr("UDS ECU %1").arg(ids) : tr("UDS ECU %1 (%2)").arg(ecu.name.trimmed(), ids);
+    }
+    return tr("UDS ECU %1").arg(hex(t.replyId, t.replyId > 0x7FF ? 8 : 3));
+}
+
+QString Obd2Window::clearWarning(const ClearTarget &t) const
+{
+    const QString name = clearTargetName(t).toHtmlEscaped();
+    if (t.uds)
+        return tr("<b>This erases every trouble code in %1.</b> It sends ClearDiagnosticInformation (14 FF FF FF), "
+                  "which tells the ECU to delete all its codes with their snapshot and extended data. It can't be "
+                  "undone.<br><br>Some ECUs only accept it with the engine off, or in an extended diagnostic session.")
+            .arg(name);
+    const QString who = t.replyId == 0 ? tr("every OBD-II ECU that answers %1").arg(functionalText())
+                                       : name;
+    return tr("<b>This erases the trouble codes in %1.</b> It sends Mode 04, which tells the ECU to delete its stored "
+              "and pending codes, their freeze frames and test results, and to reset its readiness monitors: the car "
+              "may fail an emissions or roadworthiness check until it has been driven enough to complete them again. "
+              "Permanent codes stay until the ECU sees the fault gone. It can't be undone.<br><br>"
+              "Do it with the ignition on and the engine off; most ECUs refuse otherwise.")
+        .arg(who.toHtmlEscaped());
+}
+
+QString Obd2Window::nrcText(quint8 code)
+{
+    switch (code)
+    {
+    case 0x11: return tr("service not supported");
+    case 0x12: return tr("sub-function not supported");
+    case 0x13: return tr("wrong length");
+    case 0x22: return tr("conditions not correct (is the engine running?)");
+    case 0x31: return tr("request out of range");
+    case 0x33: return tr("security access denied");
+    case 0x72: return tr("general programming failure");
+    case 0x7F: return tr("not in this diagnostic session");
+    default: return tr("negative response 0x%1").arg(QString::number(code, 16).toUpper().rightJustified(2, '0'));
+    }
+}
+
+bool Obd2Window::clearCodes(const ClearTarget &t)
+{
+    if (listenOnlyCheck && listenOnlyCheck(currentBus()))
+    {
+        setClearNote(tr("Bus %1 is listen-only, so the clear request can't be sent.").arg(currentBus()));
+        return false;
+    }
+    if (t.uds)
+    {
+        bool listed = false;
+        for (const Obd2Poller::UdsEcu &ecu : udsEcus()) listed = listed || ecu.replyId == t.replyId;
+        if (!listed) return false;
+        call([p = poller, id = t.replyId]() { p->clearUdsDtcs(id); });
+    }
+    else
+    {
+        if (t.replyId != 0 && !isObdReplyId(t.replyId)) return false;
+        call([p = poller, id = t.replyId]() { p->clearDtcs(id); });
+    }
+    clearAnswers.clear();
+    setClearNote(tr("Clearing the codes in %1...").arg(clearTargetName(t)));
+    return true;
+}
+
+void Obd2Window::setClearNote(const QString &text)
+{
+    clearNote = text;
+    if (lastDtcRead.isValid()) updateDtcStatus();
+    else setDtcStatus(text);
+}
+
+void Obd2Window::dtcsCleared(quint32 ecuReplyId, bool cleared, quint8 code)
+{
+    clearAnswers << (cleared ? tr("%1 cleared its codes").arg(ecuText(ecuReplyId))
+                             : tr("%1 refused: %2").arg(ecuText(ecuReplyId), nrcText(code)));
+    setClearNote(tr("Clear: %1.").arg(clearAnswers.join("; ")));
+    //read them again (read-only), so the list shows what's left
+    if (cleared && (!state.ecus.isEmpty() || !udsEcus().isEmpty())) call([p = poller]() { p->readDtcs(); });
+}
+
+void Obd2Window::clearCodesDialog()
+{
+    openClearDialog(ClearTarget{false, state.ecus.size() == 1 ? state.ecus.first().replyId : 0});
+}
+
+void Obd2Window::askToClear(int bus, quint32 replyId, bool uds)
+{
+    tabs->setCurrentIndex(1); //DTCs
+    if (bus != currentBus())
+    {
+        setClearNote(tr("That code came from bus %1, and the poller is on bus %2: choose bus %1 here to clear it.")
+                         .arg(bus).arg(currentBus()));
+        return;
+    }
+    if (uds)
+    {
+        bool listed = false;
+        for (const Obd2Poller::UdsEcu &ecu : udsEcus()) listed = listed || ecu.replyId == replyId;
+        if (!listed)
+        {
+            setClearNote(tr("List %1 under UDS ECUs, with its request ID, to clear its codes from here.")
+                             .arg(hex(replyId, replyId > 0x7FF ? 8 : 3)));
+            return;
+        }
+    }
+    else if (!isObdReplyId(replyId))
+    {
+        setClearNote(tr("%1 isn't an OBD-II reply ID with this addressing, so its codes can't be cleared from here.")
+                         .arg(hex(replyId, replyId > 0x7FF ? 8 : 3)));
+        return;
+    }
+    else
+    {
+        hasAskedTarget = true;
+        askedTarget = {false, replyId};
+    }
+    openClearDialog({uds, replyId});
+}
+
+void Obd2Window::openClearDialog(const ClearTarget &chosen)
+{
+    if (openDialog) openDialog->close();
+    const QList<ClearTarget> targets = clearTargets();
+    QStringList names, warnings;
+    for (const ClearTarget &t : targets)
+    {
+        names << clearTargetName(t);
+        warnings << clearWarning(t);
+    }
+    const int index = std::max(0, int(targets.indexOf(chosen)));
+    openDialog = new Obd2ClearDialog(targets, names, warnings, index, this);
+    openDialog->setAttribute(Qt::WA_DeleteOnClose);
+    Obd2ClearDialog *d = openDialog;
+    connect(d, &QDialog::accepted, this, [this, d]() { clearCodes(d->target()); });
+    connect(d, &QDialog::finished, this, [this, d]() { if (openDialog == d) openDialog = nullptr; }); //closing deletes it
+    d->open();
+}
+
+Obd2ClearDialog::Obd2ClearDialog(const QList<Obd2Window::ClearTarget> &targets, const QStringList &names,
+                                 const QStringList &warnings, int chosen, QWidget *parent)
+    : QDialog(parent), targetList(targets), warningList(warnings)
+{
+    setWindowTitle(tr("Clear Trouble Codes"));
+    box = new QComboBox;
+    box->addItems(names);
+    warning = new QLabel;
+    warning->setWordWrap(true);
+    warning->setTextFormat(Qt::RichText);
+    warning->setMinimumWidth(460);
+    auto *buttons = new QDialogButtonBox;
+    clearBtn = buttons->addButton(tr("Clear Codes"), QDialogButtonBox::AcceptRole);
+    QPushButton *cancel = buttons->addButton(QDialogButtonBox::Cancel);
+    clearBtn->setAutoDefault(false);
+    cancel->setDefault(true); //Enter doesn't clear anything
+    connect(buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
+    auto *form = new QHBoxLayout;
+    form->addWidget(new QLabel(tr("ECU:")));
+    form->addWidget(box, 1);
+    auto *layout = new QVBoxLayout(this);
+    layout->addLayout(form);
+    layout->addWidget(warning);
+    layout->addWidget(buttons);
+    connect(box, &QComboBox::currentIndexChanged, this, [this](int i) { warning->setText(warningList.value(i)); });
+    box->setCurrentIndex(qBound(0, chosen, int(targets.size()) - 1));
+    warning->setText(warningList.value(box->currentIndex()));
+}
+
+Obd2Window::ClearTarget Obd2ClearDialog::target() const
+{
+    return targetList.value(box->currentIndex());
+}
+
+QString Obd2ClearDialog::warningText() const
+{
+    return warning->text();
 }

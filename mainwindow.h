@@ -31,6 +31,7 @@
 #include "re/fuzzingwindow.h"
 #include "re/udsscanwindow.h"
 #include "re/obd2window.h"
+#include "dashboard/dashboardwindow.h"
 #include "re/sniffer/snifferwindow.h"
 #include "re/isotp_interpreterwindow.h"
 #include "motorcontrollerconfigwindow.h"
@@ -40,6 +41,7 @@
 #include "re/udsfirmwareuploaderwindow.h"
 #include "canbridgewindow.h"
 #include "re/searchwindow.h"
+#include "re/flexrayschedulewindow.h"
 #include "croplogdialog.h"
 
 class McpServer;
@@ -87,6 +89,10 @@ public:
 
     void handleDroppedFile(const QString &filename);
 
+    //Used by the FlexRay schedule view (P3 interaction) to drive the existing main-window plumbing.
+    void filterMainListToID(int ID);         //show only this frame/slot ID in the main frame list
+    void graphFlexRaySlot(int ID, int bus);  //open a graph of this slot's payload (raw byte 0)
+
 private slots:
     void handleLoadFile();
     void handleLoadFromGitHub();
@@ -131,10 +137,12 @@ private slots:
     void showSnifferWindow();
     void showBisectWindow();
     void showSignalViewer();
+    void showDashboard();
     void showTemporalGraphWindow();
     void showDBCComparisonWindow();
     void showCANBridgeWindow();
     void showSearchWindow();
+    void showFlexRayScheduleWindow();
     void jumpToSearchFrame(int frameIndex);
     void exitApp();
     void handleSaveDecoded();
@@ -264,10 +272,12 @@ private:
     MotorControllerConfigWindow *motorctrlConfigWindow;
     BisectWindow* bisectWindow;
     SignalViewerWindow *signalViewerWindow;
+    DashboardWindow *dashboardWindow;
     TemporalGraphWindow *temporalGraphWindow;
     DBCComparatorWindow *dbcComparatorWindow;
     CANBridgeWindow *canBridgeWindow;
     SearchWindow *searchWindow;
+    FlexRayScheduleWindow *flexRayScheduleWindow;
 
     //various private storage
     QLabel lbStatusConnected;
@@ -328,9 +338,13 @@ private:
     void loadNotesOfLog(const QString &filename, const QString &displayName, bool writable);
     void updateLogNotesPanel();
     bool anyBusConnected() const;
-    void finishContinuousLogNotes();
+    void finishContinuousLogNotes(bool ask = true);
     bool markerTime(qint64 &timeUs) const;
     void addMarkerAt(qint64 timeUs, const QString &text, bool byNextKey);
+    //dashboard triggers: start continuous logging to a file named in advance (a number added if it exists),
+    //or stop it without asking for notes. Neither does anything when logging is already so.
+    bool startContinuousLogging(const QString &path);
+    void stopContinuousLogging();
     void saveMarkersBack();
     void applyMarkerPresets();
     void reloadMarkerPresets();
@@ -341,6 +355,8 @@ private:
     //an already-open window from a menu actually surfaces it instead of looking like a no-op.
     void raiseChildWindow(QWidget *win);
     bool attachObd2Dbc(const QString &path, int bus, const QList<quint32> &ecus, QString *error);
+    void obd2LinkChanged(); //passes the OBD-II Poller's link state to the dashboard
+    void obd2WindowCreate(); //makes the OBD-II Poller window (not shown) if it isn't there yet
     bool graphObd2Signals(int bus, const QList<Obd2Window::GraphSignal> &sigs, QString *error);
     void readSettings();
     void writeSettings();
