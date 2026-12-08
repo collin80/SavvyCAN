@@ -152,6 +152,10 @@ public:
     //the sparkline's span in frame time seconds (around the moment when reviewing) and its points in it
     void sparkSpan(double *from, double *to) const;
     QVector<QPointF> sparkPoints() const;
+    //No more points than a sparkline that many pixels wide can show: of the points that fall in one pixel column
+    //the first, the lowest, the highest and the last are kept, so the line looks the same. Drawing every point of
+    //a fast signal (or of a log played back fast) took the GUI thread seconds per paint.
+    static QVector<QPointF> thinned(const QVector<QPointF> &points, double from, double to, int columns);
 
 protected:
     void paintEvent(QPaintEvent *event) override;

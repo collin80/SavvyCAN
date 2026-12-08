@@ -5523,6 +5523,29 @@ void TestDashboard::testValueSparkline()
     cfg.setSparkline(false);
     value = qobject_cast<ValueWidget *>(window.applyConfig(value, cfg));
     QVERIFY(value->sparkPoints().isEmpty());
+
+    //a sparkline of very many points is thinned to what its pixels can show, and keeps its shape
+    QVector<QPointF> many;
+    for (int i = 0; i < 200000; i++) many.append(QPointF(i / 20000.0, i == 123456 ? 99.0 : (i == 150000 ? -99.0 : i % 7)));
+    const QVector<QPointF> few = ValueWidget::thinned(many, 0.0, 10.0, 100);
+    QVERIFY(few.size() <= 400);
+    QVERIFY(few.size() >= 200);
+    QCOMPARE(few.first(), many.first());
+    QCOMPARE(few.last(), many.last());
+    double low = 0, high = 0;
+    for (int i = 0; i < few.size(); i++)
+    {
+        low = std::min(low, few[i].y());
+        high = std::max(high, few[i].y());
+        if (i > 0) QVERIFY(few[i].x() >= few[i - 1].x()); //still in time order
+    }
+    QCOMPARE(low, -99.0);
+    QCOMPARE(high, 99.0);
+    //all at one instant (a clock that doesn't move): one column's worth
+    QVector<QPointF> instant(50000, QPointF(5.0, 1.0));
+    QVERIFY(ValueWidget::thinned(instant, 0.0, 10.0, 100).size() <= 4);
+    //few points are left alone
+    QCOMPARE(ValueWidget::thinned(many.mid(0, 300), 0.0, 10.0, 100).size(), 300);
     QCOMPARE(window.signalHub()->historyMs(ref("ENGINE", "RPM")), 0);
     QVERIFY(!DashWidget::keepsHistory(value->config()));
     QVERIFY(!value->config().extra.contains("sparkline"));

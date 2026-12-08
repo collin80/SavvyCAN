@@ -195,6 +195,9 @@ LilyGO T-2CAN-FD hardware.
   last seen; **Codes from** can show them alone. The event log and DTC triggers see them appear and go.
 - A code goes when the ECU says "no code", has been round its other codes twice without it, or has sent one other
   code alone for 5 s.
+- A value's sparkline draws no more points than it has pixels for (first, lowest, highest and last of each pixel
+  column): with a fast signal, or a log played back with the dashboard open, drawing every point kept the GUI
+  thread busy and the program stopped responding.
 - In the list these codes sit in the order of their numbers and stay put while present (an ECU sends them in
   turn, so ordering by last seen would shuffle them every second); a code that goes moves down to the cleared ones.
 - The descriptions CSV takes these codes in hex (`C10987`), and a descriptions file named without a folder is
