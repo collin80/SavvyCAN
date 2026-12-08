@@ -498,6 +498,8 @@ most significant first) and `none FFFFFF` for the value that means no code (0 wh
 semicolons. The name is shown as the ECU. The code is written in hex with all its digits (`C10987`), which is how
 the descriptions file and DTC triggers name it; in the descriptions file the ECU column is the message ID.
 
+In the list these codes sit in the order of their numbers, the cleared ones below the present ones.
+
 A code counts as present while its ECU keeps coming back to it. It goes when the ECU says "no code", has been
 round its other codes twice without it, or has sent one other code alone for 5 s.
 

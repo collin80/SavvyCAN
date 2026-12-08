@@ -195,6 +195,8 @@ LilyGO T-2CAN-FD hardware.
   last seen; **Codes from** can show them alone. The event log and DTC triggers see them appear and go.
 - A code goes when the ECU says "no code", has been round its other codes twice without it, or has sent one other
   code alone for 5 s.
+- In the list these codes sit in the order of their numbers and stay put while present (an ECU sends them in
+  turn, so ordering by last seen would shuffle them every second); a code that goes moves down to the cleared ones.
 - The descriptions CSV takes these codes in hex (`C10987`), and a descriptions file named without a folder is
   looked for beside the dashboard file.
 

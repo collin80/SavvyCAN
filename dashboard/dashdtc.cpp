@@ -80,10 +80,18 @@ QList<DtcEntry> DtcListWidget::rows() const
         if (source != "all" && DtcDecode::sourceOf(e.dtc.kind) != source) continue;
         list.append(e);
     }
-    //present ones first, then the most recently seen
+    //present ones first, then the most recently seen. Broadcast codes come after those and stay put, in the
+    //order of their numbers: an ECU sends them in turn, so "most recently seen" would shuffle them all the time.
+    //A broadcast code only moves, down to the cleared ones, when it goes.
     std::stable_sort(list.begin(), list.end(), [](const DtcEntry &a, const DtcEntry &b) {
         if (a.present != b.present) return a.present;
-        return a.lastUs > b.lastUs;
+        const bool aBroadcast = a.dtc.kind == DtcDecode::Kind::Broadcast;
+        const bool bBroadcast = b.dtc.kind == DtcDecode::Kind::Broadcast;
+        if (aBroadcast != bBroadcast) return !aBroadcast;
+        if (!aBroadcast) return a.lastUs > b.lastUs;
+        if (a.dtc.code != b.dtc.code) return a.dtc.code < b.dtc.code;
+        if (a.ecuName != b.ecuName) return a.ecuName < b.ecuName;
+        return a.bus < b.bus;
     });
     return list;
 }

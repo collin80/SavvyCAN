@@ -5893,6 +5893,38 @@ void TestDashboard::testDtcBroadcast()
     QVERIFY(t.entries().isEmpty());
     QVERIFY(send("094800"));
     QCOMPARE(dtcSummary(t.entries()), QStringList({"18aafaf1 094800 broadcast x1 present"}));
+
+    //in the list they sit in the order of their numbers whichever was seen last, the cleared ones below
+    frames.clear();
+    DashboardWindow window(&frames, dbc, 1);
+    window.resize(900, 500);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    window.setDtcSettings(cfg);
+    auto *widget = qobject_cast<DtcListWidget *>(window.addDtcList());
+    QVERIFY(widget);
+    DashWidgetConfig listCfg = widget->config();
+    listCfg.setDtcSource("broadcast");
+    widget = qobject_cast<DtcListWidget *>(window.applyConfig(widget, listCfg));
+    QVERIFY(widget);
+    auto texts = [&]() {
+        QStringList codes;
+        for (const DtcEntry &e : widget->rows()) codes << e.dtc.text() + (e.present ? "" : " gone");
+        return codes;
+    };
+    qint64 at = 1000000;
+    auto add = [&](const char *code) {
+        for (int i = 0; i < 5; i++, at += 200000) frames.append(frame(0x18AAFAF1, QByteArray(code) + "FFFFFFFFFF", at));
+        window.signalHub()->framesUpdated(frames, 5);
+    };
+    add("C10987");
+    add("094900");
+    add("094800");
+    QCOMPARE(texts(), QStringList({"094800", "094900", "C10987"}));
+    add("C10987");
+    QCOMPARE(texts(), QStringList({"094800", "094900", "C10987"})); //still, though C10987 is the latest
+    for (int round = 0; round < 3; round++) { add("094900"); add("C10987"); } //094800 has gone
+    QCOMPARE(texts(), QStringList({"094900", "C10987", "094800 gone"}));
 }
 
 void TestDashboard::testDtcJ1939Tracker()

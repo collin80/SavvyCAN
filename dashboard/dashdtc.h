@@ -10,7 +10,8 @@ class QLabel;
 class QLineEdit;
 
 //The DTCs seen in diagnostic replies: code, description, ECU, kind and status, times seen, first and last seen.
-//Codes still present come first, newest first; a code seen in the last few seconds is marked. A click on a row
+//Codes still present come first, newest first (broadcast codes in the order of their numbers, so that they stay
+//put); a code seen in the last few seconds is marked. A click on a row
 //shows the log at the moment the code was first seen. It needs no signal.
 class DtcListWidget : public DashWidget
 {
