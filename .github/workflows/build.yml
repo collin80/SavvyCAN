@@ -12,7 +12,7 @@ jobs:
     steps:
       - name: Prepare Environment
         run: |
-            sudo apt-get install libxcb-icccm4 libxcb-image0 libxcb-cursor0 libxcb-keysyms1 libxcb-render-util0 libxcb-xinerama0 libxcb-randr0 libxkbcommon-x11-0 libfuse2
+            sudo apt-get install libxcb-icccm4 libxcb-image0 libxcb-cursor0 libxcb-keysyms1 libxcb-render-util0 libxcb-xinerama0 libxcb-randr0 libxkbcommon-x11-0 libfuse2 libusb-1.0-0-dev pkg-config
 
       - name: Prepare Qt Libraries
         uses: jurplel/install-qt-action@v4
@@ -44,7 +44,7 @@ jobs:
         run: |
           wget -c -nv "https://github.com/probonopd/linuxdeployqt/releases/download/continuous/linuxdeployqt-continuous-x86_64.AppImage"
           chmod a+x linuxdeployqt-continuous-x86_64.AppImage
-          ./linuxdeployqt-continuous-x86_64.AppImage ./SavvyCAN.desktop -appimage -extra-plugins=iconengines,platformthemes/libqgtk3.so,canbus
+          ./linuxdeployqt-continuous-x86_64.AppImage ./SavvyCAN.desktop -appimage -extra-plugins=iconengines,platformthemes/libqgtk3.so,canbus,tls
 
       - uses: actions/upload-artifact@v4
         with:
@@ -136,17 +136,22 @@ jobs:
       - name: Clone
         uses: actions/checkout@v3
 
+      - name: Prepare libusb
+        shell: cmd
+        run: '"%VCPKG_INSTALLATION_ROOT%\vcpkg" install libusb:x64-windows'
+
       - name: Compile
         shell: cmd
         run: |
           call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat"
-          cmake -B ${{github.workspace}}/build -S ${{github.workspace}} -DCMAKE_BUILD_TYPE=Release
+          cmake -B ${{github.workspace}}/build -S ${{github.workspace}} -DCMAKE_BUILD_TYPE=Release -DLIBUSB_INCLUDE_DIR="%VCPKG_INSTALLATION_ROOT%/installed/x64-windows/include/libusb-1.0" -DLIBUSB_LIBRARY="%VCPKG_INSTALLATION_ROOT%/installed/x64-windows/lib/libusb-1.0.lib"
           cmake --build ${{github.workspace}}/build --config Release -j 2
 
       - name: Package
         run: |
           mkdir package
           copy "build/release/SavvyCAN.exe" package/
+          copy "build/release/candle_api.dll" package/
           mkdir package/help
           copy  translations/*.qm package/translations/
           copy  help/*.md package/help/
@@ -162,6 +167,7 @@ jobs:
           copy "${Env:QT_ROOT_DIR}/bin/Qt6SerialBus.dll" package/
           copy "${Env:QT_ROOT_DIR}/bin/Qt6SerialPort.dll" package/
           copy "${Env:QT_ROOT_DIR}/bin/Qt6Widgets.dll" package/
+          copy "${Env:VCPKG_INSTALLATION_ROOT}/installed/x64-windows/bin/libusb-1.0.dll" package/
           copy "${Env:QT_ROOT_DIR}/bin/Qt6OpenGL.dll" package/
           mkdir package/imageformats
           copy "${Env:QT_ROOT_DIR}/plugins/imageformats/*.*" package/imageformats/
@@ -177,16 +183,41 @@ jobs:
           if ((Get-FileHash package/canbus/CANsub-Qt6.dll).Hash -ne "FEE612BE4D8697F0B84386EB4A9750EB7432B1D835779E4D2E72008EDE179BE9") { exit 1 }
           if ((Get-FileHash package/canbus/CANsub-LICENSE).Hash -ne "4832E943E7D48868F0EF5530842C184F3CFCE10FDE1288822D54E09D4B435F50") { exit 1 }
           if ((Get-FileHash package/canbus/CANsub-THIRD_PARTY_NOTICES.md).Hash -ne "A401D38B855ABA7964F110974DCB3AB37CD4C6C54A508C62F909EB305221DCA3") { exit 1 }
+          mkdir package/tls
+          copy "${Env:QT_ROOT_DIR}/plugins/tls/*.*" package/tls/
 
       - uses: actions/upload-artifact@v4
         with:
           name: SavvyCAN-Windows_x64
           path: package
 
+  unittests:
+    name: Unit tests (Linux)
+    runs-on: ubuntu-22.04
+
+    steps:
+      - name: Prepare Qt Libraries
+        uses: jurplel/install-qt-action@v4
+        with:
+           version: '6.10'
+           modules: 'qtserialbus qtserialport'
+
+      - name: Clone
+        uses: actions/checkout@v3
+
+      # The unit_tests/ directory is a standalone CMake project. Configure it, build only the
+      # FlexRay aggregator test target, and run it through ctest so a failed assertion fails CI.
+      # --no-tests=error makes an empty test selection a hard error (so a rename can't silently skip it).
+      - name: Build and run unit tests
+        run: |
+          cmake -B ${{github.workspace}}/build-tests -S ${{github.workspace}}/unit_tests -DCMAKE_BUILD_TYPE=Release
+          cmake --build ${{github.workspace}}/build-tests --config Release --target TestFlexRaySchedule -j`grep -c ^processor /proc/cpuinfo`
+          ctest --test-dir ${{github.workspace}}/build-tests -R TestFlexRaySchedule --output-on-failure --no-tests=error
+
   pre-release:
     name: "pre-release"
     runs-on: "ubuntu-latest"
-    needs: [buildwindows, buildmacos86, buildmacos-arm64, buildlinux]
+    needs: [buildwindows, buildmacos86, buildmacos-arm64, buildlinux, unittests]
 
     steps:
       - uses: actions/checkout@v3
