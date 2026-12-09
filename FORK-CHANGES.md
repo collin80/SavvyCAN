@@ -198,6 +198,9 @@ LilyGO T-2CAN-FD hardware.
 - A value's sparkline draws no more points than it has pixels for (first, lowest, highest and last of each pixel
   column): with a fast signal, or a log played back with the dashboard open, drawing every point kept the GUI
   thread busy and the program stopped responding.
+- A dashboard shown again (or opened) with a long capture catches up quickly: finding each signal's latest value
+  no longer decodes every frame back to the first while a signal that never came is still wanted (a bus that
+  isn't connected). Frames that can't be for a wanted signal are passed over; the values found are the same.
 - DBC files that aren't UTF-8 load with their text right: GBK (files from Chinese tools, where a degrees Celsius
   unit is the bytes A1 E6) and Latin-1 are told apart and decoded; before, such units showed as two "unknown
   character" marks.

@@ -87,6 +87,7 @@ private slots:
     void testHubBus();
     void testHubDbcBus();
     void testHubReloadTakesNewest();
+    void testHubReloadWithSignalsThatNeverCome();
     void testHubClear();
     void testHubCountsUsers();
     void testHubDbcRemovedAndReloaded();
@@ -622,6 +623,39 @@ void TestDashboard::testHubReloadTakesNewest()
     //more frames than the list holds: treated as a new list
     hub.framesUpdated(frames, 1000);
     QCOMPARE(hub.value(ref("ENGINE", "RPM")).value, 3.0);
+}
+
+void TestDashboard::testHubReloadWithSignalsThatNeverCome()
+{
+    //a signal on a bus that isn't connected is wanted right back to the first frame; the others still get their
+    //latest values, however far back those are, and the one that never came has none
+    SignalHub hub(dbc);
+    hub.addSignal(ref("ENGINE", "RPM", 0));
+    hub.addSignal(ref("ENGINE", "RPM", 1));
+    hub.addSignal(ref("ENGINE", "RPM", 7));  //never comes
+    hub.addSignal(ref("ENGINE", "Gear"));    //any bus
+    hub.addSignal(ref("MUXED", "SigA"));     //multiplexed: only in some of its message's frames
+    hub.addSignal(ref("MUXED", "SigA", 7));  //never comes
+    frames << engine(40, 2, 10, 1)                       //bus 1's only frame, at the very start
+           << frame(512, "0105000000000000", 20);         //mux 1: SigA = 5
+    for (int i = 0; i < 20000; i++) frames << frame(512, "0228000000000000", 100 + i * 10, i % 2); //mux 2
+    for (int i = 0; i < 20000; i++) frames << frame(0x300, "0102030405060708", 300000 + i * 10, i % 3);
+    frames << engine(80, 3, 600000, 0) << engine(120, 4, 600010, 2);
+    hub.reloadFromFrames(frames);
+    QCOMPARE(hub.value(ref("ENGINE", "RPM", 0)).value, 20.0);
+    QCOMPARE(hub.value(ref("ENGINE", "RPM", 0)).frameTimeUs, qint64(600000));
+    QCOMPARE(hub.value(ref("ENGINE", "RPM", 1)).value, 10.0); //from the first frame of the list
+    QCOMPARE(hub.value(ref("ENGINE", "RPM", 1)).frameTimeUs, qint64(10));
+    QVERIFY(!hub.value(ref("ENGINE", "RPM", 7)).hasValue);
+    QCOMPARE(hub.value(ref("ENGINE", "Gear")).value, 4.0);    //the newest, whichever bus
+    QCOMPARE(hub.value(ref("MUXED", "SigA")).value, 5.0);     //past 20000 frames of the other mux value
+    QVERIFY(!hub.value(ref("MUXED", "SigA", 7)).hasValue);
+
+    //and frames that come next are taken as before
+    frames << engine(160, 1, 600020, 7);
+    hub.framesUpdated(frames, 1);
+    QCOMPARE(hub.value(ref("ENGINE", "RPM", 7)).value, 40.0);
+    QCOMPARE(hub.value(ref("ENGINE", "RPM", 0)).value, 20.0);
 }
 
 void TestDashboard::testHubClear()
