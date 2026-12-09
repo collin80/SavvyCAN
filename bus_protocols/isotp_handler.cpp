@@ -16,6 +16,7 @@ ISOTP_HANDLER::ISOTP_HANDLER(const QVector<CommFrame> &modelFrames,
     useExtendedAddressing = false;
     isReceiving = false;
     issueFlowMsgs = false;
+    framesPerTick = 1;
     processAll = false;
     sendPartialMessages = false;
     lastSenderBus = 0;
@@ -100,6 +101,7 @@ void ISOTP_HANDLER::sendISOTPFrame(int bus, int ID, QByteArray data)
         canSendCallback(frame);
         //Queue up the rest of the frames
         waitingForFlow = true;
+        framesPerTick = 1;
         frameTimer.setInterval(200); //wait a while for the flow frame to come in
         frameTimer.setTimerType(Qt::PreciseTimer);
         frameTimer.start();
@@ -308,8 +310,19 @@ void ISOTP_HANDLER::processFrame(const CommFrame &frame)
             framesUntilFlow = canData[1];
             if (framesUntilFlow == 0) framesUntilFlow = -1; //-1 means don't count frames and just keep going
             //canData[2] contains the interframe delay to use (0xF1 through 0xF9 are special through - 100 to 900us)
-            if (canData[2] < 0xF1) frameTimer.start(canData[2]); //set proper delay between frames
-            else frameTimer.start(1); //can't do sub-millisecond sending with this code so just use 1ms timing
+            //An STmin of 0 means "as fast as you can" but a 0ms timer fires on every event loop pass,
+            //which hands frames to the interface far faster than the bus can drain them. The driver's
+            //TX queue then overflows and frames are silently lost. So never go below 1ms.
+            //To get some of the speed back, an STmin of 0 sends a small burst of frames on each 1ms
+            //tick. STMIN0_FRAMES_PER_TICK frames per ms stays under what a 500k bus drains
+            //(about 4 full frames per ms). On slower buses the backlog grows during a long message.
+            framesPerTick = 1;
+            if (canData[2] > 0 && canData[2] < 0xF1) frameTimer.start(canData[2]); //set proper delay between frames
+            else
+            {
+                if (canData[2] == 0) framesPerTick = STMIN0_FRAMES_PER_TICK;
+                frameTimer.start(1); //can't do sub-millisecond sending with this code so just use 1ms timing
+            }
             break;
         case 1: //wait - do not send any more frames until other side says so
             waitingForFlow = true;
@@ -358,13 +371,17 @@ void ISOTP_HANDLER::frameTimerTick()
     {
         if (!sendingFrames.isEmpty())
         {
-            frame = sendingFrames.takeFirst();
-            canSendCallback(frame);
-            if (framesUntilFlow > -1) framesUntilFlow--;
-            if (framesUntilFlow == 0) //stop sending and wait for another flow control message
+            for (int n = 0; n < framesPerTick && !sendingFrames.isEmpty(); n++)
             {
-                frameTimer.stop(); //we absolutely will not send anything until other side says to.
-                waitingForFlow = true;
+                frame = sendingFrames.takeFirst();
+                canSendCallback(frame);
+                if (framesUntilFlow > -1) framesUntilFlow--;
+                if (framesUntilFlow == 0) //stop sending and wait for another flow control message
+                {
+                    frameTimer.stop(); //we absolutely will not send anything until other side says to.
+                    waitingForFlow = true;
+                    break;
+                }
             }
         }
         else //no more frames to send
@@ -376,6 +393,7 @@ void ISOTP_HANDLER::frameTimerTick()
     {
         waitingForFlow = false;
         framesUntilFlow = -1; //don't count frames, just keep sending
+        framesPerTick = 1;
         frameTimer.setInterval(20); //pretty slow sending which should be OK as a default
     }
 }

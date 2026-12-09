@@ -82,6 +82,8 @@ private slots:
     void gotUDSReply(UDS_MESSAGE msg);
     void timeoutTriggered();
     void testerPresentTick();
+    //A reply from the connection's thread (CANConnection's targetted frames, invoked by name)
+    void gotTargettedFrame(const CommFrame &frame);
 
 private:
     void loadTeslaNodes();
@@ -91,6 +93,8 @@ private:
     void setState(UPLOAD_STATE newState);
     void startUpload();
     void stopUpload(bool resetState = true);
+    void registerReplyFilter();
+    void unregisterReplyFilter();
     void sendDiagSession();
     void sendSecuritySeed();
     void sendSecurityKey(const QByteArray &seed);
@@ -115,6 +119,7 @@ private:
     Ui::UDSFirmwareUploaderWindow *ui;
     const QVector<CommFrame> *modelFrames;
     UDS_HANDLER *udsHandler;
+    ISOTP_HANDLER *isoHandler; //owned by udsHandler
     UPLOAD_STATE currentState;
     QTimer *timeoutTimer;
     QTimer *testerTimer;
@@ -129,6 +134,7 @@ private:
     uint32_t responseId;
     int sessionType;
     int securityLevel;
+    int protocolVer;
     uint32_t flashAddr;
     uint32_t flashAddr2;
     int blockSequenceCounter;

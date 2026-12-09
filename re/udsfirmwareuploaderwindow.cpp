@@ -32,13 +32,30 @@ UDSFirmwareUploaderWindow::UDSFirmwareUploaderWindow(const QVector<CommFrame> *f
     responseId = 0x7E8;
     sessionType = 0x02;
     securityLevel = 1;
+    protocolVer = -1;
     flashAddr = 0x08000000;
     flashAddr2 = 0x08000000;
     useSecurity = true;
     uploadingSecondCpu = false;
     numFastTP = 0;
 
-    udsHandler = HandlerFactory::createUDSHandler();
+    // The uploader builds its own handlers instead of using HandlerFactory. The factory's
+    // ISO-TP handler gets its frames from CANConManager's 20 ms frame batches, so every ECU
+    // reply (flow control, block acknowledgement) would wait for the next batch - two waits
+    // per TransferData block. Here the replies come straight from the connection's thread
+    // as targetted frames (see gotTargettedFrame), so the ISO-TP handler must not be
+    // connected to the batches as well or it would see every reply twice.
+    isoHandler = new ISOTP_HANDLER(*modelFrames,
+        [](const CommFrame &frame) { CANConManager::getInstance()->sendFrame(frame); },
+        []() { return CANConManager::getInstance()->getNumBuses(); },
+        ISOTP_HANDLER::PendingConnection<ISOTP_HANDLER>());
+    ISOTP_HANDLER *iso = isoHandler;
+    udsHandler = new UDS_HANDLER(isoHandler, //the UDS handler owns and deletes the ISO-TP handler
+        []() { return CANConManager::getInstance()->getNumBuses(); },
+        [iso](UDS_HANDLER *handler) -> QMetaObject::Connection {
+            return QObject::connect(iso, &ISOTP_HANDLER::newISOMessage, handler,
+                                    [handler](ISOTP_MESSAGE msg) { handler->gotISOTPFrame(msg); });
+        });
     udsHandler->setReception(true);
 
     timeoutTimer = new QTimer();
@@ -76,6 +93,30 @@ UDSFirmwareUploaderWindow::~UDSFirmwareUploaderWindow()
     delete ui;
 }
 
+// Asks the connection to hand us the ECU's replies as soon as they arrive.
+void UDSFirmwareUploaderWindow::registerReplyFilter()
+{
+    unregisterReplyFilter(); //never register twice: every reply would then be delivered twice
+    udsHandler->addFilter(busId, responseId, 0x7FF);
+    CANConManager::getInstance()->addTargettedFrame(busId, responseId, 0x7FF, this);
+}
+
+void UDSFirmwareUploaderWindow::unregisterReplyFilter()
+{
+    CANConManager::getInstance()->removeAllTargettedFrames(this);
+    udsHandler->clearAllFilters();
+}
+
+// A reply from the connection's thread, delivered through this window's event queue.
+// The frame carries the connection's own bus number; the filter is only registered
+// for busId, so put that back before the ISO-TP handler compares it with its filter.
+void UDSFirmwareUploaderWindow::gotTargettedFrame(const CommFrame &frame)
+{
+    CommFrame global = frame;
+    global.setBus(busId);
+    isoHandler->rapidFrames(QVector<CommFrame>{global});
+}
+
 void UDSFirmwareUploaderWindow::logMessage(const QString &msg)
 {
     QString timestamp = QDateTime::currentDateTime().toString("hh:mm:ss.zzz");
@@ -89,6 +130,7 @@ void UDSFirmwareUploaderWindow::setState(UPLOAD_STATE newState)
     {
         timeoutTimer->stop();
         testerTimer->stop();
+        unregisterReplyFilter();
         ui->btnStartStop->setEnabled(true);
         ui->btnAbort->setEnabled(false);
         ui->btnLoadFile->setEnabled(true);
@@ -100,6 +142,8 @@ void UDSFirmwareUploaderWindow::handleLoadFile()
 {
     QFileDialog dialog;
     QStringList filters;
+    filters.append("Firmware Images (*.bhx *.bin)");
+    filters.append("Tesla BHX Firmware (*.bhx)");
     filters.append("Binary Firmware (*.bin)");
     filters.append("All Files (*)");
     dialog.setFileMode(QFileDialog::ExistingFile);
@@ -108,17 +152,46 @@ void UDSFirmwareUploaderWindow::handleLoadFile()
     if (dialog.exec() == QDialog::Accepted)
     {
         QString filename = dialog.selectedFiles().constFirst();
-        QFile inFile(filename);
-        if (!inFile.open(QIODevice::ReadOnly))
+
+        // Peek at the first four bytes: a Tesla BHX image begins with the
+        // "GHDR" global-header magic. Everything else is treated as a raw
+        // binary whose flash address comes from the UI field.
+        QFile probe(filename);
+        if (!probe.open(QIODevice::ReadOnly))
         {
             logMessage("ERROR: Could not open file: " + filename);
             return;
         }
-        firmwareData = inFile.readAll();
-        firmwareSize = firmwareData.length();
-        inFile.close();
-        ui->lblFilename->setText(filename + QString(" (%1 bytes)").arg(firmwareSize));
-        logMessage("Loaded firmware: " + filename + " (" + QString::number(firmwareSize) + " bytes)");
+        QByteArray magic = probe.read(4);
+        probe.close();
+
+        if (magic == QByteArray("GHDR"))
+        {
+            uint32_t bhxAddr = 0;
+            if (!loadBhxFile(filename, firmwareData, bhxAddr))
+                return; // loadBhxFile already logged the reason
+            firmwareSize = firmwareData.length();
+            flashAddr = bhxAddr;
+            ui->txtFlashAddr->setText(QString("0x%1").arg(flashAddr, 8, 16, QChar('0')));
+            ui->lblFilename->setText(filename + QString(" (BHX, %1 bytes @ 0x%2)")
+                                     .arg(firmwareSize).arg(flashAddr, 0, 16));
+            logMessage(QString("Loaded BHX firmware: %1 (%2 bytes, flash addr 0x%3)")
+                       .arg(filename).arg(firmwareSize).arg(flashAddr, 0, 16));
+        }
+        else
+        {
+            QFile inFile(filename);
+            if (!inFile.open(QIODevice::ReadOnly))
+            {
+                logMessage("ERROR: Could not open file: " + filename);
+                return;
+            }
+            firmwareData = inFile.readAll();
+            firmwareSize = firmwareData.length();
+            inFile.close();
+            ui->lblFilename->setText(filename + QString(" (%1 bytes)").arg(firmwareSize));
+            logMessage("Loaded raw firmware: " + filename + " (" + QString::number(firmwareSize) + " bytes)");
+        }
     }
 }
 
@@ -157,7 +230,7 @@ void UDSFirmwareUploaderWindow::startUpload()
     if (ui->cbSessionType->currentIndex() == 0) sessionType = 0x02;
     else sessionType = 0x03;
 
-    blockSequenceCounter = 0;
+    blockSequenceCounter = 1; // TransferData sequence counter starts at 0x01
     currentDataPos = 0;
     uploadingSecondCpu = false;
 
@@ -168,7 +241,7 @@ void UDSFirmwareUploaderWindow::startUpload()
     ui->btnReadBuildID->setEnabled(false);
 
     udsHandler->setReception(true);
-    udsHandler->addFilter(busId, responseId, 0x7FF);
+    registerReplyFilter();
     udsHandler->setFlowCtrl(true);;
 
     logMessage("Starting UDS firmware upload...");
@@ -184,7 +257,7 @@ void UDSFirmwareUploaderWindow::stopUpload(bool resetState)
 {
     timeoutTimer->stop();
     testerTimer->stop();
-    udsHandler->clearAllFilters();
+    unregisterReplyFilter();
     udsHandler->setReception(false);
 
     ui->btnStartStop->setEnabled(true);
@@ -307,7 +380,7 @@ void UDSFirmwareUploaderWindow::sendRoutine0202()
 
     logMessage("Running routine 0x0202");
     udsHandler->sendUDSFrame(msg);
-    setState(STATE_WAIT_ROUTINE_201);
+    setState(STATE_WAIT_ROUTINE_202);
     timeoutTimer->start();
 }
 
@@ -333,9 +406,13 @@ void UDSFirmwareUploaderWindow::sendSecuritySeed()
     msg.setFrameId(targetId);
     msg.service = UDS_SERVICES::SECURITY_ACCESS;
     msg.subFuncLen = 1;
-    msg.subFunc = 5;
+    // Seed level for the common tesla_hash path is 0x05, but drops to 0x01 when
+    // the ECU reported protocol_ver < 3 (byte read from DID 0x0101).
+    int seedLevel = (protocolVer >= 0 && protocolVer < 3) ? 0x01 : 0x05;
+    msg.subFunc = seedLevel;
 
-    logMessage("Requesting Security Seed (0x27) - Level: " + QString::number(securityLevel));
+    logMessage(QString("Requesting Security Seed (0x27 %1) - proto %2")
+               .arg(seedLevel, 2, 16, QChar('0')).arg(protocolVer));
     udsHandler->sendUDSFrame(msg);
     setState(STATE_WAIT_SEED);
     timeoutTimer->start();
@@ -348,7 +425,9 @@ void UDSFirmwareUploaderWindow::sendSecurityKey(const QByteArray &key)
     msg.setFrameId(targetId);
     msg.service = UDS_SERVICES::SECURITY_ACCESS;
     msg.subFuncLen = 1;
-    msg.subFunc = 6;
+    // sendKey sub-function is the seed level + 1 (see sendSecuritySeed()).
+    int seedLevel = (protocolVer >= 0 && protocolVer < 3) ? 0x01 : 0x05;
+    msg.subFunc = seedLevel + 1;
     msg.setPayload(key);
 
     logMessage("Sending Security Key (0x27) - " + key.toHex(' '));
@@ -402,9 +481,14 @@ void UDSFirmwareUploaderWindow::sendDataBlock()
     QByteArray data;
     data.append(blockSequenceCounter & 0xFF);
 
+    // maxBlockLength is the ECU-advertised maximum message length, which counts
+    // the TransferData service byte and the block sequence counter. The firmware
+    // bytes we may carry per block are therefore maxBlockLength - 2.
+    int blockDataLen = maxBlockLength > 2 ? maxBlockLength - 2 : maxBlockLength;
+
     int bytesToSend = firmwareSize - currentDataPos;
-    if (maxBlockLength > 0 && bytesToSend > maxBlockLength)
-        bytesToSend = maxBlockLength;
+    if (blockDataLen > 0 && bytesToSend > blockDataLen)
+        bytesToSend = blockDataLen;
 
     data.append(firmwareData.constData() + currentDataPos, bytesToSend);
     msg.setPayload(data);
@@ -446,7 +530,13 @@ void UDSFirmwareUploaderWindow::sendECUReset()
 
 void UDSFirmwareUploaderWindow::sendTesterPresent()
 {
-    if ( (currentState != STATE_WAIT_DATA_RESP) && (currentState != STATE_WAIT_DOWNLOAD_RESP) && (currentState != STATE_SEND_TP_AVALANCHE) )
+    // Only the pre-session avalanche sends TesterPresent. It must NOT be sent while
+    // RequestDownload / TransferData are in flight: those are multi-frame ISO-TP
+    // messages on the same CAN ID, and a single frame dropped into the middle of
+    // one aborts the ECU's reassembly (it answers NRC 0x13 and then rejects every
+    // remaining consecutive frame). The transfer requests themselves keep the
+    // session alive, so no keep-alive is needed there.
+    if (currentState != STATE_SEND_TP_AVALANCHE)
         return;
 
     UDS_MESSAGE msg;
@@ -482,7 +572,7 @@ void UDSFirmwareUploaderWindow::handleReadBuildID()
     ui->btnReadBuildID->setEnabled(false);
 
     udsHandler->setReception(true);
-    udsHandler->addFilter(busId, responseId, 0x7FF);
+    registerReplyFilter();
 
     logMessage(QString("Reading build ID from 0x%1 (response 0x%2, bus %3)...")
                .arg(targetId, 0, 16).arg(responseId, 0, 16).arg(busId));
@@ -525,6 +615,22 @@ void UDSFirmwareUploaderWindow::gotUDSReply(UDS_MESSAGE msg)
     if (msg.isErrorReply)
     {
         qDebug() << "UDS FW Upload: NRC service=" << msg.service << " subfunc=" << msg.subFunc;
+        // 0x78 = requestCorrectlyReceived-ResponsePending: the ECU is still
+        // working (common during erase). Keep waiting, don't abort.
+        if (msg.subFunc == 0x78)
+        {
+            logMessage("ECU busy (response pending)...");
+            timeoutTimer->start();
+            return;
+        }
+        // 0x35 = requestSequenceError at the seed step means the ECU is already
+        // unlocked; treat as success and move on to module selection.
+        if (currentState == STATE_WAIT_SEED && msg.subFunc == 0x35)
+        {
+            logMessage("Security already unlocked (NRC 0x35) - continuing");
+            sendModuleToProgram(0);
+            return;
+        }
         handleNRC(msg.subFunc);
         return;
     }
@@ -545,9 +651,16 @@ void UDSFirmwareUploaderWindow::gotUDSReply(UDS_MESSAGE msg)
         logMessage("Security seed received (" + QString::number(dataLen) + " bytes)");
         QByteArray seed;
         seed.append(reinterpret_cast<const char *>(&data[2]), dataLen - 2);
+        // NOTE: Tesla's real seed->key transform ("tesla_hash") is proprietary
+        // and is NOT included here, exactly as in the tm3diag reference, which
+        // delegates it to a user-supplied security provider. The placeholder
+        // below will NOT satisfy a real ECU; supply the correct algorithm for
+        // hardware you are authorized to service.
         QByteArray key = seed;
         for (int i = 0; i < key.size(); i++)
             key[i] = 0x35 ^ key[i];
+        logMessage("WARNING: using placeholder seed->key transform - real Tesla "
+                   "security algorithm not supplied; the key will be rejected.");
         sendSecurityKey(key);
         break;
     }
@@ -561,20 +674,28 @@ void UDSFirmwareUploaderWindow::gotUDSReply(UDS_MESSAGE msg)
 
     case STATE_WAIT_DOWNLOAD_RESP:
     {
-        if (dataLen > 1)
+        // Positive response layout: 74 <lengthFormat> <maxBlockLen ...>
+        //   data[0] = 0x74 (service id, stripped-nothing: payload keeps it)
+        //   data[1] = lengthFormat; high nibble = number of maxBlockLen bytes
+        //   data[2..] = maxBlockLen, big-endian
+        if (dataLen > 2)
         {
-            int sizeLen = data[0] >> 4;
+            int sizeLen = data[1] >> 4;
             maxBlockLength = 0;
-            for (int i = 0; i < sizeLen && (i + 1) < dataLen; i++)
+            for (int i = 0; i < sizeLen && (i + 2) < dataLen; i++)
             {
-                maxBlockLength = (maxBlockLength << 8) | data[1 + i];
+                maxBlockLength = (maxBlockLength << 8) | data[2 + i];
             }
+            // The ECU bootloader accepts larger advertised values but our
+            // ISO-TP sender tops out well below that; cap to 512 like tm3diag.
+            if (maxBlockLength > 512) maxBlockLength = 512;
+            if (maxBlockLength <= 2) maxBlockLength = 512;
             logMessage(QString("Download accepted. Max block size: %1 bytes").arg(maxBlockLength));
         }
         else
         {
-            maxBlockLength = 4096;
-            logMessage("Download accepted (no block size limit advertised)");
+            maxBlockLength = 512;
+            logMessage("Download accepted (no block size limit advertised, using 512)");
         }
         testerTimer->start();
         sendDataBlock();
@@ -584,10 +705,16 @@ void UDSFirmwareUploaderWindow::gotUDSReply(UDS_MESSAGE msg)
     case STATE_WAIT_DATA_RESP:
     {
         progressTimer->start();
-        currentDataPos += maxBlockLength > 0 ?
-            qMin(maxBlockLength, firmwareSize - currentDataPos) :
-            (firmwareSize - currentDataPos);
-        blockSequenceCounter++;
+        // Must mirror sendDataBlock()'s accounting: data bytes per block are
+        // maxBlockLength minus the service + sequence overhead.
+        {
+            int blockDataLen = maxBlockLength > 2 ? maxBlockLength - 2 : maxBlockLength;
+            currentDataPos += blockDataLen > 0 ?
+                qMin(blockDataLen, firmwareSize - currentDataPos) :
+                (firmwareSize - currentDataPos);
+        }
+        // Sequence counter is one byte and wraps 0xFF -> 0x00.
+        blockSequenceCounter = (blockSequenceCounter + 1) & 0xFF;
 
         int progress = (currentDataPos * 100) / firmwareSize;
         ui->progressBar->setValue(progress);
@@ -613,7 +740,7 @@ void UDSFirmwareUploaderWindow::gotUDSReply(UDS_MESSAGE msg)
             firmwareData = firmwareData2;
             firmwareSize = firmwareSize2;
             flashAddr = flashAddr2;
-            blockSequenceCounter = 0;
+            blockSequenceCounter = 1;
             currentDataPos = 0;
             uploadingSecondCpu = true;
             sendModuleToProgram(0x04); //maybe 0x0C sometimes? When?
@@ -653,18 +780,26 @@ void UDSFirmwareUploaderWindow::gotUDSReply(UDS_MESSAGE msg)
         {
             logMessage(QString("Build ID response too short (%1 bytes in payload)").arg(dataLen));
         }
-        udsHandler->clearAllFilters();
+        unregisterReplyFilter();
         udsHandler->setReception(false);
         setState(STATE_IDLE);
         break;
     }
 
     case STATE_WAIT_CONFIRM_BOOTLOADER:
+        // DID 0x0101 response: 62 01 01 <component_key> <fw_type> <protocol_ver>
         firmwareType = data[4];
+        protocolVer = (dataLen > 5) ? data[5] : -1;
         if (firmwareType == 1)
         {
-            logMessage("We are in the bootloader!");
-            sendSecuritySeed();
+            logMessage(QString("We are in the bootloader! (protocol_ver %1)").arg(protocolVer));
+            if (useSecurity)
+                sendSecuritySeed();
+            else
+            {
+                logMessage("Security disabled for this node - skipping SecurityAccess");
+                sendModuleToProgram(0);
+            }
         }
         else
         {
@@ -685,9 +820,9 @@ void UDSFirmwareUploaderWindow::gotUDSReply(UDS_MESSAGE msg)
         sendRoutine0202();
         break;
     case STATE_WAIT_ROUTINE_202:
-        break;
         logMessage("Routine 0x0202 accepted. Rebooting the ECU.");
         sendECUReset();
+        break;
     default:
         break;
     }

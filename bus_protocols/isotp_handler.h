@@ -55,6 +55,8 @@ private:
     bool isReceiving;
     bool waitingForFlow;
     int framesUntilFlow;
+    int framesPerTick; //consecutive frames sent on each frameTimer tick (more than 1 only for STmin = 0)
+    static constexpr int STMIN0_FRAMES_PER_TICK = 3;
     bool processAll;
     bool issueFlowMsgs;
     bool sendPartialMessages;
