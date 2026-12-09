@@ -198,6 +198,9 @@ LilyGO T-2CAN-FD hardware.
 - A value's sparkline draws no more points than it has pixels for (first, lowest, highest and last of each pixel
   column): with a fast signal, or a log played back with the dashboard open, drawing every point kept the GUI
   thread busy and the program stopped responding.
+- DBC files that aren't UTF-8 load with their text right: GBK (files from Chinese tools, where a degrees Celsius
+  unit is the bytes A1 E6) and Latin-1 are told apart and decoded; before, such units showed as two "unknown
+  character" marks.
 - Dashboard graphs draw their lines piece by piece (QCustomPlot's fast polylines): as one wide antialiased polyline
   they took most of the GUI thread's time while a log played back.
 - In the list these codes sit in the order of their numbers and stay put while present (an ECU sends them in

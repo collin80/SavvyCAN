@@ -12,6 +12,7 @@
 #include <QJsonArray>
 #include <QJsonObject>
 #include "utility.h"
+#include <QStringDecoder>
 
 DBCHandler* DBCHandler::instance = nullptr;
 
@@ -45,6 +46,113 @@ static uint32_t dbcEncodedMessageId(const DBC_MESSAGE *msg)
         id |= 0x80000000ul; //set bit 31 if this ID is extended.
     }
     return id;
+}
+
+// ---------- the file's text encoding ----------
+
+#ifdef Q_OS_WIN
+//declared here rather than through windows.h, whose macros this file doesn't want
+extern "C" __declspec(dllimport) int __stdcall MultiByteToWideChar(unsigned int codePage, unsigned long flags,
+                                                                   const char *bytes, int byteCount,
+                                                                   wchar_t *chars, int charCount);
+#endif
+
+DbcText::Encoding DbcText::detect(const QByteArray &file)
+{
+    //UTF-8? Every byte above ASCII starts or continues a well-formed sequence
+    bool utf8 = true;
+    for (qsizetype i = 0; i < file.size() && utf8; i++)
+    {
+        const uchar c = uchar(file[i]);
+        if (c < 0x80) continue;
+        const int more = (c >= 0xC2 && c <= 0xDF) ? 1 : (c >= 0xE0 && c <= 0xEF) ? 2 : (c >= 0xF0 && c <= 0xF4) ? 3 : -1;
+        if (more < 0 || i + more >= file.size()) utf8 = false;
+        for (int k = 1; utf8 && k <= more; k++)
+            if ((uchar(file[i + k]) & 0xC0) != 0x80) utf8 = false;
+        i += more;
+    }
+    if (utf8) return Utf8;
+    //GB2312 text has its bytes above ASCII in pairs, both A1 or more. Latin-1 text nearly always has such a byte
+    //alone, before or after ASCII ("\xB0""C", "\xB5s", a letter with an accent in a word).
+    for (qsizetype i = 0; i < file.size(); i++)
+    {
+        const uchar c = uchar(file[i]);
+        if (c < 0x80) continue;
+        if (c < 0xA1 || i + 1 >= file.size() || uchar(file[i + 1]) < 0xA1) return Latin1;
+        i++;
+    }
+    return Gbk;
+}
+
+QString DbcText::decodeGbkSymbols(const QByteArray &bytes)
+{
+    QString out;
+    out.reserve(bytes.size());
+    for (qsizetype i = 0; i < bytes.size(); i++)
+    {
+        const uchar lead = uchar(bytes[i]);
+        if (lead < 0x80)
+        {
+            out.append(QChar(lead));
+            continue;
+        }
+        if (i + 1 >= bytes.size() || uchar(bytes[i + 1]) < 0x40)
+        {
+            out.append(QChar(0xFFFD));
+            continue;
+        }
+        const uchar trail = uchar(bytes[++i]);
+        char16_t c = 0xFFFD;
+        if (lead == 0xA3 && trail >= 0xA1 && trail <= 0xFE) c = char16_t(0xFF00 + (trail - 0xA0)); //full-width ASCII
+        else if (lead == 0xA6 && trail >= 0xA1 && trail <= 0xB8) //Greek capitals (no character at U+03A2)
+            c = char16_t(0x391 + (trail - 0xA1) + (trail >= 0xB2 ? 1 : 0));
+        else if (lead == 0xA6 && trail >= 0xC1 && trail <= 0xD8) //Greek small letters (final sigma left out)
+            c = char16_t(0x3B1 + (trail - 0xC1) + (trail >= 0xD2 ? 1 : 0));
+        else if (lead == 0xA1)
+        {
+            switch (trail)
+            {
+            case 0xA1: c = 0x3000; break; //ideographic space
+            case 0xC0: c = 0x00B1; break; //plus-minus
+            case 0xC1: c = 0x00D7; break; //multiplication sign
+            case 0xC2: c = 0x00F7; break; //division sign
+            case 0xE3: c = 0x00B0; break; //degree sign
+            case 0xE4: c = 0x2032; break; //prime (minutes)
+            case 0xE5: c = 0x2033; break; //double prime (seconds)
+            case 0xE6: c = 0x2103; break; //degree Celsius
+            case 0xEB: c = 0x2030; break; //per mille
+            default: break;
+            }
+        }
+        out.append(QChar(c));
+    }
+    return out;
+}
+
+QString DbcText::decode(const QByteArray &bytes, Encoding encoding)
+{
+    if (encoding == Utf8) return QString::fromUtf8(bytes);
+    if (encoding == Latin1) return QString::fromLatin1(bytes);
+    if (bytes.isEmpty()) return QString();
+#ifdef Q_OS_WIN
+    {
+        const unsigned int gbk = 936;
+        const int count = MultiByteToWideChar(gbk, 0, bytes.constData(), int(bytes.size()), nullptr, 0);
+        if (count > 0)
+        {
+            QString out(count, Qt::Uninitialized);
+            if (MultiByteToWideChar(gbk, 0, bytes.constData(), int(bytes.size()),
+                                    reinterpret_cast<wchar_t *>(out.data()), count) == count) return out;
+        }
+    }
+#endif
+    QStringDecoder named("GBK"); //there when Qt was built with ICU
+    if (named.isValid())
+    {
+        const QString out = named.decode(bytes);
+        if (!named.hasError()) return out;
+    }
+    return decodeGbkSymbols(bytes);
 }
 
 DBC_SIGNAL* DBCSignalHandler::findSignalByName(QString name)
@@ -1180,6 +1288,14 @@ bool DBCFile::loadFile(QString fileName)
         return false;
     }
 
+    //what the file's text is written in: UTF-8, or the GBK or Latin-1 of older tools
+    DbcText::Encoding encoding = DbcText::Utf8;
+    {
+        QFile raw(fileName);
+        if (raw.open(QIODevice::ReadOnly)) encoding = DbcText::detect(raw.readAll());
+    }
+    if (encoding != DbcText::Utf8) qDebug() << "DBC text is not UTF-8, read as" << (encoding == DbcText::Gbk ? "GBK" : "Latin-1");
+
     qDebug() << "Starting DBC load";
     dbc_nodes.clear();
     dbc_value_tables.clear();
@@ -1193,7 +1309,7 @@ bool DBCFile::loadFile(QString fileName)
     dbc_nodes.append(falseNode);
 
     while (!inFile->atEnd()) {
-        rawLine = QString(inFile->readLine());
+        rawLine = DbcText::decode(inFile->readLine(), encoding);
         line = rawLine.simplified();
 
         linesSinceYield++;

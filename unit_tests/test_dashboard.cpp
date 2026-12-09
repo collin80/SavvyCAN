@@ -220,6 +220,7 @@ private slots:
     void testDtcJ1939Tracker();
     void testDtcJ1939List();
     void testDtcBroadcast();
+    void testDbcTextEncodings();
     void testDtcClearCodes();
     void testDtcPollerLink();
     void testDtcPollerHints();
@@ -5797,6 +5798,57 @@ QVector<CommFrame> TestDashboard::j1939Frames()
 }
 
 //Trouble codes an ECU broadcasts in a message of its own, taking turns when it has several
+void TestDashboard::testDbcTextEncodings()
+{
+    //told apart
+    QCOMPARE(DbcText::detect("SG_ T : 0|8@1+ (1,0) [0|0] \"degC\" X"), DbcText::Utf8);
+    QCOMPARE(DbcText::detect(QString::fromUtf8("\"\u00B0C\" \"\u2103\"").toUtf8()), DbcText::Utf8);
+    QCOMPARE(DbcText::detect(QByteArray("\"\xA1\xE6\" \"\xA3\xA5\"")), DbcText::Gbk);
+    QCOMPARE(DbcText::detect(QByteArray("\"\xB0" "C\" \"\xB5s\"")), DbcText::Latin1);
+    QCOMPARE(DbcText::detect(QByteArray("caf\xE9")), DbcText::Latin1); //a high byte at the very end
+    //decoded
+    const QString celsius = QString(QChar(0x2103)), percent = QString(QChar(0xFF05));
+    QCOMPARE(DbcText::decode(QByteArray("\xA1\xE6"), DbcText::Gbk), celsius);
+    QCOMPARE(DbcText::decode(QByteArray("a\xA3\xA5z"), DbcText::Gbk), "a" + percent + "z");
+    QCOMPARE(DbcText::decode(QByteArray("\xB0" "C"), DbcText::Latin1), QString(QChar(0xB0)) + "C");
+    QCOMPARE(DbcText::decode(QByteArray("\xE2\x84\x83"), DbcText::Utf8), celsius);
+    //and without any codec, the characters units are made of
+    QCOMPARE(DbcText::decodeGbkSymbols(QByteArray("\xA1\xE6 \xA3\xA5 \xA1\xE3 \xA6\xB8 \xA6\xCC")),
+             celsius + " " + percent + " " + QChar(0xB0) + " " + QChar(0x3A9) + " " + QChar(0x3BC));
+    QCOMPARE(DbcText::decodeGbkSymbols(QByteArray("\xA6\xA1\xA6\xB1\xA6\xB2\xA6\xC1\xA6\xD8")),
+             QString() + QChar(0x391) + QChar(0x3A1) + QChar(0x3A3) + QChar(0x3B1) + QChar(0x3C9));
+    QCOMPARE(DbcText::decodeGbkSymbols(QByteArray("\xD6\xD0")), QString(QChar(0xFFFD))); //a Chinese character
+
+    //a GBK file loads with its units right, where they were two "unknown character" marks each
+    auto unitsOf = [&](const QByteArray &celsiusBytes, const QByteArray &percentBytes) {
+        const QString path = dir.filePath("encoded.dbc");
+        QFile file(path);
+        if (!file.open(QIODevice::WriteOnly)) return QStringList();
+        file.write("VERSION \"\"\n\nBU_: ECU\n\nBO_ 256 COOLING: 8 ECU\n"
+                   " SG_ InletTemp : 0|12@1+ (0.1,-40) [-40|4055] \"" + celsiusBytes + "\"  ECU\n"
+                   " SG_ Duty : 16|8@1+ (1,0) [0|100] \"" + percentBytes + "\"  ECU\n"
+                   " SG_ Speed : 24|16@1+ (1,0) [0|0] \"rpm\"  ECU\n\n");
+        file.close();
+        dbc->removeAllFiles();
+        DBCFile *loaded = dbc->loadDBCFile(path);
+        if (!loaded) return QStringList();
+        DBC_MESSAGE *msg = loaded->messageHandler->findMsgByID(256);
+        if (!msg) return QStringList();
+        QStringList units;
+        for (const char *name : {"InletTemp", "Duty", "Speed"})
+        {
+            DBC_SIGNAL *sig = msg->sigHandler->findSignalByName(name);
+            units << (sig ? sig->unitName : QString("(no signal)"));
+        }
+        return units;
+    };
+    QCOMPARE(unitsOf("\xA1\xE6", "\xA3\xA5"), QStringList({celsius, percent, "rpm"}));              //GBK
+    QCOMPARE(unitsOf("\xB0" "C", "%"), QStringList({QString(QChar(0xB0)) + "C", "%", "rpm"}));      //Latin-1
+    QCOMPARE(unitsOf("\xC2\xB0" "C", "%"), QStringList({QString(QChar(0xB0)) + "C", "%", "rpm"}));  //UTF-8
+    QCOMPARE(unitsOf("degC", "%"), QStringList({"degC", "%", "rpm"}));                              //ASCII
+    dbc->removeAllFiles();
+}
+
 void TestDashboard::testDtcBroadcast()
 {
     QList<DtcBroadcast> list;
