@@ -1051,6 +1051,7 @@ void CommFrameModel::addFrame(const CommFrame& frame, bool autoRefresh = false)
         try
         {
             frames.append(tempFrame);
+            m_idCounts[(int)tempFrame.frameId()]++;
 
             if (passesFrameFilters(tempFrame))
             {
