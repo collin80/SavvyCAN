@@ -165,6 +165,11 @@ DBCMessageEditor::DBCMessageEditor(QWidget *parent) :
 DBCMessageEditor::~DBCMessageEditor()
 {
     removeEventFilter(this);
+    //The edit handlers are lambdas without this as their context, so they stay connected until the widgets go.
+    //QDialog's destructor hides the dialog after this one has run, and a line edit losing focus then emits
+    //editingFinished into a handler reading ui and this editor's members, both gone by then. Quiet them first.
+    const auto children = findChildren<QObject *>();
+    for (QObject *child : children) child->blockSignals(true);
     delete ui;
 }
 
