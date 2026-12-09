@@ -644,6 +644,15 @@ still redraw at most 10 times a second. Fast updates read every frame, including
 filters. A loaded log works the same either way.
 
 
+Keep Up While Hidden
+====================
+
+**Options > Keep Up While Hidden** (on by default) keeps the dashboard reading frames while its window is closed or
+minimised. Nothing is drawn meanwhile, and the window shows at once when it comes back. With it off, the dashboard
+does no work while hidden and reads the whole capture again when it shows, which can take a while in a long
+capture.
+
+
 Saving and Opening
 ==================
 
