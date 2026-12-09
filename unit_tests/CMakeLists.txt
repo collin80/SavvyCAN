@@ -373,6 +373,8 @@ set(TEST_SOURCES_DASHBOARD
     ../bus_protocols/obd2_pollset.cpp
     ../bus_protocols/obd2_pids.cpp
     ../dashboard/signalhub.cpp
+    ../dashboard/frametimeline.cpp
+    ../dashboard/timescrubber.cpp
     ../dashboard/signalpickerdialog.cpp
     ../dashboard/signalref.cpp
     ../dbc/dbchandler.cpp

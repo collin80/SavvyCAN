@@ -13,6 +13,7 @@
 #include "dtctracker.h"
 #include "dashpollset.h"
 #include "dashsender.h"
+#include "frametimeline.h"
 
 class QAction;
 class QCheckBox;
@@ -25,6 +26,7 @@ class DashWidget;
 class SignalHub;
 class SignalTree;
 class ControlWidget;
+class TimeScrubber;
 
 //The Dashboard menu's window: DBC signals as values, gauges, bars, lamps, graphs, statistics and tables laid out on
 //pages, saved to and opened from .sdash files. Knows nothing about MainWindow: frames come in through
@@ -164,11 +166,20 @@ public:
     int alertCount() const { return openAlerts.size(); } //alerts shown and not acknowledged
     QString alertText() const; //the banner's text
 
-    //log review: the values at a moment in the frame list, until new frames come in or Live is clicked
-    void reviewAt(double seconds);
+    //log review: the values at a moment in the frame list. It holds while frames come in (and as the oldest roll
+    //off), until Live is clicked or the list is cleared or replaced
+    void reviewAt(double seconds);       //at a time in the frame list (a graph click, the frame list's cursor)
+    void reviewAtFrame(int end);         //after the first end frames of the list (the time scrubber)
     void endReview();
     bool isReviewing() const { return reviewing; }
     double reviewTime() const { return reviewSeconds; }
+    int reviewFrameEnd() const { return reviewEnd; }
+    //the time scrubber along the bottom; shown unless turned off in Options, remembered on this computer
+    void setScrubberVisible(bool on);
+    bool isScrubberVisible() const;
+    TimeScrubber *timeScrubber() const { return scrubber; }
+    const FrameTimeline &frameTimeline() const { return timeline; }
+    static constexpr int ScrubMs = 100; //values follow a dragged handle at most this often
     //follow the time cursor of the frame list and graph windows (gotCenterTimeID); on by default
     void setFollowCursor(bool on);
     bool isFollowingCursor() const { return followCursor; }
@@ -249,6 +260,11 @@ private:
     void repaintWidgets();
     void valuesChanged();
     void updateReviewBanner();
+    void startReview(int end, qint64 atUs);
+    bool syncTimeline(); //true when the moment under review rolled off the list
+    void updateScrubber();
+    void scrubTo(qint64 positionUs, bool done);
+    void applyScrub();
     void applyDtcSettings(const DtcSettings &settings); //to the tracker, loading the descriptions
     void triggerFired(const TriggerHit &hit);
     void updateAlertBanner();
@@ -270,6 +286,13 @@ private:
     bool reloadPending = false;
     bool reviewing = false;
     double reviewSeconds = 0.0;
+    int reviewEnd = 0;                           //the review is after this many frames of the list
+    qint64 reviewAtUs = SignalHub::AtLastFrame; //the moment picked by time, or the clock at the last of those frames
+    FrameTimeline timeline;
+    TimeScrubber *scrubber;
+    QAction *scrubberAction;
+    QTimer scrubTimer;
+    int scrubPending = -1; //a dragged handle's review, waiting for scrubTimer
     bool followCursor = true;
     bool fastUpdates = false;
     bool repaintPending = false; //fast updates: values changed, repainted with the next animation step
