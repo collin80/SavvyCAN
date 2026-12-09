@@ -16,6 +16,9 @@ GraphWidget::GraphWidget(const DashWidgetConfig &config, SignalHub *hub, QWidget
     if (legendFont.pointSizeF() > 0) legendFont.setPointSizeF(legendFont.pointSizeF() * 0.9);
     plotView->legend->setFont(legendFont);
     plotView->legend->setRowSpacing(0);
+    //lines wider than a pixel drawn piece by piece: as one polyline they took most of the GUI thread's time with a few
+    //graphs of fast signals on a page (the joins between pieces are a little less neat, which doesn't show at 1.6 px)
+    plotView->setPlottingHints(plotView->plottingHints() | QCP::phFastPolylines);
     plotView->xAxis->setLabel(tr("seconds"));
     cursorLine = new QCPItemStraightLine(plotView);
     cursorLine->point1->setCoords(0.0, 0.0);
