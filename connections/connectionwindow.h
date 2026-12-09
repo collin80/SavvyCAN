@@ -81,7 +81,7 @@ private:
     void populateBusDetails(int offset);
     void populateStandardBusSpeeds(); // fill cbBusSpeed with the standard static bitrate list
     void loadConnections();
-    void saveConnections();
+    void saveConnections(bool always = false); //always: even with Save/Restore connections turned off
     void showEvent(QShowEvent *);
     void closeEvent(QCloseEvent *event);
     bool eventFilter(QObject *obj, QEvent *event);
