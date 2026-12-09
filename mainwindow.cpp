@@ -3646,6 +3646,14 @@ bool MainWindow::launchDashboard(const QString &path, bool technician, bool full
     if (error) *error = problem;
     technicianMode = technician;
     dashboardWindow->setLocked(technician);
+    if (technician && connectionWindow)
+    {
+        //the technician sets nothing up: the saved connections are made at the start, and kept on exit, whatever
+        //Settings > Save/Restore CAN bus connections says (it does nothing when they were restored already)
+        connectionWindow->setAlwaysSave(true);
+        connectionWindow->connectSaved();
+        dashboardWindow->updateConnectionBar();
+    }
     if (fullScreen && !dashboardWindow->isFullScreen()) dashboardWindow->toggleFullScreen();
     return opened;
 }

@@ -874,7 +874,7 @@ void ConnectionWindow::saveConnections(bool always)
        wiped any previously-saved connections. Gate the save the same way so the checkbox
        truly controls both save and restore, and an opt-out user's saved set is left intact.
        Default ON (matches loadConnections): fresh/unset configs persist; explicit false opts out. */
-    if (!always && !settings.value("Main/SaveRestoreConnections", true).toBool())
+    if (!always && !alwaysSave && !settings.value("Main/SaveRestoreConnections", true).toBool())
         return;
 
     QList<CANConnection*>& conns = CANConManager::getInstance()->getConnections();
