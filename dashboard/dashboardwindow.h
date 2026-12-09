@@ -152,6 +152,7 @@ public:
     //once these are set.
     void setCaptureLog(std::function<void()> toggle, std::function<QString()> file);
     bool isCaptureLogging() const { return !captureLogFile.isEmpty(); }
+    QString captureLogText() const; //what the bar says about it: always shown, logging or not
 
     //The connection bar: how the connections stand, and connecting the saved ones or disconnecting. The
     //connections themselves are set up once, in the Connection window; setUp opens it.

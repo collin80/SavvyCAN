@@ -1814,17 +1814,27 @@ void DashboardWindow::setCaptureLog(std::function<void()> toggle, std::function<
     captureLogFileNow = std::move(file);
     logAction->setVisible(bool(captureLogToggle));
     updateCaptureLog();
+    updateConnectionBar(); //the bar shows the logging state too
 }
 
 void DashboardWindow::updateCaptureLog()
 {
     const QString file = captureLogFileNow ? captureLogFileNow() : QString();
-    if (file == captureLogFile && !logAction->text().isEmpty()) return;
+    if (file == captureLogFile && !captureLogLabel->text().isEmpty()) return;
     captureLogFile = file;
     logAction->setText(file.isEmpty() ? tr("Start Logging") : tr("Stop Logging"));
-    captureLogLabel->setText(file.isEmpty() ? QString() : tr("Logging to %1").arg(QFileInfo(file).fileName()));
-    captureLogLabel->setToolTip(file);
-    captureLogLabel->setVisible(!file.isEmpty());
+    //always there, so it's as plain that nothing is being logged as that something is
+    captureLogLabel->setText(file.isEmpty() ? tr("Not logging")
+                                            : tr("%1 Logging to %2").arg(QChar(0x25CF)).arg(QFileInfo(file).fileName()));
+    captureLogLabel->setStyleSheet(file.isEmpty() ? QString() : QString("color: #c8372d; font-weight: bold;"));
+    captureLogLabel->setToolTip(file.isEmpty() ? tr("Frames aren't being written to a log file. Start Logging "
+                                                    "starts one") : file);
+    captureLogLabel->setVisible(bool(captureLogToggle)); //no logging to show without the main window's
+}
+
+QString DashboardWindow::captureLogText() const
+{
+    return captureLogLabel->text();
 }
 
 void DashboardWindow::setConnectionLink(const ConnectionLink &link)
@@ -1837,9 +1847,16 @@ void DashboardWindow::updateConnectionBar()
 {
     if (!connectionLink.state)
     {
-        connectionBar->setVisible(false);
+        //no connections to show: the bar is still there for the logging state, when there is logging
+        connectionDot->setVisible(false);
+        connectionLabel->clear();
+        connectButton->setVisible(false);
+        connectionSetUpButton->setVisible(false);
+        connectionBar->setVisible(bool(captureLogToggle));
         return;
     }
+    connectionDot->setVisible(true);
+    connectButton->setVisible(true);
     const ConnectionState state = connectionLink.state();
     QString text;
     QString colour;
