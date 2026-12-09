@@ -822,9 +822,39 @@ void ConnectionWindow::loadConnections()
     }
 }
 
+int ConnectionWindow::savedConnectionCount() const
+{
+    return int(QSettings().value("connections/portNames").toStringList().count());
+}
+
+void ConnectionWindow::connectSaved()
+{
+    if (connModel->rowCount() > 0) return;
+    loadConnections();
+    keepSavedSet = false;
+}
+
+void ConnectionWindow::disconnectAll()
+{
+    if (connModel->rowCount() == 0) return;
+    saveConnections(); //what connectSaved() brings back
+    keepSavedSet = true;
+    while (connModel->rowCount() > 0)
+    {
+        CANConnection *conn_p = connModel->getAtIdx(0);
+        if (!conn_p) break;
+        connModel->remove(conn_p);
+        conn_p->stop();
+        delete conn_p;
+    }
+}
+
 void ConnectionWindow::saveConnections()
 {
     QSettings settings;
+
+    if (connModel->rowCount() > 0) keepSavedSet = false;
+    else if (keepSavedSet) return; //disconnected from the dashboard: the saved set is what to connect again
 
     /* Honor the Settings -> "Save/Restore CAN bus connections" checkbox for SAVING, not
        just restoring. loadConnections() is already gated on this setting (default off),
