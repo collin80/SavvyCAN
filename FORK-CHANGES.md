@@ -185,6 +185,21 @@ LilyGO T-2CAN-FD hardware.
 
 ## Change log
 
+### 2026-12-09: A dashboard for a technician (`technician-mode`)
+
+- **Start Logging / Stop Logging** on the dashboard toolbar: the main window's continuous logging, with its file
+  dialog and its notes dialogs. The bar under the toolbar shows the file being written.
+- **A connection bar** under the toolbar: each adapter, whether it is connected, and its buses with their bit rates,
+  with **Connect** / **Disconnect**. It uses the connections saved in the Connection window, which are set up
+  once; disconnecting keeps the saved set, and a saved set that can't be loaded counts as none.
+- **Start-up options:** `--dashboard <file.sdash>` opens that dashboard; `--technician` shows only the dashboard,
+  locked (New, Open, Save, Add, Edit Layout, Signals, Derived, Triggers and Paste Layout hidden, Esc doesn't close
+  it), and closing it ends the program; `--fullscreen` shows it full screen. In technician mode the saved
+  connections are made at the start and saved on exit, whatever Settings > Save/Restore CAN bus connections says.
+- **Options > Keep Up While Hidden** (on by default): the dashboard keeps decoding frames while its window is
+  closed or minimised, without drawing, so showing it again no longer rebuilds everything from the whole frame
+  list (which froze the window for a long time in a long capture). Off gives the old behaviour.
+
 ### 2026-12-07: GVRET ignores time sync replies it didn't ask for (`gvret-sync-guard`)
 
 The two "clock jumps" on the first Astra car test (+1,754 s and +20.5 s) were most likely not the T-2CAN-FD's clock.
