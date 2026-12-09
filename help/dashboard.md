@@ -667,7 +667,9 @@ SavvyCAN can be started with options, for a shortcut a technician uses:
 - `--fullscreen` (with `--dashboard`) shows it full screen.
 
 For example: `SavvyCAN.exe --dashboard "C:\Dashboards\charger.sdash" --technician`. The connections and the DBC
-files are the saved ones, so set them up once by starting SavvyCAN normally.
+files are the saved ones, so set them up once. With `--technician` the saved connections are made at the start and
+saved again on exit, whatever Settings > Save/Restore CAN bus connections says; when none is saved yet, the bar's
+**Connections...** button opens the Connection window to add one.
 
 
 Keep Up While Hidden

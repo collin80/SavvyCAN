@@ -35,6 +35,9 @@ public:
     int savedConnectionCount() const; //how many the saved settings hold
     void connectSaved();              //makes the saved connections, when there are none now
     void disconnectAll();             //stops and removes every connection; the saved set stays for connectSaved()
+    //technician mode: the connections are saved on exit even with Save/Restore connections turned off, so a
+    //connection set up from the dashboard is there at the next start
+    void setAlwaysSave(bool on) { alwaysSave = on; }
     ~ConnectionWindow();
 
 signals:
@@ -70,6 +73,7 @@ private:
     QPushButton *btnPiFlexConfig = nullptr; //added in code; only enabled for a PicoFlexRay connection
     QSettings *settings;
     CANConnectionModel *connModel;
+    bool alwaysSave = false;
     bool keepSavedSet = false; //disconnectAll() emptied the list: closing mustn't save that over the saved set
     QUdpSocket *rxBroadcastGVRET;
     QUdpSocket *rxBroadcastKayak;
