@@ -1293,10 +1293,21 @@
           "items": {
             "type": "object",
             "required": [
-              "name",
-              "file",
-              "message",
-              "signal"
+              "name"
+            ],
+            "anyOf": [
+              {
+                "required": [
+                  "file",
+                  "message",
+                  "signal"
+                ]
+              },
+              {
+                "required": [
+                  "derived"
+                ]
+              }
             ],
             "properties": {
               "name": {
@@ -1316,10 +1327,14 @@
                 "type": "integer",
                 "minimum": -1,
                 "default": -1
+              },
+              "derived": {
+                "type": "string",
+                "description": "Instead of file, message and signal: another derived signal, by name."
               }
             }
           },
-          "description": "Each name in the expression tied to a DBC signal. May be left out: SavvyCAN looks the names up when the layout is pasted."
+          "description": "Each name in the expression tied to a DBC signal, or to another derived signal. May be left out: SavvyCAN looks the names up (DBC signals and the other derived signals) when the layout is pasted."
         },
         "min": {
           "type": "number",

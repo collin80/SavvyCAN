@@ -158,6 +158,9 @@ private slots:
     void testExpressions();
     void testHubDerived();
     void testHubDerivedHistory();
+    void testDerivedOrder();
+    void testHubDerivedChains();
+    void testDerivedDialogChains();
     void testHubReview();
     void testWindowReview();
     void testWindowFastUpdates();
@@ -2749,6 +2752,162 @@ void TestDashboard::testTableWidget()
     table->resize(300, 70); //too short for all of them: the last row says how many more
     table->grab();
     QVERIFY(table->rowsShown() < 5);
+}
+
+static DerivedSignal usesDerived(const QString &name, const QString &expression, const QStringList &uses)
+{
+    DerivedSignal d;
+    d.name = name;
+    d.expression = expression;
+    for (const QString &u : uses) d.inputs.append({u, SignalRef::derivedSignal(u)});
+    return d;
+}
+
+void TestDashboard::testDerivedOrder()
+{
+    DerivedSignal power = powerSignal(ref("ENGINE", "RPM"), ref("ENGINE", "Torque"));
+    const QList<DerivedSignal> list = {
+        usesDerived("Quad", "Double * 2", {"Double"}),
+        usesDerived("Mix", "Quad + Power", {"Quad", "Power"}),
+        usesDerived("Double", "Power * 2", {"Power"}),
+        power,
+        usesDerived("Loop1", "Loop2 + 1", {"Loop2"}),
+        usesDerived("Loop2", "Loop1 + 1", {"Loop1"}),
+        usesDerived("Self", "Self * 2", {"Self"}),
+        usesDerived("AfterLoop", "Loop1 * 2", {"Loop1"}),
+        usesDerived("Elsewhere", "Nope * 2", {"Nope"}),
+    };
+    QList<QStringList> loops;
+    const QStringList order = DerivedSignal::evaluationOrder(list, &loops);
+    QCOMPARE(order.count(), 6);
+    for (const QString &name : {"Quad", "Mix", "Double", "Power", "AfterLoop", "Elsewhere"}) QVERIFY(order.contains(name));
+    QVERIFY(order.indexOf("Power") < order.indexOf("Double"));
+    QVERIFY(order.indexOf("Double") < order.indexOf("Quad"));
+    QVERIFY(order.indexOf("Quad") < order.indexOf("Mix"));
+    QCOMPARE(loops.count(), 2);
+    QVERIFY(loops.contains(QStringList({"Loop1", "Loop2"})));
+    QVERIFY(loops.contains(QStringList({"Self"})));
+    QCOMPARE(DerivedSignal::evaluationOrder({}), QStringList());
+}
+
+void TestDashboard::testHubDerivedChains()
+{
+    const DerivedSignal power = powerSignal(ref("ENGINE", "RPM"), ref("ENGINE", "Torque"));
+    const SignalRef quad = SignalRef::derivedSignal("Quad");
+    //listed users first, to show the order comes from what each one uses
+    for (bool reversed : {false, true})
+    {
+        QList<DerivedSignal> list = {power, usesDerived("Double", "Power * 2", {"Power"}),
+                                     usesDerived("Quad", "Double * 2", {"Double"})};
+        if (reversed) std::reverse(list.begin(), list.end());
+        frames.clear();
+        SignalHub hub(dbc);
+        hub.setDerivedSignals(list);
+        hub.addSignal(quad);
+        QCOMPARE(hub.signalRefs(), QList<SignalRef>({quad})); //Power and Double are worked out, not shown
+        QVERIFY(hub.value(quad).found);
+        QVERIFY(hub.problem(quad).isEmpty());
+        QCOMPARE(hub.value(quad).info.messageId, 256u);
+
+        frames << engineTorque(3000, 200, 1000);
+        hub.framesUpdated(frames, 1);
+        SignalValue v = hub.value(quad);
+        QVERIFY(v.hasValue);
+        QVERIFY(qFuzzyCompare(v.value, 4 * 3000.0 * 200.0 / 9549.0));
+        QCOMPARE(v.updates, quint64(1)); //worked out once in the frame, after Power and Double
+        QCOMPARE(v.frameTimeUs, qint64(1000));
+
+        //history goes all the way down the chain, and a reload rebuilds it in order
+        hub.requestHistory(quad, 5000);
+        for (int i = 1; i <= 10; i++) frames << engineTorque(1000 + i * 100, 100, 1000 + i * 100000);
+        hub.framesUpdated(frames, 10);
+        QCOMPARE(hub.history(quad).count(), 10);
+        QVERIFY(qFuzzyCompare(hub.history(quad).last().y(), 4 * 2000.0 * 100.0 / 9549.0));
+        hub.reloadFromFrames(frames);
+        QVERIFY(qFuzzyCompare(hub.value(quad).value, 4 * 2000.0 * 100.0 / 9549.0));
+        QCOMPARE(hub.history(quad).count(), 11);
+
+        //nothing shown: nothing kept
+        hub.releaseHistory(quad, 5000);
+        hub.removeSignal(quad);
+        QVERIFY(hub.signalRefs().isEmpty());
+        QVERIFY(!hub.value(SignalRef::derivedSignal("Double")).hasValue);
+        QVERIFY(!hub.value(ref("ENGINE", "RPM")).hasValue);
+    }
+
+    //what can be wrong with a chain
+    DerivedSignal broken = power;
+    broken.name = "Broken";
+    broken.expression = "RPM *";
+    SignalHub hub(dbc);
+    hub.setDerivedSignals({usesDerived("Loop1", "Loop2 + 1", {"Loop2"}), usesDerived("Loop2", "Loop1 + 1", {"Loop1"}),
+                           usesDerived("Self", "Self * 2", {"Self"}), usesDerived("AfterLoop", "Loop1 * 2", {"Loop1"}),
+                           usesDerived("Elsewhere", "Nope * 2", {"Nope"}), broken,
+                           usesDerived("OnBroken", "Broken + 1", {"Broken"})});
+    for (const QString &name : {"Loop1", "Self", "AfterLoop", "Elsewhere", "OnBroken"})
+        hub.addSignal(SignalRef::derivedSignal(name));
+    QVERIFY(hub.problem(SignalRef::derivedSignal("Loop1")).contains("Loop1, Loop2"));
+    QVERIFY(hub.problem(SignalRef::derivedSignal("Self")).contains("itself"));
+    QVERIFY(hub.problem(SignalRef::derivedSignal("AfterLoop")).contains("Loop1"));
+    QVERIFY(hub.problem(SignalRef::derivedSignal("Elsewhere")).contains("Nope"));
+    QVERIFY(hub.problem(SignalRef::derivedSignal("OnBroken")).contains("Broken"));
+    for (const QString &name : {"Loop1", "Self", "AfterLoop", "Elsewhere", "OnBroken"})
+        QVERIFY(!hub.value(SignalRef::derivedSignal(name)).found);
+    frames.clear();
+    frames << engineTorque(3000, 200, 1000);
+    hub.framesUpdated(frames, 1); //nothing to work out, and nothing goes round for ever
+    QVERIFY(!hub.value(SignalRef::derivedSignal("AfterLoop")).hasValue);
+}
+
+void TestDashboard::testDerivedDialogChains()
+{
+    //typed names tie to the other derived signals
+    DerivedSignal d;
+    d.name = "Double";
+    d.expression = "Power * 2 + RPM";
+    QString error;
+    QVERIFY(!DerivedSignalsDialog::bindInputs(d, dbc, &error)); //without them, Power is unknown
+    QVERIFY(DerivedSignalsDialog::bindInputs(d, dbc, &error, {"Power"}));
+    QCOMPARE(d.inputs.count(), 2);
+    QCOMPARE(d.inputs[0].ref, SignalRef::derivedSignal("Power"));
+    QCOMPARE(d.inputs[1].ref, ref("ENGINE", "RPM"));
+    DerivedSignal self;
+    self.name = "Power";
+    self.expression = "Power + 1";
+    QVERIFY(!DerivedSignalsDialog::bindInputs(self, dbc, &error, {"Double"}));
+    QVERIFY(error.contains("itself"));
+    DerivedSignal both;
+    both.expression = "RPM * 2";
+    QVERIFY(!DerivedSignalsDialog::bindInputs(both, dbc, &error, {"RPM"})); //a derived RPM and the DBC's
+    QVERIFY(error.contains("Insert Signal"));
+
+    DerivedSignalsDialog dialog({powerSignal(ref("ENGINE", "RPM"), ref("ENGINE", "Torque"))}, dbc);
+    dialog.addDerived();
+    dialog.setName("Double");
+    dialog.insertSignal(SignalRef::derivedSignal("Power"));
+    QCOMPARE(dialog.derivedSignals().at(1).expression, QString("Power"));
+    dialog.setFormula("Power * 2");
+    QVERIFY2(dialog.errorText().isEmpty(), qPrintable(dialog.errorText()));
+    QCOMPARE(dialog.derivedSignals().at(1).inputs.first().ref, SignalRef::derivedSignal("Power"));
+    dialog.insertSignal(SignalRef::derivedSignal("Double")); //not itself
+    QCOMPARE(dialog.derivedSignals().at(1).expression, QString("Power * 2"));
+
+    //renaming Power: Double's formula follows it
+    dialog.selectRow(0);
+    dialog.setName("Watts");
+    QCOMPARE(dialog.derivedSignals().at(1).inputs.first().ref, SignalRef::derivedSignal("Watts"));
+    QVERIFY2(dialog.errorText().isEmpty(), qPrintable(dialog.errorText()));
+    QCOMPARE(dialog.renames().value("Power"), QString("Watts"));
+
+    //a loop isn't let through
+    dialog.setFormula("Double + RPM * Torque / 9549");
+    QVERIFY(dialog.errorText().contains("loop"));
+    dialog.setFormula("RPM * Torque / 9549");
+    QVERIFY(dialog.errorText().isEmpty());
+
+    //nor a derived signal that's gone
+    dialog.removeCurrent();
+    QVERIFY(dialog.errorText().contains("Watts"));
 }
 
 void TestDashboard::testDerivedDialog()
@@ -9019,7 +9178,7 @@ void TestDashboard::testImportControlsAndFormulas()
     QCOMPARE(watts.inputs.size(), 2);
     QCOMPARE(watts.inputs[0].ref.file, aiFile);
     QCOMPARE(watts.inputs[1].ref, ref("ENGINE", "Torque"));
-    QVERIFY(notes.contains("Derived signal Broken: \"Nope\" isn't a signal in the loaded DBC files."));
+    QVERIFY(notes.contains("Derived signal Broken: \"Nope\" isn't a signal in the loaded DBC files or a derived signal."));
     QCOMPARE(import.layout().triggers.size(), 1);
     QCOMPARE(import.layout().triggers[0].inputs.size(), 1);
     QCOMPARE(import.layout().triggers[0].inputs[0].ref, ref("ENGINE", "Coolant"));

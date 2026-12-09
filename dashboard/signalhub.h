@@ -314,6 +314,8 @@ private:
     bool walkBack(const QVector<CommFrame> &frames, int end, int historyEnd, int sinceJump);
     void syncInputs(); //derived signals' inputs into entries, counted, with the history they need
     bool evaluateDerived(const QString &name, qint64 frameUs, bool withHistory);
+    //the derived signals whose inputs changed in a frame, then those using them, in derivedOrder
+    void evaluateChanged(const QVector<QString> &changed, qint64 us, QVector<int> &changedTriggers);
     void rebuildDerived(); //after a reload: latest values and history from the inputs'
     struct TriggerState
     {
@@ -340,6 +342,8 @@ private:
     QHash<SignalRef, Entry> entries;
     QHash<MessageRef, MessageEntry> messages;
     QHash<QString, Derived> derived;
+    QStringList derivedOrder;          //the working ones, each after the derived signals it uses
+    QHash<QString, int> derivedRank;   //place in derivedOrder
     QMultiHash<SignalRef, QString> dependents; //input -> the derived signals shown that use it
     QVector<TriggerState> triggers;
     QMultiHash<SignalRef, int> triggerDeps; //input -> triggers using it

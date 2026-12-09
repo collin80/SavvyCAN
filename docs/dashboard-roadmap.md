@@ -1031,7 +1031,8 @@ Follow-ups left out on purpose, each small enough for its own PR if wanted:
   - It should use the steady clock of `dashboard-clock-fix`, so stray timestamps and clock jumps don't stretch
     the slider.
 
-- A derived signal that uses another derived signal (needs an evaluation order and a loop check).
+- A derived signal that uses another derived signal (needs an evaluation order and a loop check). Built in
+  `derived-chains`, see the help.
 - Clearing J1939 (DM3/DM11) and KWP2000 codes; choosing one UDS group in the clear dialog (5f).
 - A click on a dashboard graph moves the main frame list, but not graph or flow windows. Forwarding it would
   mean MainWindow passing its own `sendCenterTimeID` on, which changes how those windows sync with each other.

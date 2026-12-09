@@ -615,10 +615,16 @@ Formulas can use:
 - `& | << >>` on whole numbers, for bits packed into a signal;
 - `abs min max sqrt pow round floor ceil clamp log log10 exp sin cos tan atan2 sign if`, and `pi` and `e`.
 
+A formula can use other derived signals too, by name or with **Insert Signal...** (they're listed under **Derived
+signals**). For example `Energy` can be worked out from `Power`. Each is worked out after the ones it uses, in the
+same frame. A formula can't use its own signal, directly or through others: the dialog says which signals go round
+in a loop, and won't close until it's fixed. When a name belongs to a derived signal and a DBC signal both, use
+Insert Signal to pick one.
+
 Derived signals show in the Signals panel under **Derived signals** and in the signal lists, and work in every kind
 of widget. The value is worked out each time one of its signals changes, once all of them have had a value; a
 division by 0 keeps the last value. Derived signals are saved in the `.sdash` file. Renaming one in the dialog
-renames it in the widgets too.
+renames it in the widgets, and in the formulas of other derived signals that use it.
 
 
 Reviewing a Log

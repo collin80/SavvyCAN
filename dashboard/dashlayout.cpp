@@ -4,7 +4,10 @@
 #include <QJsonDocument>
 #include <QObject>
 #include <QSaveFile>
+#include <QHash>
+#include <QVector>
 #include <algorithm>
+#include <functional>
 
 namespace {
 //fields read into named members; everything else stays in extra
@@ -199,6 +202,69 @@ QJsonObject DerivedSignal::toJson() const
     }
     mergeInto(obj, extra);
     return obj;
+}
+
+QStringList DerivedSignal::evaluationOrder(const QList<DerivedSignal> &list, QList<QStringList> *loops)
+{
+    //Tarjan's strongly connected components: each comes out after every component it uses
+    QHash<QString, int> index;
+    for (int i = 0; i < list.size(); i++)
+        if (!list[i].name.isEmpty() && !index.contains(list[i].name)) index.insert(list[i].name, i);
+    const int n = int(list.size());
+    QVector<QVector<int>> uses(n);
+    QVector<bool> selfUse(n, false);
+    for (int i = 0; i < n; i++)
+    {
+        if (index.value(list[i].name, -1) != i) continue; //nameless, or a second one of that name
+        for (const DerivedInput &in : list[i].inputs)
+        {
+            if (!in.ref.derived) continue;
+            const int j = index.value(in.ref.signal, -1);
+            if (j < 0) continue;
+            if (j == i) selfUse[i] = true;
+            else if (!uses[i].contains(j)) uses[i].append(j);
+        }
+    }
+    QVector<int> order(n, -1), low(n, 0);
+    QVector<bool> onStack(n, false);
+    QVector<int> stack;
+    int counter = 0;
+    QStringList result;
+    if (loops) loops->clear();
+    std::function<void(int)> visit = [&](int v) {
+        order[v] = low[v] = counter++;
+        stack.append(v);
+        onStack[v] = true;
+        for (int w : uses[v])
+        {
+            if (order[w] < 0)
+            {
+                visit(w);
+                low[v] = std::min(low[v], low[w]);
+            }
+            else if (onStack[w]) low[v] = std::min(low[v], order[w]);
+        }
+        if (low[v] != order[v]) return;
+        QVector<int> component;
+        int w;
+        do
+        {
+            w = stack.takeLast();
+            onStack[w] = false;
+            component.append(w);
+        } while (w != v);
+        if (component.size() == 1 && !selfUse[v]) result.append(list[v].name);
+        else if (loops)
+        {
+            std::sort(component.begin(), component.end());
+            QStringList names;
+            for (int c : component) names << list[c].name;
+            loops->append(names);
+        }
+    };
+    for (int i = 0; i < n; i++)
+        if (index.value(list[i].name, -1) == i && order[i] < 0) visit(i);
+    return result;
 }
 
 DerivedSignal DerivedSignal::fromJson(const QJsonObject &obj)

@@ -25,8 +25,10 @@ public:
     QList<DerivedSignal> derivedSignals() const;
     QHash<QString, QString> renames() const; //old name -> new, for the ones that were there when it opened
 
-    //ties each name in d's formula to a signal: those already tied stay, the rest are looked up in the DBC files
-    static bool bindInputs(DerivedSignal &d, DBCHandler *handler, QString *error);
+    //ties each name in d's formula to a signal: those already tied stay, the rest are looked up in the DBC files,
+    //or are one of derivedNames (other derived signals it may use)
+    static bool bindInputs(DerivedSignal &d, DBCHandler *handler, QString *error,
+                           const QStringList &derivedNames = QStringList());
     static QList<SignalRef> findSignals(const QString &name, DBCHandler *handler); //"Signal" or "Message.Signal"
 
     QString errorText() const; //what stops OK, or empty
@@ -62,6 +64,7 @@ private:
 
     QList<Row> rows;
     int current = -1;
+    QStringList otherNames(int row) const; //the other derived signals, which row's formula may use
     bool loading = false;
     DBCHandler *dbcHandler;
 
