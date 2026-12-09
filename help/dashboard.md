@@ -649,7 +649,8 @@ Logging and Connections on the Dashboard
 
 **Start Logging** on the toolbar starts continuous logging, as File > Start Continuous Logging does: it asks for
 the file, and for the notes of the capture when that is turned on. The button then reads **Stop Logging**; stopping
-asks for the notes that go into the log. The bar under the toolbar shows the file being written.
+asks for the notes that go into the log. The bar under the toolbar always says how logging stands: **Not logging**,
+or in red the file being written.
 
 That bar also shows the connections: each adapter, whether it is connected, and its buses with their bit rates.
 **Disconnect** stops and releases them all; **Connect** makes the saved ones again. The adapter, its buses and bit

@@ -2750,10 +2750,16 @@ void TestDashboard::testWindowCaptureLogAndConnections()
     QVERIFY(window.captureLogAction()->isVisible());
     QCOMPARE(window.captureLogAction()->text(), QString("Start Logging"));
     QVERIFY(!window.isCaptureLogging());
+    QCOMPARE(window.captureLogText(), QString("Not logging")); //said when it isn't, too
     window.captureLogAction()->trigger();
     QCOMPARE(toggles, 1);
     QVERIFY(window.isCaptureLogging());
     QCOMPARE(window.captureLogAction()->text(), QString("Stop Logging"));
+    QVERIFY(window.captureLogText().endsWith("Logging to run 1.csv"));
+    logFile.clear(); //stopped from the main window's menu: the bar follows with the next refresh
+    QTRY_COMPARE(window.captureLogText(), QString("Not logging"));
+    logFile = "C:/logs/run 1.csv";
+    QTRY_VERIFY(window.isCaptureLogging());
     window.captureLogAction()->trigger();
     QCOMPARE(toggles, 2);
     QVERIFY(!window.isCaptureLogging());
