@@ -178,6 +178,12 @@ public:
     void setFastUpdates(bool on);
     bool isFastUpdates() const { return fastUpdates; }
 
+    //keep up while hidden: frames are still decoded while the window is closed or minimised (nothing is drawn), so
+    //showing it again has nothing to catch up on. Off: the values are rebuilt from the whole frame list when the
+    //window shows, which takes seconds in a long capture. On by default.
+    void setKeepUpWhileHidden(bool on);
+    bool keepsUpWhileHidden() const { return keepUpHidden; }
+
     void setEditMode(bool on);
     bool isEditMode() const { return editing; }
     void setSignalsPanelVisible(bool on);
@@ -272,6 +278,9 @@ private:
     double reviewSeconds = 0.0;
     bool followCursor = true;
     bool fastUpdates = false;
+    bool keepUpHidden = true;
+    bool shownOnce = false;      //the values have been loaded for a showing window; before that there's nothing to keep up
+    bool leavesFrames() const;   //paused, or hidden and not keeping up: the frame list catches it up later
     bool repaintPending = false; //fast updates: values changed, repainted with the next animation step
     QString openError;
     QString dtcError; //the descriptions file couldn't be read
@@ -331,6 +340,7 @@ private:
     QAction *fullScreenAction;
     QAction *followAction;
     QAction *fastAction;
+    QAction *keepUpAction;
     QTimer refreshTimer;
     QTimer animationTimer;
     QElapsedTimer animationClock;

@@ -121,6 +121,12 @@ DashboardWindow::DashboardWindow(const QVector<CommFrame> *frames, DBCHandler *h
     fastAction->setCheckable(true);
     fastAction->setToolTip(tr("Update as frames arrive (about 50 times a second) instead of 4 times a second"));
     connect(fastAction, &QAction::toggled, this, &DashboardWindow::setFastUpdates);
+    keepUpAction = optionsMenu->addAction(tr("Keep Up While Hidden"));
+    keepUpAction->setCheckable(true);
+    keepUpAction->setToolTip(tr("Keep reading frames while this window is closed or minimised, so it shows at once "
+                                "when it comes back. Off: it reads the whole capture again then, which can take a "
+                                "while"));
+    connect(keepUpAction, &QAction::toggled, this, &DashboardWindow::setKeepUpWhileHidden);
     optionsMenu->addSeparator();
     QAction *dtcAction = optionsMenu->addAction(tr("DTC Settings..."), this, &DashboardWindow::editDtcSettings);
     dtcAction->setToolTip(tr("Which reply IDs DTC lists read, and a file of code descriptions"));
@@ -319,6 +325,7 @@ DashboardWindow::DashboardWindow(const QVector<CommFrame> *frames, DBCHandler *h
     setSignalsPanelVisible(settings.value("Dashboard/SignalsPanel", false).toBool());
     setFollowCursor(settings.value("Dashboard/FollowCursor", true).toBool());
     setFastUpdates(settings.value("Dashboard/FastUpdates", false).toBool());
+    setKeepUpWhileHidden(settings.value("Dashboard/KeepUpWhileHidden", true).toBool());
 
     setDashLayout(DashLayout::blank());
     QString last = settings.value("Dashboard/LastFile").toString();
@@ -1508,8 +1515,8 @@ void DashboardWindow::reloadValues()
 void DashboardWindow::updatedFrames(int numFrames)
 {
     if (!modelFrames) return;
-    //hidden or paused: nothing to show, so catch up from the frame list later instead of decoding every batch
-    if (paused || !isVisible())
+    //paused, or hidden and not keeping up: catch up from the frame list later instead of decoding every batch
+    if (leavesFrames())
     {
         reloadPending = true;
         return;
@@ -1530,7 +1537,7 @@ void DashboardWindow::updatedFrames(int numFrames)
 void DashboardWindow::receivedFrames(const QVector<CommFrame> &frames, qint64 offsetUs)
 {
     if (!fastUpdates || !modelFrames || frames.isEmpty()) return;
-    if (paused || !isVisible() || reviewing || reloadPending) return; //updatedFrames() catches up from the list
+    if (leavesFrames() || reviewing || reloadPending) return; //updatedFrames() catches up from the list
     hub->processFrames(frames, 0, int(frames.count()), offsetUs);
 }
 
@@ -1542,6 +1549,22 @@ void DashboardWindow::setFastUpdates(bool on)
     QSettings().setValue("Dashboard/FastUpdates", on);
     //anything between the last list update and now would be missed or decoded twice: start from the list
     if (isVisible()) reloadValues();
+    else reloadPending = true; //kept up while hidden: the same holds, when it shows
+}
+
+bool DashboardWindow::leavesFrames() const
+{
+    return paused || (!isVisible() && !(keepUpHidden && shownOnce));
+}
+
+void DashboardWindow::setKeepUpWhileHidden(bool on)
+{
+    if (keepUpAction->isChecked() != on) keepUpAction->setChecked(on);
+    if (keepUpHidden == on) return;
+    keepUpHidden = on;
+    QSettings().setValue("Dashboard/KeepUpWhileHidden", on);
+    //hidden right now: what came in while it wasn't keeping up is only in the list, so start from that when it shows
+    if (!isVisible()) reloadPending = true;
 }
 
 void DashboardWindow::gotCenterTimeID(uint32_t id, double seconds)
@@ -1910,7 +1933,10 @@ void DashboardWindow::showEvent(QShowEvent *event)
     refreshTimer.start();
     animationClock.start();
     animationTimer.start();
-    reloadValues();
+    //kept up while hidden: the values are current, and reading a long capture again would freeze the window
+    if (keepUpHidden && shownOnce && !reloadPending) repaintWidgets();
+    else reloadValues();
+    shownOnce = true;
     updatePollBar(); //an offer waiting, or this file's "always" choice
     updateStatus();
 }

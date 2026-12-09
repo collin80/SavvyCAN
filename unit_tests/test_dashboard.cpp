@@ -161,6 +161,7 @@ private slots:
     void testHubReview();
     void testWindowReview();
     void testWindowFastUpdates();
+    void testWindowKeepsUpWhileHidden();
     void testStatsWidget();
     void testTableWidget();
     void testDerivedDialog();
@@ -2632,6 +2633,69 @@ void TestDashboard::testWindowReview()
     window.gotCenterTimeID(256, 2.5);
     QVERIFY(!window.isReviewing());
     window.setFollowCursor(true);
+}
+
+void TestDashboard::testWindowKeepsUpWhileHidden()
+{
+    DashboardWindow window(&frames, dbc, 1);
+    QVERIFY(window.keepsUpWhileHidden()); //on unless turned off
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    auto *value = qobject_cast<ValueWidget *>(window.addValueForSignal(ref("ENGINE", "RPM")));
+    SignalHub *hub = window.signalHub();
+    frames << engine(400, 0, 1000000);
+    window.updatedFrames(1);
+    QCOMPARE(hub->value(ref("ENGINE", "RPM")).value, 100.0);
+
+    //hidden: frames are still decoded as they come, and showing the window doesn't read the list again
+    window.hide();
+    frames << engine(800, 0, 2000000);
+    window.updatedFrames(1);
+    frames << engine(1200, 0, 3000000);
+    window.updatedFrames(1);
+    SignalValue v = hub->value(ref("ENGINE", "RPM"));
+    QCOMPARE(v.value, 300.0);
+    QCOMPARE(v.updates, quint64(3));
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    QCOMPARE(hub->value(ref("ENGINE", "RPM")).updates, quint64(3)); //a reload would have started again at 1
+    QCOMPARE(value->displayText(), QString("300.00 rpm"));
+
+    //fast updates while hidden: taken as they arrive too
+    window.setFastUpdates(true);
+    window.hide();
+    window.receivedFrames({engine(1600, 0, 9000000)}, 5000000);
+    QCOMPARE(hub->value(ref("ENGINE", "RPM")).value, 400.0);
+    window.setFastUpdates(false);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+
+    //off: nothing is decoded while hidden, and the list catches it up when the window shows
+    window.setKeepUpWhileHidden(false);
+    QVERIFY(!window.keepsUpWhileHidden());
+    QVERIFY(!QSettings().value("Dashboard/KeepUpWhileHidden", true).toBool());
+    frames << engine(1600, 0, 4000000);
+    window.updatedFrames(1);
+    window.hide();
+    frames << engine(2000, 0, 5000000);
+    window.updatedFrames(1);
+    QCOMPARE(hub->value(ref("ENGINE", "RPM")).value, 400.0);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    v = hub->value(ref("ENGINE", "RPM"));
+    QCOMPARE(v.value, 500.0);
+    QCOMPARE(v.updates, quint64(1)); //read from the list
+
+    //turned on while hidden: what came in before is only in the list, so the next show still reads it
+    window.hide();
+    frames << engine(2400, 0, 6000000);
+    window.updatedFrames(1);
+    window.setKeepUpWhileHidden(true);
+    frames << engine(2800, 0, 7000000);
+    window.updatedFrames(1);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    QCOMPARE(hub->value(ref("ENGINE", "RPM")).value, 700.0);
 }
 
 void TestDashboard::testWindowFastUpdates()
