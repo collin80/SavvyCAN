@@ -30,6 +30,11 @@ class ConnectionWindow : public QDialog
 
 public:
     explicit ConnectionWindow(QWidget *parent = 0);
+
+    //for the dashboard's connection bar: the connections are set up here once and saved
+    int savedConnectionCount() const; //how many the saved settings hold
+    void connectSaved();              //makes the saved connections, when there are none now
+    void disconnectAll();             //stops and removes every connection; the saved set stays for connectSaved()
     ~ConnectionWindow();
 
 signals:
@@ -65,6 +70,7 @@ private:
     QPushButton *btnPiFlexConfig = nullptr; //added in code; only enabled for a PicoFlexRay connection
     QSettings *settings;
     CANConnectionModel *connModel;
+    bool keepSavedSet = false; //disconnectAll() emptied the list: closing mustn't save that over the saved set
     QUdpSocket *rxBroadcastGVRET;
     QUdpSocket *rxBroadcastKayak;
     QVector<QString> remoteDeviceIPGVRET;

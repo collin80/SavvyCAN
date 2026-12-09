@@ -198,6 +198,10 @@ LilyGO T-2CAN-FD hardware.
 - A value's sparkline draws no more points than it has pixels for (first, lowest, highest and last of each pixel
   column): with a fast signal, or a log played back with the dashboard open, drawing every point kept the GUI
   thread busy and the program stopped responding.
+- Dashboard for a technician: Start Logging / Stop Logging on the toolbar (continuous logging with its file and
+  notes dialogs); a connection bar showing the adapters and buses with Connect / Disconnect, using the
+  connections saved in the Connection window; and start-up options `--dashboard <file>`, `--technician` (only
+  the dashboard, locked; closing it ends the program) and `--fullscreen`.
 - Dashboard: Options > Keep Up While Hidden (on by default). The dashboard keeps decoding frames while its window
   is closed or minimised, without drawing, so showing it again no longer rebuilds everything from the whole
   frame list (which froze the window for a long time in a long capture). Off gives the old behaviour.

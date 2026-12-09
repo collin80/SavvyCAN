@@ -146,6 +146,39 @@ public:
     //what a trigger's log marker and continuous log actions call (MainWindow sets them)
     void setMarkerCallback(std::function<void(qint64 timeUs, const QString &text)> callback) { markerCallback = std::move(callback); }
     void setLoggingCallback(std::function<bool(bool start, const QString &path)> callback) { loggingCallback = std::move(callback); }
+
+    //Start Logging / Stop Logging on the toolbar: the main window's continuous logging, with its file and notes
+    //dialogs. toggle starts or stops it; file says what it's writing to now (empty: not logging). The button shows
+    //once these are set.
+    void setCaptureLog(std::function<void()> toggle, std::function<QString()> file);
+    bool isCaptureLogging() const { return !captureLogFile.isEmpty(); }
+
+    //The connection bar: how the connections stand, and connecting the saved ones or disconnecting. The
+    //connections themselves are set up once, in the Connection window; setUp opens it.
+    struct ConnectionState
+    {
+        int saved = 0;     //connections in the saved settings
+        int open = 0;      //connections there are now
+        int connected = 0; //of those, how many are up
+        QString text;      //what they are: name, state and buses
+    };
+    struct ConnectionLink
+    {
+        std::function<ConnectionState()> state;
+        std::function<void()> connectSaved;
+        std::function<void()> disconnectAll;
+        std::function<void()> setUp;
+    };
+    void setConnectionLink(const ConnectionLink &link);
+    void updateConnectionBar();
+    QString connectionBarText() const;
+    QPushButton *connectionButton() const { return connectButton; }
+
+    //Locked, for a technician: the dashboard is shown and used, not changed. Hides New, Open, Save, Add, Edit
+    //Layout, Signals, Derived, Triggers and Paste Layout, and leaves edit mode.
+    void setLocked(bool on);
+    bool isLocked() const { return locked; }
+    QAction *captureLogAction() const { return logAction; }
     //a DTC list's "Clear Codes in ECU...": opens the OBD-II Poller's clear dialog (the dashboard never sends)
     void setClearCodesCallback(std::function<void(int bus, quint32 ecu, bool uds)> callback) { clearCodesCallback = std::move(callback); }
     //controls that send frames (button, toggle): MainWindow gives the function that sends and the check of whether a
@@ -342,6 +375,21 @@ private:
     QAction *followAction;
     QAction *fastAction;
     QAction *keepUpAction;
+    QAction *logAction;
+    QList<QAction *> layoutActions; //hidden while locked
+    bool locked = false;
+    std::function<void()> captureLogToggle;
+    std::function<QString()> captureLogFileNow;
+    QString captureLogFile;
+    void updateCaptureLog();
+    ConnectionLink connectionLink;
+    QWidget *connectionBar;
+    QLabel *connectionDot;
+    QLabel *connectionLabel;
+    QLabel *captureLogLabel;
+    QPushButton *connectButton;
+    QPushButton *connectionSetUpButton;
+    int connectionTicks = 0;
     QTimer refreshTimer;
     QTimer animationTimer;
     QElapsedTimer animationClock;

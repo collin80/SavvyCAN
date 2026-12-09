@@ -163,6 +163,7 @@ private slots:
     void testWindowReview();
     void testWindowFastUpdates();
     void testWindowKeepsUpWhileHidden();
+    void testWindowCaptureLogAndConnections();
     void testStatsWidget();
     void testTableWidget();
     void testDerivedDialog();
@@ -2732,6 +2733,65 @@ void TestDashboard::testWindowKeepsUpWhileHidden()
     window.show();
     QVERIFY(QTest::qWaitForWindowExposed(&window));
     QCOMPARE(hub->value(ref("ENGINE", "RPM")).value, 700.0);
+}
+
+void TestDashboard::testWindowCaptureLogAndConnections()
+{
+    DashboardWindow window(&frames, dbc, 1);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+
+    //the logging button: there once the main window says how, and it follows what is being written
+    QVERIFY(!window.captureLogAction()->isVisible());
+    QString logFile;
+    int toggles = 0;
+    window.setCaptureLog([&]() { toggles++; logFile = logFile.isEmpty() ? QString("C:/logs/run 1.csv") : QString(); },
+                         [&]() { return logFile; });
+    QVERIFY(window.captureLogAction()->isVisible());
+    QCOMPARE(window.captureLogAction()->text(), QString("Start Logging"));
+    QVERIFY(!window.isCaptureLogging());
+    window.captureLogAction()->trigger();
+    QCOMPARE(toggles, 1);
+    QVERIFY(window.isCaptureLogging());
+    QCOMPARE(window.captureLogAction()->text(), QString("Stop Logging"));
+    window.captureLogAction()->trigger();
+    QCOMPARE(toggles, 2);
+    QVERIFY(!window.isCaptureLogging());
+    QCOMPARE(window.captureLogAction()->text(), QString("Start Logging"));
+
+    //the connection bar: connects the saved connections, or disconnects them all
+    DashboardWindow::ConnectionState state;
+    int connects = 0, disconnects = 0, setUps = 0;
+    DashboardWindow::ConnectionLink link;
+    link.state = [&]() { return state; };
+    link.connectSaved = [&]() { connects++; state.open = 1; state.connected = 1; state.text = "Kvaser: connected. bus 0 500k"; };
+    link.disconnectAll = [&]() { disconnects++; state.open = 0; state.connected = 0; };
+    link.setUp = [&]() { setUps++; };
+    window.setConnectionLink(link);
+    QVERIFY(window.connectionBarText().contains("No connection is set up"));
+    QVERIFY(!window.connectionButton()->isEnabled()); //nothing saved to connect
+
+    state.saved = 1;
+    window.updateConnectionBar();
+    QVERIFY(window.connectionBarText().contains("saved connection"));
+    QVERIFY(window.connectionButton()->isEnabled());
+    QCOMPARE(window.connectionButton()->text(), QString("Connect"));
+    window.connectionButton()->click();
+    QCOMPARE(connects, 1);
+    QCOMPARE(window.connectionBarText(), QString("Kvaser: connected. bus 0 500k"));
+    QCOMPARE(window.connectionButton()->text(), QString("Disconnect"));
+    window.connectionButton()->click();
+    QCOMPARE(disconnects, 1);
+    QCOMPARE(connects, 1);
+    QCOMPARE(window.connectionButton()->text(), QString("Connect"));
+
+    //locked: the layout can't be changed
+    window.setEditMode(true);
+    window.setLocked(true);
+    QVERIFY(window.isLocked());
+    QVERIFY(!window.isEditMode());
+    window.setLocked(false);
+    QVERIFY(!window.isLocked());
 }
 
 void TestDashboard::testWindowFastUpdates()

@@ -65,11 +65,11 @@ DashboardWindow::DashboardWindow(const QVector<CommFrame> *frames, DBCHandler *h
     toolbar->setToolButtonStyle(Qt::ToolButtonTextOnly);
     QAction *newAction = toolbar->addAction(tr("New"), this, &DashboardWindow::newDashboard);
     newAction->setToolTip(tr("Start an empty dashboard"));
-    toolbar->addAction(tr("Open..."), this, &DashboardWindow::openDashboard);
+    QAction *openAction = toolbar->addAction(tr("Open..."), this, &DashboardWindow::openDashboard);
     QAction *saveAction = toolbar->addAction(tr("Save"), this, &DashboardWindow::saveDashboard);
     saveAction->setShortcut(QKeySequence::Save);
-    toolbar->addAction(tr("Save As..."), this, &DashboardWindow::saveDashboardAs);
-    toolbar->addSeparator();
+    QAction *saveAsAction = toolbar->addAction(tr("Save As..."), this, &DashboardWindow::saveDashboardAs);
+    layoutActions << newAction << openAction << saveAction << saveAsAction << toolbar->addSeparator();
     auto *addButton = new QToolButton(toolbar);
     addButton->setText(tr("Add"));
     addButton->setToolTip(tr("Show a signal from a loaded DBC file"));
@@ -80,7 +80,7 @@ DashboardWindow::DashboardWindow(const QVector<CommFrame> *frames, DBCHandler *h
     addMenu->addSeparator();
     addMenu->addAction(tr("Page"), this, [this]() { addPage(); setDirty(true); });
     addButton->setMenu(addMenu);
-    toolbar->addWidget(addButton);
+    layoutActions << toolbar->addWidget(addButton);
     editAction = toolbar->addAction(tr("Edit Layout"));
     editAction->setCheckable(true);
     editAction->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_E));
@@ -95,6 +95,7 @@ DashboardWindow::DashboardWindow(const QVector<CommFrame> *frames, DBCHandler *h
     QAction *triggersAction = toolbar->addAction(tr("Triggers..."), this, &DashboardWindow::editTriggers);
     triggersAction->setToolTip(tr("Act when a condition becomes true or a DTC appears: an alert, a flash, a log "
                                      "marker, another page, a snapshot or logging"));
+    layoutActions << editAction << signalsAction << derivedAction << triggersAction;
     armAction = toolbar->addAction(tr("Arm Controls"));
     armAction->setCheckable(true);
     armAction->setToolTip(tr("Let the controls (buttons, toggles, sliders, number boxes, keep-alives) send frames. "
@@ -108,6 +109,14 @@ DashboardWindow::DashboardWindow(const QVector<CommFrame> *frames, DBCHandler *h
     pauseAction->setCheckable(true);
     pauseAction->setToolTip(tr("Freeze the values; capture carries on"));
     connect(pauseAction, &QAction::toggled, this, &DashboardWindow::setPaused);
+    logAction = toolbar->addAction(tr("Start Logging"));
+    logAction->setToolTip(tr("Write every frame to a log file as it arrives. Asks for the file, and for the notes "
+                             "when it stops"));
+    logAction->setVisible(false); //until the main window says how (setCaptureLog)
+    connect(logAction, &QAction::triggered, this, [this]() {
+        if (captureLogToggle) captureLogToggle();
+        updateCaptureLog();
+    });
     auto *optionsButton = new QToolButton(toolbar);
     optionsButton->setText(tr("Options"));
     optionsButton->setPopupMode(QToolButton::InstantPopup);
@@ -138,6 +147,7 @@ DashboardWindow::DashboardWindow(const QVector<CommFrame> *frames, DBCHandler *h
                                   "chat to write a dashboard from"));
     QAction *pasteAction = optionsMenu->addAction(tr("Paste Layout..."), this, &DashboardWindow::pasteLayout);
     pasteAction->setToolTip(tr("Add pages, or a whole dashboard, from layout JSON: checked and repaired first"));
+    layoutActions << pasteAction;
     optionsMenu->setToolTipsVisible(true);
     optionsButton->setMenu(optionsMenu);
     toolbar->addWidget(optionsButton);
@@ -150,6 +160,39 @@ DashboardWindow::DashboardWindow(const QVector<CommFrame> *frames, DBCHandler *h
     fullScreenAction->setToolTip(tr("Fill the screen (F11; Esc to leave)"));
     toolbar->addAction(tr("Help"), this, [this]() { if (helpCallback) helpCallback(); });
     vbox->addWidget(toolbar);
+
+    //the connection bar: hidden until the main window gives the link
+    connectionBar = new QWidget(this);
+    auto *connectionRow = new QHBoxLayout(connectionBar);
+    connectionRow->setContentsMargins(4, 0, 4, 0);
+    connectionDot = new QLabel(QString(QChar(0x25CF)), connectionBar);
+    connectionLabel = new QLabel(connectionBar);
+    connectionLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    captureLogLabel = new QLabel(connectionBar);
+    connectButton = new QPushButton(tr("Connect"), connectionBar);
+    connectButton->setToolTip(tr("Connect the adapters saved in the Connection window, or disconnect them all"));
+    connectionSetUpButton = new QPushButton(tr("Connections..."), connectionBar);
+    connectionSetUpButton->setToolTip(tr("Open the Connection window, where the adapter, its buses and their bit "
+                                         "rates are set up. They're saved and used from then on"));
+    connectionRow->addWidget(connectionDot);
+    connectionRow->addWidget(connectionLabel, 1);
+    connectionRow->addWidget(captureLogLabel);
+    connectionRow->addWidget(connectButton);
+    connectionRow->addWidget(connectionSetUpButton);
+    connectionBar->setVisible(false);
+    vbox->addWidget(connectionBar);
+    connect(connectButton, &QPushButton::clicked, this, [this]() {
+        if (!connectionLink.state) return;
+        if (connectionLink.state().open > 0)
+        {
+            if (connectionLink.disconnectAll) connectionLink.disconnectAll();
+        }
+        else if (connectionLink.connectSaved) connectionLink.connectSaved();
+        updateConnectionBar();
+    });
+    connect(connectionSetUpButton, &QPushButton::clicked, this, [this]() {
+        if (connectionLink.setUp) connectionLink.setUp();
+    });
 
     reviewBanner = new QFrame(this);
     reviewBanner->setAutoFillBackground(true);
@@ -1759,6 +1802,82 @@ void DashboardWindow::refresh()
     repaintWidgets(); //stale state changes with time alone
     updateStatus();
     if (isSignalsPanelVisible()) signalTree->populateIfChanged();
+    updateCaptureLog(); //started or stopped from the main window's File menu, or by a trigger
+    if (++connectionTicks >= 4) //about once a second: a connection made or removed in the Connection window
+    {
+        connectionTicks = 0;
+        updateConnectionBar();
+    }
+}
+
+// ---------- capture log, connections, locked ----------
+
+void DashboardWindow::setCaptureLog(std::function<void()> toggle, std::function<QString()> file)
+{
+    captureLogToggle = std::move(toggle);
+    captureLogFileNow = std::move(file);
+    logAction->setVisible(bool(captureLogToggle));
+    updateCaptureLog();
+}
+
+void DashboardWindow::updateCaptureLog()
+{
+    const QString file = captureLogFileNow ? captureLogFileNow() : QString();
+    if (file == captureLogFile && !logAction->text().isEmpty()) return;
+    captureLogFile = file;
+    logAction->setText(file.isEmpty() ? tr("Start Logging") : tr("Stop Logging"));
+    captureLogLabel->setText(file.isEmpty() ? QString() : tr("Logging to %1").arg(QFileInfo(file).fileName()));
+    captureLogLabel->setToolTip(file);
+    captureLogLabel->setVisible(!file.isEmpty());
+}
+
+void DashboardWindow::setConnectionLink(const ConnectionLink &link)
+{
+    connectionLink = link;
+    updateConnectionBar();
+}
+
+void DashboardWindow::updateConnectionBar()
+{
+    if (!connectionLink.state)
+    {
+        connectionBar->setVisible(false);
+        return;
+    }
+    const ConnectionState state = connectionLink.state();
+    QString text;
+    QString colour;
+    if (state.open > 0)
+    {
+        text = state.text;
+        colour = state.connected == state.open ? "#2e9d4e" : (state.connected > 0 ? "#d99a1c" : "#c8372d");
+    }
+    else
+    {
+        text = state.saved > 0 ? tr("Not connected. %n saved connection(s).", "", state.saved)
+                               : tr("No connection is set up yet: Connections... sets one up, once.");
+        colour = "#808080";
+    }
+    connectionLabel->setText(text);
+    connectionDot->setStyleSheet(QString("color: %1;").arg(colour));
+    connectButton->setText(state.open > 0 ? tr("Disconnect") : tr("Connect"));
+    connectButton->setEnabled(state.open > 0 || state.saved > 0);
+    //locked: setting up is for whoever prepares the computer, unless nothing is set up at all
+    connectionSetUpButton->setVisible(!locked || (state.open == 0 && state.saved == 0));
+    connectionBar->setVisible(true);
+}
+
+QString DashboardWindow::connectionBarText() const
+{
+    return connectionLabel->text();
+}
+
+void DashboardWindow::setLocked(bool on)
+{
+    locked = on;
+    if (on) setEditMode(false);
+    for (QAction *action : layoutActions) action->setVisible(!on);
+    updateConnectionBar();
 }
 
 QString DashboardWindow::statusText() const
@@ -1893,6 +2012,7 @@ void DashboardWindow::controlsArmedChanged(bool armed)
 
 void DashboardWindow::connectionsChanged()
 {
+    updateConnectionBar();
     updatePollHints();
     updatePollBar(); //Start Polling waits for the poll set's bus to be able to send
     if (!controlsArmed()) return;
@@ -1957,6 +2077,7 @@ void DashboardWindow::keyPressEvent(QKeyEvent *event)
         toggleFullScreen(); //Esc leaves full screen instead of closing the window
         return;
     }
+    if (event->key() == Qt::Key_Escape && locked) return; //locked: Esc mustn't close the technician's only window
     QDialog::keyPressEvent(event);
 }
 

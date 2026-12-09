@@ -8,6 +8,9 @@
 #include <QLocale>
 #include <QDebug>
 #include <QThreadPool>
+#include <QCommandLineParser>
+#include <QMessageBox>
+#include <QFileInfo>
 
 class SavvyCANApplication : public QApplication
 {
@@ -110,6 +113,22 @@ int main(int argc, char *argv[])
 
     qInfo() << "Locale Value is:" << locale.name();
 
+    //Start-up options, for a shortcut that opens straight into a dashboard:
+    //  --dashboard <file.sdash>   open this dashboard
+    //  --technician               with --dashboard: only the dashboard, locked; closing it ends SavvyCAN
+    //  --fullscreen               with --dashboard: full screen
+    //Connections and DBC files are the saved ones, set up once in the normal program.
+    QCommandLineParser parser;
+    const QCommandLineOption dashboardOption("dashboard", "Open this dashboard file.", "file");
+    const QCommandLineOption technicianOption("technician", "With --dashboard: show only the dashboard, locked.");
+    const QCommandLineOption fullScreenOption("fullscreen", "With --dashboard: show it full screen.");
+    parser.addOption(dashboardOption);
+    parser.addOption(technicianOption);
+    parser.addOption(fullScreenOption);
+    parser.parse(a.arguments()); //anything else on the command line is left alone, as before
+    const QString dashboardFile = parser.value(dashboardOption);
+    const bool technician = !dashboardFile.isEmpty() && parser.isSet(technicianOption);
+
     a.mainWindow = new MainWindow();
 
     int fontSize = settings.value("Main/FontSize", 9).toUInt();
@@ -119,7 +138,15 @@ int main(int argc, char *argv[])
 
     qDebug() << "Config file path:" << settings.fileName();
 
-    a.mainWindow->show();
+    if (!technician) a.mainWindow->show();
+    if (!dashboardFile.isEmpty())
+    {
+        QString problem;
+        if (!a.mainWindow->launchDashboard(QFileInfo(dashboardFile).absoluteFilePath(), technician,
+                                           parser.isSet(fullScreenOption), &problem))
+            QMessageBox::warning(nullptr, "SavvyCAN", QString("The dashboard %1 couldn't be opened.\n%2")
+                                                          .arg(dashboardFile, problem));
+    }
 
     int retCode = a.exec();
     //let device scans still running on worker threads finish first: a QtSerialBus plugin may
