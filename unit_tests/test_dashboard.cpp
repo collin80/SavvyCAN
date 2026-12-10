@@ -161,6 +161,8 @@ private slots:
     void testHubReview();
     void testWindowReview();
     void testWindowFastUpdates();
+    void testWindowKeepsUpWhileHidden();
+    void testWindowCaptureLogAndConnections();
     void testStatsWidget();
     void testTableWidget();
     void testDerivedDialog();
@@ -2632,6 +2634,134 @@ void TestDashboard::testWindowReview()
     window.gotCenterTimeID(256, 2.5);
     QVERIFY(!window.isReviewing());
     window.setFollowCursor(true);
+}
+
+void TestDashboard::testWindowKeepsUpWhileHidden()
+{
+    DashboardWindow window(&frames, dbc, 1);
+    QVERIFY(window.keepsUpWhileHidden()); //on unless turned off
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    auto *value = qobject_cast<ValueWidget *>(window.addValueForSignal(ref("ENGINE", "RPM")));
+    SignalHub *hub = window.signalHub();
+    frames << engine(400, 0, 1000000);
+    window.updatedFrames(1);
+    QCOMPARE(hub->value(ref("ENGINE", "RPM")).value, 100.0);
+
+    //hidden: frames are still decoded as they come, and showing the window doesn't read the list again
+    window.hide();
+    frames << engine(800, 0, 2000000);
+    window.updatedFrames(1);
+    frames << engine(1200, 0, 3000000);
+    window.updatedFrames(1);
+    SignalValue v = hub->value(ref("ENGINE", "RPM"));
+    QCOMPARE(v.value, 300.0);
+    QCOMPARE(v.updates, quint64(3));
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    QCOMPARE(hub->value(ref("ENGINE", "RPM")).updates, quint64(3)); //a reload would have started again at 1
+    QCOMPARE(value->displayText(), QString("300.00 rpm"));
+
+    //fast updates while hidden: taken as they arrive too
+    window.setFastUpdates(true);
+    window.hide();
+    window.receivedFrames({engine(1600, 0, 9000000)}, 5000000);
+    QCOMPARE(hub->value(ref("ENGINE", "RPM")).value, 400.0);
+    window.setFastUpdates(false);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+
+    //off: nothing is decoded while hidden, and the list catches it up when the window shows
+    window.setKeepUpWhileHidden(false);
+    QVERIFY(!window.keepsUpWhileHidden());
+    QVERIFY(!QSettings().value("Dashboard/KeepUpWhileHidden", true).toBool());
+    frames << engine(1600, 0, 4000000);
+    window.updatedFrames(1);
+    window.hide();
+    frames << engine(2000, 0, 5000000);
+    window.updatedFrames(1);
+    QCOMPARE(hub->value(ref("ENGINE", "RPM")).value, 400.0);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    v = hub->value(ref("ENGINE", "RPM"));
+    QCOMPARE(v.value, 500.0);
+    QCOMPARE(v.updates, quint64(1)); //read from the list
+
+    //turned on while hidden: what came in before is only in the list, so the next show still reads it
+    window.hide();
+    frames << engine(2400, 0, 6000000);
+    window.updatedFrames(1);
+    window.setKeepUpWhileHidden(true);
+    frames << engine(2800, 0, 7000000);
+    window.updatedFrames(1);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    QCOMPARE(hub->value(ref("ENGINE", "RPM")).value, 700.0);
+}
+
+void TestDashboard::testWindowCaptureLogAndConnections()
+{
+    DashboardWindow window(&frames, dbc, 1);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+
+    //the logging button: there once the main window says how, and it follows what is being written
+    QVERIFY(!window.captureLogAction()->isVisible());
+    QString logFile;
+    int toggles = 0;
+    window.setCaptureLog([&]() { toggles++; logFile = logFile.isEmpty() ? QString("C:/logs/run 1.csv") : QString(); },
+                         [&]() { return logFile; });
+    QVERIFY(window.captureLogAction()->isVisible());
+    QCOMPARE(window.captureLogAction()->text(), QString("Start Logging"));
+    QVERIFY(!window.isCaptureLogging());
+    QCOMPARE(window.captureLogText(), QString("Not logging")); //said when it isn't, too
+    window.captureLogAction()->trigger();
+    QCOMPARE(toggles, 1);
+    QVERIFY(window.isCaptureLogging());
+    QCOMPARE(window.captureLogAction()->text(), QString("Stop Logging"));
+    QVERIFY(window.captureLogText().endsWith("Logging to run 1.csv"));
+    logFile.clear(); //stopped from the main window's menu: the bar follows with the next refresh
+    QTRY_COMPARE(window.captureLogText(), QString("Not logging"));
+    logFile = "C:/logs/run 1.csv";
+    QTRY_VERIFY(window.isCaptureLogging());
+    window.captureLogAction()->trigger();
+    QCOMPARE(toggles, 2);
+    QVERIFY(!window.isCaptureLogging());
+    QCOMPARE(window.captureLogAction()->text(), QString("Start Logging"));
+
+    //the connection bar: connects the saved connections, or disconnects them all
+    DashboardWindow::ConnectionState state;
+    int connects = 0, disconnects = 0, setUps = 0;
+    DashboardWindow::ConnectionLink link;
+    link.state = [&]() { return state; };
+    link.connectSaved = [&]() { connects++; state.open = 1; state.connected = 1; state.text = "Kvaser: connected. bus 0 500k"; };
+    link.disconnectAll = [&]() { disconnects++; state.open = 0; state.connected = 0; };
+    link.setUp = [&]() { setUps++; };
+    window.setConnectionLink(link);
+    QVERIFY(window.connectionBarText().contains("No connection is set up"));
+    QVERIFY(!window.connectionButton()->isEnabled()); //nothing saved to connect
+
+    state.saved = 1;
+    window.updateConnectionBar();
+    QVERIFY(window.connectionBarText().contains("saved connection"));
+    QVERIFY(window.connectionButton()->isEnabled());
+    QCOMPARE(window.connectionButton()->text(), QString("Connect"));
+    window.connectionButton()->click();
+    QCOMPARE(connects, 1);
+    QCOMPARE(window.connectionBarText(), QString("Kvaser: connected. bus 0 500k"));
+    QCOMPARE(window.connectionButton()->text(), QString("Disconnect"));
+    window.connectionButton()->click();
+    QCOMPARE(disconnects, 1);
+    QCOMPARE(connects, 1);
+    QCOMPARE(window.connectionButton()->text(), QString("Connect"));
+
+    //locked: the layout can't be changed
+    window.setEditMode(true);
+    window.setLocked(true);
+    QVERIFY(window.isLocked());
+    QVERIFY(!window.isEditMode());
+    window.setLocked(false);
+    QVERIFY(!window.isLocked());
 }
 
 void TestDashboard::testWindowFastUpdates()

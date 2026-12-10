@@ -644,6 +644,44 @@ still redraw at most 10 times a second. Fast updates read every frame, including
 filters. A loaded log works the same either way.
 
 
+Logging and Connections on the Dashboard
+========================================
+
+**Start Logging** on the toolbar starts continuous logging, as File > Start Continuous Logging does: it asks for
+the file, and for the notes of the capture when that is turned on. The button then reads **Stop Logging**; stopping
+asks for the notes that go into the log. The bar under the toolbar always says how logging stands: **Not logging**,
+or in red the file being written.
+
+That bar also shows the connections: each adapter, whether it is connected, and its buses with their bit rates.
+**Disconnect** stops and releases them all; **Connect** makes the saved ones again. The adapter, its buses and bit
+rates are set up once in the Connection window (**Connections...**) and saved; the dashboard only uses them.
+
+
+Starting Straight into a Dashboard
+==================================
+
+SavvyCAN can be started with options, for a shortcut a technician uses:
+
+- `--dashboard <file.sdash>` opens that dashboard.
+- `--technician` (with `--dashboard`) shows only the dashboard, locked: New, Open, Save, Add, Edit Layout, Signals,
+  Derived, Triggers and Paste Layout are hidden, and closing the dashboard ends SavvyCAN.
+- `--fullscreen` (with `--dashboard`) shows it full screen.
+
+For example: `SavvyCAN.exe --dashboard "C:\Dashboards\charger.sdash" --technician`. The connections and the DBC
+files are the saved ones, so set them up once. With `--technician` the saved connections are made at the start and
+saved again on exit, whatever Settings > Save/Restore CAN bus connections says; when none is saved yet, the bar's
+**Connections...** button opens the Connection window to add one.
+
+
+Keep Up While Hidden
+====================
+
+**Options > Keep Up While Hidden** (on by default) keeps the dashboard reading frames while its window is closed or
+minimised. Nothing is drawn meanwhile, and the window shows at once when it comes back. With it off, the dashboard
+does no work while hidden and reads the whole capture again when it shows, which can take a while in a long
+capture.
+
+
 Saving and Opening
 ==================
 

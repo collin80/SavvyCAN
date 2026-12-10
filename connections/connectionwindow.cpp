@@ -822,9 +822,46 @@ void ConnectionWindow::loadConnections()
     }
 }
 
-void ConnectionWindow::saveConnections()
+int ConnectionWindow::savedConnectionCount() const
+{
+    //only a set loadConnections() would take: the same number of ports, drivers and types (a file left by an
+    //older version, or one saved while saving was turned off, has ports without the rest)
+    QSettings settings;
+    const int ports = int(settings.value("connections/portNames").toStringList().count());
+    if (ports != settings.value("connections/driverNames").toStringList().count()) return 0;
+    if (ports != settings.value("connections/devTypes").toList().count()) return 0;
+    if (ports != settings.value("connections/busSpeeds").toList().count()) return 0;
+    return ports;
+}
+
+void ConnectionWindow::connectSaved()
+{
+    if (connModel->rowCount() > 0) return;
+    loadConnections();
+    keepSavedSet = false;
+}
+
+void ConnectionWindow::disconnectAll()
+{
+    if (connModel->rowCount() == 0) return;
+    saveConnections(true); //what connectSaved() brings back, whatever Save/Restore connections is set to
+    keepSavedSet = true;
+    while (connModel->rowCount() > 0)
+    {
+        CANConnection *conn_p = connModel->getAtIdx(0);
+        if (!conn_p) break;
+        connModel->remove(conn_p);
+        conn_p->stop();
+        delete conn_p;
+    }
+}
+
+void ConnectionWindow::saveConnections(bool always)
 {
     QSettings settings;
+
+    if (connModel->rowCount() > 0) keepSavedSet = false;
+    else if (keepSavedSet) return; //disconnected from the dashboard: the saved set is what to connect again
 
     /* Honor the Settings -> "Save/Restore CAN bus connections" checkbox for SAVING, not
        just restoring. loadConnections() is already gated on this setting (default off),
@@ -833,7 +870,7 @@ void ConnectionWindow::saveConnections()
        wiped any previously-saved connections. Gate the save the same way so the checkbox
        truly controls both save and restore, and an opt-out user's saved set is left intact.
        Default ON (matches loadConnections): fresh/unset configs persist; explicit false opts out. */
-    if (!settings.value("Main/SaveRestoreConnections", true).toBool())
+    if (!always && !alwaysSave && !settings.value("Main/SaveRestoreConnections", true).toBool())
         return;
 
     QList<CANConnection*>& conns = CANConManager::getInstance()->getConnections();
