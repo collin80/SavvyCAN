@@ -250,7 +250,12 @@ target_include_directories(TestDbcMessageEditor PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/../dbc
 )
 
-target_link_libraries(TestDbcMessageEditor)
+target_link_libraries(TestDbcMessageEditor
+    Qt6::Core
+    Qt6::Test
+    Qt6::SerialBus
+    Qt6::Widgets
+)
 
 ###### FlexRay slot x cycle analysis ######
 add_executable(TestFlexRaySchedule
@@ -340,7 +345,13 @@ add_executable(TestPlotTheme
 
 target_include_directories(TestPlotTheme PRIVATE ${SAVVYCAN_INCLUDE_DIRS})
 
-target_link_libraries(TestPlotTheme)
+target_link_libraries(TestPlotTheme
+    Qt6::Core
+    Qt6::Test
+    Qt6::SerialBus
+    Qt6::Widgets
+    Qt6::PrintSupport
+)
 
 ###### signal dashboard ######
 set(TEST_SOURCES_DASHBOARD
@@ -388,7 +399,6 @@ add_executable(TestDashboard ${TEST_SOURCES_DASHBOARD})
 target_include_directories(TestDashboard PRIVATE ${SAVVYCAN_INCLUDE_DIRS} ${CMAKE_CURRENT_SOURCE_DIR}/../dbc)
 
 target_link_libraries(TestDashboard
->>>>>>> df97a2d36ff5a488d545a8ad5cd811b9b8cd9def
     Qt6::Core
     Qt6::Test
     Qt6::SerialBus
