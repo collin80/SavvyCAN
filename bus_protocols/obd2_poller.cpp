@@ -477,7 +477,7 @@ Obd2Poller::Ecu &Obd2Poller::ecuFor(quint32 replyId)
     {
         if (ecu.replyId == replyId) return ecu;
     }
-    ecuList.append({replyId, {}, {}});
+    ecuList.append(Ecu{replyId, {}, {}});
     emit ecuFound(replyId);
     return ecuList.last();
 }
