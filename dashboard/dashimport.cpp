@@ -44,7 +44,7 @@ const QHash<QString, KeyInfo> &keyInfo()
         {"seconds", {Kind::Integer, {}}},
         {"sparkline", {Kind::Bool, {}}},
         {"presentOnly", {Kind::Bool, {}}},
-        {"dtcSource", {Kind::Choice, {"all", "obd", "uds", "kwp", "j1939"}}},
+        {"dtcSource", {Kind::Choice, {"all", "obd", "uds", "kwp", "j1939", "broadcast"}}},
         {"triggerEvents", {Kind::Bool, {}}},
         {"dtcEvents", {Kind::Bool, {}}},
         {"controlEvents", {Kind::Bool, {}}},

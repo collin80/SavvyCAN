@@ -472,6 +472,7 @@ DashWidgetDialog::DashWidgetDialog(const DashWidgetConfig &config, DBCHandler *h
     dtcSourceBox->addItem(tr("UDS only (19 02)"), "uds");
     dtcSourceBox->addItem(tr("KWP2000 only (18)"), "kwp");
     dtcSourceBox->addItem(tr("J1939 only (DM1, DM2)"), "j1939");
+    dtcSourceBox->addItem(tr("Broadcast codes only (DTC Settings)"), "broadcast");
     dtcSourceBox->setCurrentIndex(std::max(0, dtcSourceBox->findData(config.dtcSource())));
     form->addRow(tr("Codes from:"), dtcSourceBox);
     rows["dtcSource"] = dtcSourceBox;

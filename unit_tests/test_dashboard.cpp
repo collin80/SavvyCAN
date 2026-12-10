@@ -87,6 +87,7 @@ private slots:
     void testHubBus();
     void testHubDbcBus();
     void testHubReloadTakesNewest();
+    void testHubReloadWithSignalsThatNeverCome();
     void testHubClear();
     void testHubCountsUsers();
     void testHubDbcRemovedAndReloaded();
@@ -161,6 +162,8 @@ private slots:
     void testHubReview();
     void testWindowReview();
     void testWindowFastUpdates();
+    void testWindowKeepsUpWhileHidden();
+    void testWindowCaptureLogAndConnections();
     void testStatsWidget();
     void testTableWidget();
     void testDerivedDialog();
@@ -219,6 +222,8 @@ private slots:
     void testJ1939Transport();
     void testDtcJ1939Tracker();
     void testDtcJ1939List();
+    void testDtcBroadcast();
+    void testDbcTextEncodings();
     void testDtcClearCodes();
     void testDtcPollerLink();
     void testDtcPollerHints();
@@ -620,6 +625,39 @@ void TestDashboard::testHubReloadTakesNewest()
     //more frames than the list holds: treated as a new list
     hub.framesUpdated(frames, 1000);
     QCOMPARE(hub.value(ref("ENGINE", "RPM")).value, 3.0);
+}
+
+void TestDashboard::testHubReloadWithSignalsThatNeverCome()
+{
+    //a signal on a bus that isn't connected is wanted right back to the first frame; the others still get their
+    //latest values, however far back those are, and the one that never came has none
+    SignalHub hub(dbc);
+    hub.addSignal(ref("ENGINE", "RPM", 0));
+    hub.addSignal(ref("ENGINE", "RPM", 1));
+    hub.addSignal(ref("ENGINE", "RPM", 7));  //never comes
+    hub.addSignal(ref("ENGINE", "Gear"));    //any bus
+    hub.addSignal(ref("MUXED", "SigA"));     //multiplexed: only in some of its message's frames
+    hub.addSignal(ref("MUXED", "SigA", 7));  //never comes
+    frames << engine(40, 2, 10, 1)                       //bus 1's only frame, at the very start
+           << frame(512, "0105000000000000", 20);         //mux 1: SigA = 5
+    for (int i = 0; i < 20000; i++) frames << frame(512, "0228000000000000", 100 + i * 10, i % 2); //mux 2
+    for (int i = 0; i < 20000; i++) frames << frame(0x300, "0102030405060708", 300000 + i * 10, i % 3);
+    frames << engine(80, 3, 600000, 0) << engine(120, 4, 600010, 2);
+    hub.reloadFromFrames(frames);
+    QCOMPARE(hub.value(ref("ENGINE", "RPM", 0)).value, 20.0);
+    QCOMPARE(hub.value(ref("ENGINE", "RPM", 0)).frameTimeUs, qint64(600000));
+    QCOMPARE(hub.value(ref("ENGINE", "RPM", 1)).value, 10.0); //from the first frame of the list
+    QCOMPARE(hub.value(ref("ENGINE", "RPM", 1)).frameTimeUs, qint64(10));
+    QVERIFY(!hub.value(ref("ENGINE", "RPM", 7)).hasValue);
+    QCOMPARE(hub.value(ref("ENGINE", "Gear")).value, 4.0);    //the newest, whichever bus
+    QCOMPARE(hub.value(ref("MUXED", "SigA")).value, 5.0);     //past 20000 frames of the other mux value
+    QVERIFY(!hub.value(ref("MUXED", "SigA", 7)).hasValue);
+
+    //and frames that come next are taken as before
+    frames << engine(160, 1, 600020, 7);
+    hub.framesUpdated(frames, 1);
+    QCOMPARE(hub.value(ref("ENGINE", "RPM", 7)).value, 40.0);
+    QCOMPARE(hub.value(ref("ENGINE", "RPM", 0)).value, 20.0);
 }
 
 void TestDashboard::testHubClear()
@@ -2632,6 +2670,134 @@ void TestDashboard::testWindowReview()
     window.gotCenterTimeID(256, 2.5);
     QVERIFY(!window.isReviewing());
     window.setFollowCursor(true);
+}
+
+void TestDashboard::testWindowKeepsUpWhileHidden()
+{
+    DashboardWindow window(&frames, dbc, 1);
+    QVERIFY(window.keepsUpWhileHidden()); //on unless turned off
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    auto *value = qobject_cast<ValueWidget *>(window.addValueForSignal(ref("ENGINE", "RPM")));
+    SignalHub *hub = window.signalHub();
+    frames << engine(400, 0, 1000000);
+    window.updatedFrames(1);
+    QCOMPARE(hub->value(ref("ENGINE", "RPM")).value, 100.0);
+
+    //hidden: frames are still decoded as they come, and showing the window doesn't read the list again
+    window.hide();
+    frames << engine(800, 0, 2000000);
+    window.updatedFrames(1);
+    frames << engine(1200, 0, 3000000);
+    window.updatedFrames(1);
+    SignalValue v = hub->value(ref("ENGINE", "RPM"));
+    QCOMPARE(v.value, 300.0);
+    QCOMPARE(v.updates, quint64(3));
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    QCOMPARE(hub->value(ref("ENGINE", "RPM")).updates, quint64(3)); //a reload would have started again at 1
+    QCOMPARE(value->displayText(), QString("300.00 rpm"));
+
+    //fast updates while hidden: taken as they arrive too
+    window.setFastUpdates(true);
+    window.hide();
+    window.receivedFrames({engine(1600, 0, 9000000)}, 5000000);
+    QCOMPARE(hub->value(ref("ENGINE", "RPM")).value, 400.0);
+    window.setFastUpdates(false);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+
+    //off: nothing is decoded while hidden, and the list catches it up when the window shows
+    window.setKeepUpWhileHidden(false);
+    QVERIFY(!window.keepsUpWhileHidden());
+    QVERIFY(!QSettings().value("Dashboard/KeepUpWhileHidden", true).toBool());
+    frames << engine(1600, 0, 4000000);
+    window.updatedFrames(1);
+    window.hide();
+    frames << engine(2000, 0, 5000000);
+    window.updatedFrames(1);
+    QCOMPARE(hub->value(ref("ENGINE", "RPM")).value, 400.0);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    v = hub->value(ref("ENGINE", "RPM"));
+    QCOMPARE(v.value, 500.0);
+    QCOMPARE(v.updates, quint64(1)); //read from the list
+
+    //turned on while hidden: what came in before is only in the list, so the next show still reads it
+    window.hide();
+    frames << engine(2400, 0, 6000000);
+    window.updatedFrames(1);
+    window.setKeepUpWhileHidden(true);
+    frames << engine(2800, 0, 7000000);
+    window.updatedFrames(1);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    QCOMPARE(hub->value(ref("ENGINE", "RPM")).value, 700.0);
+}
+
+void TestDashboard::testWindowCaptureLogAndConnections()
+{
+    DashboardWindow window(&frames, dbc, 1);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+
+    //the logging button: there once the main window says how, and it follows what is being written
+    QVERIFY(!window.captureLogAction()->isVisible());
+    QString logFile;
+    int toggles = 0;
+    window.setCaptureLog([&]() { toggles++; logFile = logFile.isEmpty() ? QString("C:/logs/run 1.csv") : QString(); },
+                         [&]() { return logFile; });
+    QVERIFY(window.captureLogAction()->isVisible());
+    QCOMPARE(window.captureLogAction()->text(), QString("Start Logging"));
+    QVERIFY(!window.isCaptureLogging());
+    QCOMPARE(window.captureLogText(), QString("Not logging")); //said when it isn't, too
+    window.captureLogAction()->trigger();
+    QCOMPARE(toggles, 1);
+    QVERIFY(window.isCaptureLogging());
+    QCOMPARE(window.captureLogAction()->text(), QString("Stop Logging"));
+    QVERIFY(window.captureLogText().endsWith("Logging to run 1.csv"));
+    logFile.clear(); //stopped from the main window's menu: the bar follows with the next refresh
+    QTRY_COMPARE(window.captureLogText(), QString("Not logging"));
+    logFile = "C:/logs/run 1.csv";
+    QTRY_VERIFY(window.isCaptureLogging());
+    window.captureLogAction()->trigger();
+    QCOMPARE(toggles, 2);
+    QVERIFY(!window.isCaptureLogging());
+    QCOMPARE(window.captureLogAction()->text(), QString("Start Logging"));
+
+    //the connection bar: connects the saved connections, or disconnects them all
+    DashboardWindow::ConnectionState state;
+    int connects = 0, disconnects = 0, setUps = 0;
+    DashboardWindow::ConnectionLink link;
+    link.state = [&]() { return state; };
+    link.connectSaved = [&]() { connects++; state.open = 1; state.connected = 1; state.text = "Kvaser: connected. bus 0 500k"; };
+    link.disconnectAll = [&]() { disconnects++; state.open = 0; state.connected = 0; };
+    link.setUp = [&]() { setUps++; };
+    window.setConnectionLink(link);
+    QVERIFY(window.connectionBarText().contains("No connection is set up"));
+    QVERIFY(!window.connectionButton()->isEnabled()); //nothing saved to connect
+
+    state.saved = 1;
+    window.updateConnectionBar();
+    QVERIFY(window.connectionBarText().contains("saved connection"));
+    QVERIFY(window.connectionButton()->isEnabled());
+    QCOMPARE(window.connectionButton()->text(), QString("Connect"));
+    window.connectionButton()->click();
+    QCOMPARE(connects, 1);
+    QCOMPARE(window.connectionBarText(), QString("Kvaser: connected. bus 0 500k"));
+    QCOMPARE(window.connectionButton()->text(), QString("Disconnect"));
+    window.connectionButton()->click();
+    QCOMPARE(disconnects, 1);
+    QCOMPARE(connects, 1);
+    QCOMPARE(window.connectionButton()->text(), QString("Connect"));
+
+    //locked: the layout can't be changed
+    window.setEditMode(true);
+    window.setLocked(true);
+    QVERIFY(window.isLocked());
+    QVERIFY(!window.isEditMode());
+    window.setLocked(false);
+    QVERIFY(!window.isLocked());
 }
 
 void TestDashboard::testWindowFastUpdates()
@@ -5522,6 +5688,29 @@ void TestDashboard::testValueSparkline()
     cfg.setSparkline(false);
     value = qobject_cast<ValueWidget *>(window.applyConfig(value, cfg));
     QVERIFY(value->sparkPoints().isEmpty());
+
+    //a sparkline of very many points is thinned to what its pixels can show, and keeps its shape
+    QVector<QPointF> many;
+    for (int i = 0; i < 200000; i++) many.append(QPointF(i / 20000.0, i == 123456 ? 99.0 : (i == 150000 ? -99.0 : i % 7)));
+    const QVector<QPointF> few = ValueWidget::thinned(many, 0.0, 10.0, 100);
+    QVERIFY(few.size() <= 400);
+    QVERIFY(few.size() >= 200);
+    QCOMPARE(few.first(), many.first());
+    QCOMPARE(few.last(), many.last());
+    double low = 0, high = 0;
+    for (int i = 0; i < few.size(); i++)
+    {
+        low = std::min(low, few[i].y());
+        high = std::max(high, few[i].y());
+        if (i > 0) QVERIFY(few[i].x() >= few[i - 1].x()); //still in time order
+    }
+    QCOMPARE(low, -99.0);
+    QCOMPARE(high, 99.0);
+    //all at one instant (a clock that doesn't move): one column's worth
+    QVector<QPointF> instant(50000, QPointF(5.0, 1.0));
+    QVERIFY(ValueWidget::thinned(instant, 0.0, 10.0, 100).size() <= 4);
+    //few points are left alone
+    QCOMPARE(ValueWidget::thinned(many.mid(0, 300), 0.0, 10.0, 100).size(), 300);
     QCOMPARE(window.signalHub()->historyMs(ref("ENGINE", "RPM")), 0);
     QVERIFY(!DashWidget::keepsHistory(value->config()));
     QVERIFY(!value->config().extra.contains("sparkline"));
@@ -5770,6 +5959,211 @@ QVector<CommFrame> TestDashboard::j1939Frames()
             frame(0x18FECB00, "00FF5B00030AFFFF", 3000000),
             frame(0x18FECA00, "00FF00000000FFFF", 4000000),
             frame(0x100, "00", 6000000)};
+}
+
+//Trouble codes an ECU broadcasts in a message of its own, taking turns when it has several
+void TestDashboard::testDbcTextEncodings()
+{
+    //told apart
+    QCOMPARE(DbcText::detect("SG_ T : 0|8@1+ (1,0) [0|0] \"degC\" X"), DbcText::Utf8);
+    QCOMPARE(DbcText::detect(QString::fromUtf8("\"\u00B0C\" \"\u2103\"").toUtf8()), DbcText::Utf8);
+    QCOMPARE(DbcText::detect(QByteArray("\"\xA1\xE6\" \"\xA3\xA5\"")), DbcText::Gbk);
+    QCOMPARE(DbcText::detect(QByteArray("\"\xB0" "C\" \"\xB5s\"")), DbcText::Latin1);
+    QCOMPARE(DbcText::detect(QByteArray("caf\xE9")), DbcText::Latin1); //a high byte at the very end
+    //decoded
+    const QString celsius = QString(QChar(0x2103)), percent = QString(QChar(0xFF05));
+    QCOMPARE(DbcText::decode(QByteArray("\xA1\xE6"), DbcText::Gbk), celsius);
+    QCOMPARE(DbcText::decode(QByteArray("a\xA3\xA5z"), DbcText::Gbk), "a" + percent + "z");
+    QCOMPARE(DbcText::decode(QByteArray("\xB0" "C"), DbcText::Latin1), QString(QChar(0xB0)) + "C");
+    QCOMPARE(DbcText::decode(QByteArray("\xE2\x84\x83"), DbcText::Utf8), celsius);
+    //and without any codec, the characters units are made of
+    QCOMPARE(DbcText::decodeGbkSymbols(QByteArray("\xA1\xE6 \xA3\xA5 \xA1\xE3 \xA6\xB8 \xA6\xCC")),
+             celsius + " " + percent + " " + QChar(0xB0) + " " + QChar(0x3A9) + " " + QChar(0x3BC));
+    QCOMPARE(DbcText::decodeGbkSymbols(QByteArray("\xA6\xA1\xA6\xB1\xA6\xB2\xA6\xC1\xA6\xD8")),
+             QString() + QChar(0x391) + QChar(0x3A1) + QChar(0x3A3) + QChar(0x3B1) + QChar(0x3C9));
+    QCOMPARE(DbcText::decodeGbkSymbols(QByteArray("\xD6\xD0")), QString(QChar(0xFFFD))); //a Chinese character
+
+    //a GBK file loads with its units right, where they were two "unknown character" marks each
+    auto unitsOf = [&](const QByteArray &celsiusBytes, const QByteArray &percentBytes) {
+        const QString path = dir.filePath("encoded.dbc");
+        QFile file(path);
+        if (!file.open(QIODevice::WriteOnly)) return QStringList();
+        file.write("VERSION \"\"\n\nBU_: ECU\n\nBO_ 256 COOLING: 8 ECU\n"
+                   " SG_ InletTemp : 0|12@1+ (0.1,-40) [-40|4055] \"" + celsiusBytes + "\"  ECU\n"
+                   " SG_ Duty : 16|8@1+ (1,0) [0|100] \"" + percentBytes + "\"  ECU\n"
+                   " SG_ Speed : 24|16@1+ (1,0) [0|0] \"rpm\"  ECU\n\n");
+        file.close();
+        dbc->removeAllFiles();
+        DBCFile *loaded = dbc->loadDBCFile(path);
+        if (!loaded) return QStringList();
+        DBC_MESSAGE *msg = loaded->messageHandler->findMsgByID(256);
+        if (!msg) return QStringList();
+        QStringList units;
+        for (const char *name : {"InletTemp", "Duty", "Speed"})
+        {
+            DBC_SIGNAL *sig = msg->sigHandler->findSignalByName(name);
+            units << (sig ? sig->unitName : QString("(no signal)"));
+        }
+        return units;
+    };
+    QCOMPARE(unitsOf("\xA1\xE6", "\xA3\xA5"), QStringList({celsius, percent, "rpm"}));              //GBK
+    QCOMPARE(unitsOf("\xB0" "C", "%"), QStringList({QString(QChar(0xB0)) + "C", "%", "rpm"}));      //Latin-1
+    QCOMPARE(unitsOf("\xC2\xB0" "C", "%"), QStringList({QString(QChar(0xB0)) + "C", "%", "rpm"}));  //UTF-8
+    QCOMPARE(unitsOf("degC", "%"), QStringList({"degC", "%", "rpm"}));                              //ASCII
+    dbc->removeAllFiles();
+}
+
+void TestDashboard::testDtcBroadcast()
+{
+    QList<DtcBroadcast> list;
+    QString error;
+    QVERIFY2(DtcSettings::parseBroadcasts("EMS = 0x18AAFAF1 @0; BMS 1 = 18AA2701 bytes 1-3 none FFFFFF\nLow = 0x123",
+                                          &list, &error), qPrintable(error));
+    QCOMPARE(list.count(), 3);
+    QCOMPARE(list[0].name, QString("EMS"));
+    QCOMPARE(list[0].id, quint32(0x18AAFAF1));
+    QVERIFY(list[0].extended);
+    QCOMPARE(list[0].bus, 0);
+    QCOMPARE(list[0].firstByte, 0);
+    QCOMPARE(list[0].bytes, 3);
+    QCOMPARE(list[0].none, quint32(0));
+    QCOMPARE(list[1].name, QString("BMS 1"));
+    QCOMPARE(list[1].bus, -1);
+    QCOMPARE(list[1].firstByte, 1);
+    QCOMPARE(list[1].bytes, 3);
+    QCOMPARE(list[1].none, quint32(0xFFFFFF));
+    QVERIFY(!list[2].extended);
+    DtcSettings s;
+    s.broadcasts = list;
+    QCOMPARE(s.broadcastsText(), QString("EMS = 0x18AAFAF1 @0; BMS 1 = 0x18AA2701 bytes 1-3 none 0xFFFFFF; Low = 0x123"));
+    QCOMPARE(DtcSettings::fromJson(s.toJson()), s);
+    QVERIFY(s.broadcastFor(0, 0x18AAFAF1, true));
+    QVERIFY(!s.broadcastFor(1, 0x18AAFAF1, true)); //that one is for bus 0
+    QVERIFY(s.broadcastFor(5, 0x18AA2701, true));
+    QVERIFY(!s.broadcastFor(0, 0x123, true));      //an 11-bit ID
+    QVERIFY(!DtcSettings::parseBroadcasts("EMS 0x18AAFAF1", &list, &error));
+    QVERIFY(error.contains("EMS 0x18AAFAF1"));
+    QVERIFY(!DtcSettings::parseBroadcasts("EMS = 0x18AAFAF1 bytes 5-9", &list, &error));
+    QVERIFY(!DtcSettings::parseBroadcasts("EMS = 0x18AAFAF1 bytes 0-5", &list, &error)); //more than four bytes
+    QVERIFY(DtcSettings::parseBroadcasts("", &list, &error));
+    QVERIFY(list.isEmpty());
+    QVERIFY(!DtcSettings().toJson().contains("broadcast"));
+
+    //a descriptions file beside the dashboard
+    QCOMPARE(DtcSettings::descriptionsPath("codes.csv", "/some/where/dash.sdash"), QString("/some/where/codes.csv"));
+    QCOMPARE(DtcSettings::descriptionsPath("codes.csv", QString()), QString("codes.csv"));
+    QCOMPARE(DtcSettings::descriptionsPath(QString(), "/some/where/dash.sdash"), QString());
+
+    DtcTracker t;
+    DtcSettings cfg;
+    QVERIFY(DtcSettings::parseBroadcasts("EMS = 0x18AAFAF1 @0", &cfg.broadcasts, &error));
+    t.setSettings(cfg);
+    DtcDescriptions d;
+    QVERIFY2(d.parse("code,description,ecu\nC10987,AC meter timeout,18AAFAF1\n094800,No grid\nC10987,someone else's,0x7E8\n",
+                     &error), qPrintable(error));
+    QCOMPARE(d.count(), 3);
+    t.setDescriptions(d);
+
+    qint64 us = 1000000;
+    auto send = [&](const char *code, int bus = 0) {
+        const bool changed = t.feed(frame(0x18AAFAF1, QByteArray(code) + "FFFFFFFFFF", us, bus), us);
+        us += 200000;
+        return changed;
+    };
+    auto turn = [&](const char *code) { for (int i = 0; i < 5; i++) send(code); }; //a second of it, as the ECU does
+
+    QVERIFY(send("C10987"));
+    QCOMPARE(t.appeared().count(), 1);
+    QVERIFY(t.appeared().first().firstTime);
+    QCOMPARE(t.appeared().first().entry.description, QString("AC meter timeout"));
+    for (int i = 0; i < 4; i++) send("C10987");
+    turn("094800");
+    turn("094900");
+    turn("C10987");
+    turn("094800");
+    turn("094900");
+    QCOMPARE(dtcSummary(t.entries()), QStringList({"18aafaf1 C10987 broadcast x2 present", "18aafaf1 094800 broadcast x2 present",
+                                                   "18aafaf1 094900 broadcast x2 present"}));
+    QList<DtcEntry> entries = t.entries();
+    QCOMPARE(entries[0].ecuText(), QString("EMS"));
+    QCOMPARE(entries[0].description, QString("AC meter timeout"));
+    QCOMPARE(entries[1].description, QString("No grid"));
+    QVERIFY(entries[2].description.isEmpty());
+    QCOMPARE(entries[0].firstUs, qint64(1000000));
+    QCOMPARE(DtcDecode::sourceOf(entries[0].dtc.kind), QString("broadcast"));
+    QCOMPARE(t.presentCount(), 3);
+    QCOMPARE(t.events().count(), 3);
+    QVERIFY(t.replyCount() > 0);
+
+    //the same ID on another bus isn't this message
+    QVERIFY(!send("0A0B0C", 2));
+    QCOMPARE(t.entries().count(), 3);
+
+    //one code clears: the ECU goes round the other two, and after two rounds without it, it is gone
+    turn("C10987");
+    turn("094800");
+    QCOMPARE(t.presentCount(), 3);
+    for (int round = 0; round < 2; round++) { turn("C10987"); turn("094800"); }
+    QCOMPARE(dtcSummary(t.entries()), QStringList({"18aafaf1 C10987 broadcast x5 present", "18aafaf1 094800 broadcast x5 present",
+                                                   "18aafaf1 094900 broadcast x2 gone"}));
+    QVERIFY(!t.events().last().appeared);
+    QCOMPARE(t.events().last().entry.dtc.text(), QString("094900"));
+
+    //one code alone for more than 5 s: the other is gone
+    for (int i = 0; i < 20; i++) send("C10987");
+    QCOMPARE(t.presentCount(), 2);
+    for (int i = 0; i < 10; i++) send("C10987");
+    QCOMPARE(dtcSummary(t.entries()), QStringList({"18aafaf1 C10987 broadcast x6 present", "18aafaf1 094800 broadcast x5 gone",
+                                                   "18aafaf1 094900 broadcast x2 gone"}));
+
+    //it comes back: present again, and that is an event, but not a first time
+    QVERIFY(send("094900"));
+    QCOMPARE(t.appeared().count(), 1);
+    QVERIFY(!t.appeared().first().firstTime);
+    QCOMPARE(t.presentCount(), 2);
+
+    //"no code": everything is gone
+    QVERIFY(send("000000"));
+    QCOMPARE(t.presentCount(), 0);
+    QVERIFY(!send("000000")); //and nothing more to say
+    QVERIFY(!t.feed(frame(0x18AAFAF1, "C1", us), us)); //too short to hold a code
+
+    t.clear();
+    QVERIFY(t.entries().isEmpty());
+    QVERIFY(send("094800"));
+    QCOMPARE(dtcSummary(t.entries()), QStringList({"18aafaf1 094800 broadcast x1 present"}));
+
+    //in the list they sit in the order of their numbers whichever was seen last, the cleared ones below
+    frames.clear();
+    DashboardWindow window(&frames, dbc, 1);
+    window.resize(900, 500);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    window.setDtcSettings(cfg);
+    auto *widget = qobject_cast<DtcListWidget *>(window.addDtcList());
+    QVERIFY(widget);
+    DashWidgetConfig listCfg = widget->config();
+    listCfg.setDtcSource("broadcast");
+    widget = qobject_cast<DtcListWidget *>(window.applyConfig(widget, listCfg));
+    QVERIFY(widget);
+    auto texts = [&]() {
+        QStringList codes;
+        for (const DtcEntry &e : widget->rows()) codes << e.dtc.text() + (e.present ? "" : " gone");
+        return codes;
+    };
+    qint64 at = 1000000;
+    auto add = [&](const char *code) {
+        for (int i = 0; i < 5; i++, at += 200000) frames.append(frame(0x18AAFAF1, QByteArray(code) + "FFFFFFFFFF", at));
+        window.signalHub()->framesUpdated(frames, 5);
+    };
+    add("C10987");
+    add("094900");
+    add("094800");
+    QCOMPARE(texts(), QStringList({"094800", "094900", "C10987"}));
+    add("C10987");
+    QCOMPARE(texts(), QStringList({"094800", "094900", "C10987"})); //still, though C10987 is the latest
+    for (int round = 0; round < 3; round++) { add("094900"); add("C10987"); } //094800 has gone
+    QCOMPARE(texts(), QStringList({"094900", "C10987", "094800 gone"}));
 }
 
 void TestDashboard::testDtcJ1939Tracker()

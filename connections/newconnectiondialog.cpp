@@ -11,6 +11,7 @@
 #include "newconnectiondialog.h"
 #include "ui_newconnectiondialog.h"
 #include "picoflexray.h"
+#include "kvasercanlib.h"
 #include "connections/devicescanner.h"
 #ifdef GS_USB_DRIVER_ENABLED
 #include "connections/gs_usb_driver/gs_usb.h"
@@ -50,6 +51,12 @@ NewConnectionDialog::NewConnectionDialog(QVector<QString>* gvretips, QVector<QSt
     {
         ui->rbPicoFlexRay->setEnabled(false);
         ui->rbPicoFlexRay->setToolTip(tr("This SavvyCAN was built without libusb"));
+    }
+    connect(ui->rbKvaser, &QAbstractButton::clicked, this, &NewConnectionDialog::handleConnTypeChanged);
+    if (!KvaserCanlib::isAvailable())
+    {
+        ui->rbKvaser->setEnabled(false);
+        ui->rbKvaser->setToolTip(tr("The Kvaser drivers (CANlib) aren't installed on this computer"));
     }
 #ifdef GS_USB_DRIVER_ENABLED
     connect(ui->rbGSUSB, &QAbstractButton::clicked, this, &NewConnectionDialog::handleConnTypeChanged);
@@ -310,6 +317,8 @@ void NewConnectionDialog::handleConnTypeChanged()
     if (ui->rbCanlogserver->isChecked()) selectCANlogserver();
     if (ui->rbPicoFlexRay->isChecked()) selectPicoFlexRay();
     if (ui->rbGSUSB->isChecked()) selectGSUSB();
+    if (ui->rbKvaser->isChecked()) selectKvaser();
+    updateFdControls();
 }
 
 void NewConnectionDialog::handleDeviceTypeChanged()
@@ -511,6 +520,37 @@ void NewConnectionDialog::selectPicoFlexRay()
     ui->cbPort->addItems(PicoFlexRay::availableDevices());
 }
 
+//Kvaser interfaces through CANlib: the port is the device's serial number and every channel of the
+//device becomes a bus. The speed chosen here is for the first bus; the others are set up (and
+//enabled) per bus in the connection window.
+void NewConnectionDialog::selectKvaser()
+{
+    ui->lPort->setText("Device serial number:");
+
+    ui->lblDeviceType->setHidden(true);
+    ui->cbDeviceType->setHidden(true);
+    ui->cbCANSpeed->setHidden(false);
+    ui->cbSerialSpeed->setHidden(true);
+    ui->lblCANSpeed->setHidden(false);
+    ui->lblSerialSpeed->setHidden(true);
+    ui->cbCanFd->setHidden(false);
+    ui->cbDataRate->setHidden(false);
+    ui->lblDataRate->setHidden(false);
+    fillBusSpeedLists();
+
+    ui->cbPort->clear();
+    const QList<KvaserCanlib::DeviceInfo> devices = KvaserCanlib::availableDevices();
+    for (const KvaserCanlib::DeviceInfo &d : devices)
+    {
+        ui->cbPort->addItem(d.port);
+        ui->cbPort->setItemData(ui->cbPort->count() - 1,
+                                QStringLiteral("%1, %2 channel(s), %3").arg(d.description).arg(d.channels.size())
+                                    .arg(d.canFd ? tr("CAN FD") : tr("classic CAN only")),
+                                Qt::ToolTipRole);
+        ui->cbPort->setItemData(ui->cbPort->count() - 1, d.canFd, Qt::UserRole); //for updateFdControls()
+    }
+}
+
 //gs_usb (candleLight) devices: the bitrate list is per-device (read from the device's supported bit
 //timings), so cbPort drives cbCANSpeed via handlePortChanged(). Ported from collin80/SavvyCAN#835.
 void NewConnectionDialog::selectGSUSB()
@@ -555,6 +595,28 @@ void NewConnectionDialog::handlePortChanged()
         }
     }
 #endif
+    updateFdControls();
+}
+
+//A device known not to do CAN FD (CANlib says so for each Kvaser channel) gets its CAN FD choices
+//greyed out and cleared. Every other connection type, and a port typed in by hand, keeps them:
+//there SavvyCAN can't know before connecting.
+void NewConnectionDialog::updateFdControls()
+{
+    bool fdPossible = true;
+    if (ui->rbKvaser->isChecked())
+    {
+        const int idx = ui->cbPort->findText(ui->cbPort->currentText());
+        const QVariant canFd = idx >= 0 ? ui->cbPort->itemData(idx, Qt::UserRole) : QVariant();
+        if (canFd.isValid()) fdPossible = canFd.toBool();
+    }
+    const QString why = fdPossible ? QString() : tr("This interface can't do CAN FD");
+    if (!fdPossible) ui->cbCanFd->setChecked(false);
+    ui->cbCanFd->setEnabled(fdPossible);
+    ui->cbCanFd->setToolTip(why);
+    ui->cbDataRate->setEnabled(fdPossible);
+    ui->cbDataRate->setToolTip(why);
+    ui->lblDataRate->setEnabled(fdPossible);
 }
 
 void NewConnectionDialog::setPortName(CANCon::type pType, QString pPortName, QString pDriver)
@@ -591,6 +653,9 @@ void NewConnectionDialog::setPortName(CANCon::type pType, QString pPortName, QSt
           break;
         case CANCon::GSUSB:
           ui->rbGSUSB->setChecked(true);
+          break;
+        case CANCon::KVASER:
+          ui->rbKvaser->setChecked(true);
           break;
         default: {}
     }
@@ -639,6 +704,7 @@ void NewConnectionDialog::setPortName(CANCon::type pType, QString pPortName, QSt
         case CANCon::CANLOGSERVER:
         case CANCon::PICOFLEXRAY:
         case CANCon::GSUSB:
+        case CANCon::KVASER:
         {
             ui->cbPort->setCurrentText(pPortName);
             break;
@@ -662,6 +728,7 @@ QString NewConnectionDialog::getPortName()
     case CANCon::CANLOGSERVER:
     case CANCon::PICOFLEXRAY:
     case CANCon::GSUSB:
+    case CANCon::KVASER:
         return ui->cbPort->currentText();
 
     default:
@@ -692,7 +759,8 @@ int NewConnectionDialog::getSerialSpeed()
 //connection types whose CAN speed / CAN FD / data rate are chosen in this dialog
 bool NewConnectionDialog::hasBusSettings()
 {
-    return getConnectionType() == CANCon::LAWICEL || getConnectionType() == CANCon::SERIALBUS;
+    return getConnectionType() == CANCon::LAWICEL || getConnectionType() == CANCon::SERIALBUS
+        || getConnectionType() == CANCon::KVASER;
 }
 
 //CAN speed and CAN FD data rate choices shared by LAWICEL and QtSerialBus. Defaults to 500k / 2M.
@@ -779,6 +847,7 @@ CANCon::type NewConnectionDialog::getConnectionType()
     if (ui->rbCanlogserver->isChecked()) return CANCon::CANLOGSERVER;
     if (ui->rbPicoFlexRay->isChecked()) return CANCon::PICOFLEXRAY;
     if (ui->rbGSUSB->isChecked()) return CANCon::GSUSB;
+    if (ui->rbKvaser->isChecked()) return CANCon::KVASER;
     qDebug() << "getConnectionType: error";
 
     return CANCon::NONE;

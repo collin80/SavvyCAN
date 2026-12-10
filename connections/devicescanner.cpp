@@ -1,5 +1,6 @@
 #include "connections/devicescanner.h"
 #include "connections/picoflexray.h"
+#include "connections/kvasercanlib.h"
 #ifdef GS_USB_DRIVER_ENABLED
 #include "connections/gs_usb_driver/gs_usb.h"
 #include <QRegularExpression>
@@ -96,6 +97,27 @@ QList<DetectedDevice> DeviceScanner::scan(const QVector<QString> &gvretIps,
             d.confidence = DetectedDevice::Certain;
             out.append(d);
         }
+    }
+
+    // 1a) Kvaser interfaces through Kvaser's CANlib: one entry per device, all its channels as buses.
+    // (Kvaser's virtual CAN driver isn't hardware; it is offered in the manual setup only.)
+    for (const KvaserCanlib::DeviceInfo &k : KvaserCanlib::availableDevices()) {
+        if (k.isVirtual) continue;
+        DetectedDevice d;
+        d.displayName = k.channels.size() == 1
+            ? k.description
+            : QStringLiteral("%1 (%2 channels)").arg(k.description).arg(k.channels.size());
+        d.location = QStringLiteral("serial %1").arg(k.port);
+        QStringList bits;
+        bits << QStringLiteral("Kvaser CANlib");
+        bits << (k.canFd ? QStringLiteral("CAN FD") : QStringLiteral("classic CAN only, no CAN FD"));
+        if (!k.listenOnly) bits << QStringLiteral("no listen-only mode");
+        d.detail = bits.join(", ");
+        d.type = CANCon::KVASER;
+        d.portArg = k.port;
+        d.labelKey = k.port; //getLabelKey() for a Kvaser connection is its port, the serial number
+        d.confidence = DetectedDevice::Certain;
+        out.append(d);
     }
 
 #ifdef GS_USB_DRIVER_ENABLED
@@ -247,6 +269,7 @@ void DeviceScanner::labelAndSort(QList<DetectedDevice> &out)
         case CANCon::PICOFLEXRAY: return 0; // USB (FlexRay)
         case CANCon::GVRET_SERIAL:
         case CANCon::LAWICEL:     return 1; // USB-serial adapters (GVRET etc.)
+        case CANCon::KVASER:
         case CANCon::GSUSB:       return 2; // gs_usb / candleLight USB, listed under the GVRET adapters
         case CANCon::SERIALBUS:   return 3; // driver-mediated hardware / plugins
         case CANCon::REMOTE:

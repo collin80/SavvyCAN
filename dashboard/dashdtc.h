@@ -10,7 +10,8 @@ class QLabel;
 class QLineEdit;
 
 //The DTCs seen in diagnostic replies: code, description, ECU, kind and status, times seen, first and last seen.
-//Codes still present come first, newest first; a code seen in the last few seconds is marked. A click on a row
+//Codes still present come first, newest first (broadcast codes in the order of their numbers, so that they stay
+//put); a code seen in the last few seconds is marked. A click on a row
 //shows the log at the moment the code was first seen. It needs no signal.
 class DtcListWidget : public DashWidget
 {
@@ -72,7 +73,10 @@ public:
     DtcSettings settings() const;
     QString errorText() const;
     void setExtraIdsText(const QString &text); //for tests
+    void setBroadcastsText(const QString &text); //for tests
     void setDescriptionsFile(const QString &path);
+    //the dashboard's own file: a descriptions file written without a folder is looked for beside it
+    void setDashboardFile(const QString &path);
     QString descriptionsStatus() const; //"312 descriptions", or why the file can't be read
     //the reply IDs read from the OBD-II Poller's UDS ECUs (not saved); hidden before the poller window exists
     void setPollerStatus(const PollerStatus &poller);
@@ -91,10 +95,12 @@ private:
     QLineEdit *extraEdit;
     QCheckBox *extendedCheck;
     QCheckBox *j1939Check;
+    QLineEdit *broadcastEdit;
     QLabel *pollerLabel;
     QLineEdit *fileEdit;
     QLabel *fileStatus;
     QLabel *errorLabel;
+    QString dashboardFile;
 };
 
 #endif // DASHDTC_H

@@ -72,6 +72,7 @@ qt_add_executable(SavvyCAN WIN32 MACOSX_BUNDLE
     connections/piflexconfigdialog.cpp connections/piflexconfigdialog.h
     connections/connectionwindow.cpp connections/connectionwindow.h
     connections/gvretserial.cpp connections/gvretserial.h
+    connections/kvasercanlib.cpp connections/kvasercanlib.h
     connections/lawicel_serial.cpp connections/lawicel_serial.h
     connections/mqtt_bus.cpp connections/mqtt_bus.h
     connections/newconnectiondialog.cpp connections/newconnectiondialog.h

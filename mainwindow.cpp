@@ -2732,7 +2732,10 @@ void MainWindow::finishContinuousLogNotes(bool ask)
     bool withNotes = notes.hasUserFields() || !notes.markers.isEmpty();
     if (ask && LogNotesDialog::askOnSave())
     {
-        LogNotesDialog dialog(LogNotesDialog::Finishing, this);
+        //over whichever window it was stopped from (the dashboard, when that's the only one showing)
+        QWidget *dlgParent = QApplication::activeWindow();
+        if (!dlgParent) dlgParent = this;
+        LogNotesDialog dialog(LogNotesDialog::Finishing, dlgParent);
         dialog.setNotes(notes);
         dialog.setTarget(notes.logFile, true);
         dialog.exec();
@@ -3523,6 +3526,50 @@ void MainWindow::showDashboard()
         });
         connect(CANConManager::getInstance(), &CANConManager::connectionStatusUpdated, dashboardWindow,
                 &DashboardWindow::connectionsChanged);
+        //Start Logging / Stop Logging on the dashboard: File > Continuous Logging, with its file and notes dialogs
+        dashboardWindow->setCaptureLog([this]() { handleContinousLogging(); },
+                                       [this]() { return continuousLogging ? FrameFileIO::continuousFileName() : QString(); });
+        //the connection bar: the connections set up once in the Connection window, and saved
+        DashboardWindow::ConnectionLink connLink;
+        connLink.state = [this]() {
+            DashboardWindow::ConnectionState state;
+            state.saved = connectionWindow ? connectionWindow->savedConnectionCount() : 0;
+            QStringList parts;
+            int busBase = 0;
+            for (CANConnection *conn : CANConManager::getInstance()->getConnections())
+            {
+                state.open++;
+                const bool up = conn->getStatus() == CANCon::CONNECTED;
+                if (up) state.connected++;
+                QStringList buses;
+                for (int i = 0; i < conn->getNumBuses(); i++)
+                {
+                    CANBus settings;
+                    if (!conn->getBusSettings(i, settings)) continue;
+                    QString bus = tr("bus %1 %2k").arg(busBase + i).arg(settings.getSpeed() / 1000);
+                    if (!settings.isActive()) bus += tr(" off");
+                    else if (settings.isListenOnly()) bus += tr(" listen-only");
+                    buses << bus;
+                }
+                busBase += conn->getNumBuses();
+                const QString name = conn->getName().isEmpty() ? conn->getPort() : conn->getName();
+                parts << tr("%1: %2. %3").arg(name, up ? tr("connected") : tr("not connected"), buses.join(", "));
+            }
+            state.text = parts.join("   ");
+            return state;
+        };
+        connLink.connectSaved = [this]() { if (connectionWindow) connectionWindow->connectSaved(); };
+        connLink.disconnectAll = [this]() { if (connectionWindow) connectionWindow->disconnectAll(); };
+        connLink.setUp = [this]() { showConnectionSettingsWindow(); };
+        dashboardWindow->setConnectionLink(connLink);
+        //technician mode: the dashboard is the program, so closing it (not minimising) ends it
+        connect(dashboardWindow, &QDialog::finished, this, [this]() {
+            if (!technicianMode) return;
+            QTimer::singleShot(0, this, [this]() {
+                if (close()) QCoreApplication::quit();
+                else showDashboard(); //an unsaved change the user went back to
+            });
+        });
         dashboardWindow->setLoggingCallback([this](bool start, const QString &path) {
             if (!start)
             {
@@ -3589,6 +3636,26 @@ void MainWindow::showDashboard()
         obd2LinkChanged(); //a poller opened before the dashboard
     }
     raiseChildWindow(dashboardWindow);
+}
+
+bool MainWindow::launchDashboard(const QString &path, bool technician, bool fullScreen, QString *error)
+{
+    showDashboard();
+    QString problem;
+    const bool opened = dashboardWindow->openFile(path, &problem);
+    if (error) *error = problem;
+    technicianMode = technician;
+    dashboardWindow->setLocked(technician);
+    if (technician && connectionWindow)
+    {
+        //the technician sets nothing up: the saved connections are made at the start, and kept on exit, whatever
+        //Settings > Save/Restore CAN bus connections says (it does nothing when they were restored already)
+        connectionWindow->setAlwaysSave(true);
+        connectionWindow->connectSaved();
+        dashboardWindow->updateConnectionBar();
+    }
+    if (fullScreen && !dashboardWindow->isFullScreen()) dashboardWindow->toggleFullScreen();
+    return opened;
 }
 
 void MainWindow::showConnectionSettingsWindow()

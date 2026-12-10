@@ -79,6 +79,7 @@ private:
     void selectPicoFlexRay();
     void selectCANlogserver();
     void selectGSUSB();
+    void updateFdControls();             //CAN FD choices greyed out for a device that can't do CAN FD
     bool isSerialBusAvailable();
     void setPortName(CANCon::type pType, QString pPortName, QString pDriver);
     void fillBusSpeedLists();

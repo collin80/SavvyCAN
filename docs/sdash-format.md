@@ -232,7 +232,7 @@ Signals: none. Default size 8 × 4.
 | Key | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `presentOnly` | boolean | false | List only codes still present. |
-| `dtcSource` | `"all"`, `"obd"`, `"uds"`, `"kwp"`, `"j1939"` | `"all"` | Which kinds of codes. |
+| `dtcSource` | `"all"`, `"obd"`, `"uds"`, `"kwp"`, `"j1939"`, `"broadcast"` | `"all"` | Which kinds of codes. `"broadcast"`: the codes of the messages named in the DTC settings' `broadcast`. |
 
 ### `eventlog`
 
@@ -477,6 +477,31 @@ Triggers never send frames.
 `obd11Bit` reads replies on 0x7E8-0x7EF, `obd29Bit` on 0x18DAF1xx, `extraIds` adds reply IDs in hex (single IDs or
 ranges), `extendedAddressing` is for ECUs that put an address byte first, `descriptions` is a CSV file of code
 descriptions, and `j1939` reads DM1 and DM2. All are optional.
+
+A `descriptions` file named without a folder (or with a relative one) is looked for beside the `.sdash` file, so the
+two can be kept together.
+
+### Codes an ECU broadcasts
+
+Some ECUs send their trouble code in a message of their own, with no request and no diagnostic protocol: a few
+bytes are the code, one value means "no code", and an ECU with several codes sends them in turn. `broadcast` names
+those messages, and the DTC list then keeps every code it sees, with how often and when:
+
+```json
+"dtc": {"broadcast": "EMS = 0x18AAFAF1 @0; BMS 1 = 0x18AA2701 @0; BMS 2 = 0x18AA2701 @2",
+        "descriptions": "codes.csv"}
+```
+
+Each entry is `name = ID` (hex; an ID over 0x7FF or written with more than three digits is 29-bit), then optionally
+`@1` for one bus only, `bytes 0-2` for where the code is (the first three bytes when left out; up to four, the
+most significant first) and `none FFFFFF` for the value that means no code (0 when left out). Entries are apart by
+semicolons. The name is shown as the ECU. The code is written in hex with all its digits (`C10987`), which is how
+the descriptions file and DTC triggers name it; in the descriptions file the ECU column is the message ID.
+
+In the list these codes sit in the order of their numbers, the cleared ones below the present ones.
+
+A code counts as present while its ECU keeps coming back to it. It goes when the ECU says "no code", has been
+round its other codes twice without it, or has sent one other code alone for 5 s.
 
 ## OBD-II polling
 

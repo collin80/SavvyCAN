@@ -344,6 +344,12 @@ private:
     //dashboard triggers: start continuous logging to a file named in advance (a number added if it exists),
     //or stop it without asking for notes. Neither does anything when logging is already so.
     bool startContinuousLogging(const QString &path);
+public:
+    //started with --dashboard: opens that dashboard file. technician: the dashboard is locked and is the only
+    //window, and closing it ends the program. Returns false with the reason when the file can't be opened.
+    bool launchDashboard(const QString &path, bool technician, bool fullScreen, QString *error);
+private:
+    bool technicianMode = false;
     void stopContinuousLogging();
     void saveMarkersBack();
     void applyMarkerPresets();

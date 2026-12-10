@@ -1,6 +1,7 @@
 #ifndef DBCHANDLER_H
 #define DBCHANDLER_H
 
+#include <QByteArray>
 #include <QObject>
 #include "dbc_classes.h"
 #include "can_structs.h"
@@ -17,6 +18,24 @@
  * Finish coding up the decoupled design
  *
 */
+//The text of a DBC file. DBC has no encoding of its own: most tools write UTF-8 or plain ASCII, but files from
+//Chinese tools are GBK (a "degrees Celsius" unit is the two bytes A1 E6), and older Western ones Latin-1 (a degree
+//sign is the one byte B0). Read as UTF-8 those bytes became two "unknown character" marks in every unit.
+namespace DbcText
+{
+enum Encoding
+{
+    Utf8,  //valid UTF-8, plain ASCII included
+    Gbk,   //not UTF-8, and every byte above ASCII is one of a pair of such bytes, as GB2312 text is
+    Latin1 //not UTF-8, and not that: one byte is one character
+};
+Encoding detect(const QByteArray &file);
+QString decode(const QByteArray &bytes, Encoding encoding);
+//GBK without any codec: the symbols, full-width characters and Greek letters that units use; other characters
+//(Chinese text in comments) come out as U+FFFD. What decode() falls back on.
+QString decodeGbkSymbols(const QByteArray &bytes);
+}
+
 class DBCSignalHandler: public QObject
 {
     Q_OBJECT

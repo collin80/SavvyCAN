@@ -1039,6 +1039,31 @@ bool SignalHub::walkBack(const QVector<CommFrame> &frames, int end, int historyE
     const qint64 fromUs = historyFromUs(longest), toUs = historyToUs(longest);
     QHash<SignalRef, QVector<QPointF>> backwards;
 
+    //Which frames can still bring a signal its latest value: those with the ID, and on the bus, of a signal that has
+    //none yet. A signal that never came (a bus that isn't connected, a message this device doesn't send) is needed
+    //right back to the first frame, and decoding every frame on the way for it took seconds in a long capture,
+    //each time the dashboard was shown again. Frames that can't be for a needed signal are passed over instead.
+    auto frameKey = [](quint32 id, int bus) { return (quint64(id) << 16) | quint64(quint16(bus + 1)); }; //bus -1: any
+    QHash<quint64, int> waiting;             //ID and bus -> needed signals in that message
+    QHash<SignalRef, QList<quint64>> keysOf; //needed signal -> its entries in waiting
+    QSet<SignalRef> waitingOther;            //needed signals of files that match IDs their own way: any frame may do
+    for (auto it = exactRoutes.constBegin(); it != exactRoutes.constEnd(); ++it)
+    {
+        const Route &route = routes[it.value()];
+        const quint64 key = frameKey(it.key(), route.bus);
+        waiting[key]++;
+        keysOf[route.ref].append(key);
+    }
+    for (int idx : otherRoutes) waitingOther.insert(routes[idx].ref);
+    auto gotValue = [&](const SignalRef &ref) {
+        for (quint64 key : keysOf.take(ref))
+        {
+            auto w = waiting.find(key);
+            if (w != waiting.end() && --w.value() <= 0) waiting.erase(w);
+        }
+        waitingOther.remove(ref);
+    };
+
     bool any = false;
     for (int i = historyEnd - 1; i >= 0; i--)
     {
@@ -1050,12 +1075,15 @@ bool SignalHub::walkBack(const QVector<CommFrame> &frames, int end, int historyE
         {
             if (!forValue) continue;
             if (needed.isEmpty()) break;
+            if (waitingOther.isEmpty() && !waiting.contains(frameKey(frame.frameId(), frame.getBus()))
+                && !waiting.contains(frameKey(frame.frameId(), -1))) continue;
         }
         decode(frame, [&](const Route &route, double value, const QString &text) {
             auto it = entries.find(route.ref);
             if (it == entries.end()) return;
             if (forValue && needed.remove(route.ref))
             {
+                gotValue(route.ref);
                 store(*it, value, text, us);
                 it->value.updates = 1;
                 any = true;

@@ -185,6 +185,39 @@ LilyGO T-2CAN-FD hardware.
 
 ## Change log
 
+### 2026-12-08: Trouble codes an ECU broadcasts, in the DTC list (`kvaser-canlib`)
+
+- Some ECUs send their trouble code in a message of their own, with no request: a few bytes are the code, and an
+  ECU with several codes sends them in turn. **Options > DTC Settings > Broadcast codes** names those messages
+  (`EMS = 0x18AAFAF1 @0; BMS = 0x18AA2701 @0`, with `bytes 0-2` and `none 0` when they differ), saved in the
+  `.sdash` file as `dtc.broadcast`.
+- The DTC list then keeps every such code, with its ECU's name, how many times the ECU came to it and when it was
+  last seen; **Codes from** can show them alone. The event log and DTC triggers see them appear and go.
+- A code goes when the ECU says "no code", has been round its other codes twice without it, or has sent one other
+  code alone for 5 s.
+- A value's sparkline draws no more points than it has pixels for (first, lowest, highest and last of each pixel
+  column): with a fast signal, or a log played back with the dashboard open, drawing every point kept the GUI
+  thread busy and the program stopped responding.
+- Dashboard for a technician: Start Logging / Stop Logging on the toolbar (continuous logging with its file and
+  notes dialogs); a connection bar showing the adapters and buses with Connect / Disconnect, using the
+  connections saved in the Connection window; and start-up options `--dashboard <file>`, `--technician` (only
+  the dashboard, locked; closing it ends the program) and `--fullscreen`.
+- Dashboard: Options > Keep Up While Hidden (on by default). The dashboard keeps decoding frames while its window
+  is closed or minimised, without drawing, so showing it again no longer rebuilds everything from the whole
+  frame list (which froze the window for a long time in a long capture). Off gives the old behaviour.
+- A dashboard shown again (or opened) with a long capture catches up quickly: finding each signal's latest value
+  no longer decodes every frame back to the first while a signal that never came is still wanted (a bus that
+  isn't connected). Frames that can't be for a wanted signal are passed over; the values found are the same.
+- DBC files that aren't UTF-8 load with their text right: GBK (files from Chinese tools, where a degrees Celsius
+  unit is the bytes A1 E6) and Latin-1 are told apart and decoded; before, such units showed as two "unknown
+  character" marks.
+- Dashboard graphs draw their lines piece by piece (QCustomPlot's fast polylines): as one wide antialiased polyline
+  they took most of the GUI thread's time while a log played back.
+- In the list these codes sit in the order of their numbers and stay put while present (an ECU sends them in
+  turn, so ordering by last seen would shuffle them every second); a code that goes moves down to the cleared ones.
+- The descriptions CSV takes these codes in hex (`C10987`), and a descriptions file named without a folder is
+  looked for beside the dashboard file.
+
 ### 2026-12-07: GVRET ignores time sync replies it didn't ask for (`gvret-sync-guard`)
 
 The two "clock jumps" on the first Astra car test (+1,754 s and +20.5 s) were most likely not the T-2CAN-FD's clock.

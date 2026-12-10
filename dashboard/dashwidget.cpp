@@ -14,6 +14,7 @@
 #include <QPainter>
 #include <QTimer>
 #include <QToolTip>
+#include <algorithm>
 #include <cmath>
 
 namespace DashFormat
@@ -675,12 +676,41 @@ QVector<QPointF> ValueWidget::sparkPoints() const
     return points;
 }
 
+QVector<QPointF> ValueWidget::thinned(const QVector<QPointF> &points, double from, double to, int columns)
+{
+    if (columns < 1 || points.size() <= qsizetype(columns) * 4 || !(to > from)) return points;
+    QVector<QPointF> out;
+    out.reserve(qsizetype(columns) * 4);
+    qsizetype i = 0;
+    while (i < points.size())
+    {
+        auto columnOf = [&](const QPointF &pt) {
+            return std::clamp(int((pt.x() - from) / (to - from) * columns), 0, columns - 1);
+        };
+        const int column = columnOf(points[i]);
+        qsizetype lowest = i, highest = i, last = i;
+        for (qsizetype j = i + 1; j < points.size() && columnOf(points[j]) == column; j++)
+        {
+            if (points[j].y() < points[lowest].y()) lowest = j;
+            if (points[j].y() > points[highest].y()) highest = j;
+            last = j;
+        }
+        //in the order they came, each once
+        qsizetype keep[4] = {i, std::min(lowest, highest), std::max(lowest, highest), last};
+        for (int k = 0; k < 4; k++)
+            if (k == 0 || keep[k] != keep[k - 1]) out.append(points[keep[k]]);
+        i = last + 1;
+    }
+    return out;
+}
+
 void ValueWidget::paintSparkline(QPainter &p, const QRect &rect, const QColor &colour) const
 {
-    const QVector<QPointF> points = sparkPoints();
-    if (points.isEmpty() || rect.width() < 8 || rect.height() < 4) return;
+    if (rect.width() < 8 || rect.height() < 4) return;
     double from, to;
     sparkSpan(&from, &to);
+    const QVector<QPointF> points = thinned(sparkPoints(), from, to, rect.width());
+    if (points.isEmpty()) return;
     double lo = points.first().y(), hi = lo;
     for (const QPointF &pt : points)
     {
