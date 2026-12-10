@@ -7,6 +7,8 @@
 #include "dbc/dbchandler.h"
 #include "dashboard/dashboardcanvas.h"
 #include "dashboard/dashboardwindow.h"
+#include "dashboard/frametimeline.h"
+#include "dashboard/timescrubber.h"
 #include "dashboard/dashlayout.h"
 #include "dashboard/dashgauges.h"
 #include "dashboard/dashgraph.h"
@@ -160,6 +162,8 @@ private slots:
     void testHubDerivedHistory();
     void testHubReview();
     void testWindowReview();
+    void testFrameTimeline();
+    void testWindowScrubber();
     void testWindowFastUpdates();
     void testStatsWidget();
     void testTableWidget();
@@ -2602,29 +2606,34 @@ void TestDashboard::testWindowReview()
     QCOMPARE(sent.count(), 1);
     window.setEditMode(false);
 
-    //new frames go back to live values
+    //new frames don't end it: it holds until Live
+    const QString reviewed = value->displayText();
     frames << engine(404, 0, 10100000);
     window.updatedFrames(1);
+    QVERIFY(window.isReviewing());
+    QCOMPARE(value->displayText(), reviewed);
+    QVERIFY(graph->cursorShown());
+    window.endReview();
     QVERIFY(!window.isReviewing());
     QCOMPARE(value->displayText(), QString("101.00 rpm"));
     QVERIFY(!graph->cursorShown());
 
-    //so does Live
-    window.gotCenterTimeID(256, 2.5);
-    QVERIFY(window.isReviewing());
-    window.endReview();
-    QVERIFY(!window.isReviewing());
-    QCOMPARE(value->displayText(), QString("101.00 rpm"));
-
-    //paused, the review stays until unpaused
+    //paused, it holds too, and unpausing doesn't end it
     window.setPaused(true);
     window.gotCenterTimeID(256, 2.5);
     frames << engine(408, 0, 10200000);
     window.updatedFrames(1);
     QVERIFY(window.isReviewing());
     window.setPaused(false);
-    QVERIFY(!window.isReviewing());
+    QVERIFY(window.isReviewing());
+    QCOMPARE(value->displayText(), QString("25.00 rpm"));
+    window.endReview();
     QCOMPARE(value->displayText(), QString("102.00 rpm"));
+
+    //clearing the list ends it
+    window.gotCenterTimeID(256, 2.5);
+    window.updatedFrames(-2);
+    QVERIFY(!window.isReviewing());
 
     //not following the cursor: other windows' cursors are ignored, but a click on a graph still works
     window.setFollowCursor(false);
@@ -2632,6 +2641,170 @@ void TestDashboard::testWindowReview()
     window.gotCenterTimeID(256, 2.5);
     QVERIFY(!window.isReviewing());
     window.setFollowCursor(true);
+}
+
+void TestDashboard::testFrameTimeline()
+{
+    auto numbered = [](QVector<CommFrame> &list, quint64 from) {
+        for (int i = 0; i < list.count(); i++) list[i].setCaptureOrder(from + quint64(i));
+    };
+    for (int i = 0; i < 100; i++) frames << engine(0, 0, 1000000 + qint64(i) * 10000); //1 s on, 10 ms apart
+    numbered(frames, 0);
+    FrameTimeline timeline;
+    QCOMPARE(timeline.sync(frames), 0);
+    QCOMPARE(timeline.count(), 100);
+    QCOMPARE(timeline.lengthUs(), qint64(990000)); //from the first frame, not from 0
+    QCOMPARE(timeline.positionUs(50), qint64(500000));
+    QCOMPARE(timeline.endAt(500000), 51);
+    QCOMPARE(timeline.endAt(505000), 51);
+    QCOMPARE(timeline.endAt(-5), 1); //never before the first frame
+    QCOMPARE(timeline.endAt(99999999), 100);
+
+    //a stray, a jump ahead of 1754 s, then the log again from the start: none of them stretch the timeline
+    QVector<CommFrame> more;
+    more << engine(0, 0, 4000000000LL);                                   //a stray
+    for (int i = 0; i < 10; i++) more << engine(0, 0, 2000000 + i * 10000); //carries on
+    for (int i = 0; i < 10; i++) more << engine(0, 0, 1756000000LL + i * 10000); //the clock jumps ahead
+    for (int i = 0; i < 10; i++) more << engine(0, 0, 1000000 + i * 10000);     //and back to the start
+    numbered(more, 100);
+    frames += more;
+    QCOMPARE(timeline.sync(frames), 0);
+    QCOMPARE(timeline.count(), 131);
+    QCOMPARE(timeline.positionUs(100), qint64(990000));          //the stray stays where the clock was
+    QCOMPARE(timeline.positionUs(101), qint64(1000000));         //2.0 s: 10 ms after the last frame at 1.99
+    QCOMPARE(timeline.positionUs(110), qint64(1090000));
+    QVERIFY(timeline.positionUs(130) - timeline.positionUs(110) < 300000); //two jumps added nothing much
+    for (int i = 1; i < timeline.count(); i++) QVERIFY(timeline.positionUs(i) >= timeline.positionUs(i - 1));
+    QCOMPARE(timeline.rebuilds(), 0);
+
+    //the list full: the oldest 40 roll off and 5 come in. Kept, not rebuilt; positions from the new oldest frame
+    const qint64 at40 = timeline.positionUs(40), at60 = timeline.positionUs(60);
+    frames.remove(0, 40);
+    for (int i = 0; i < 5; i++) frames << engine(0, 0, 1100000 + i * 10000);
+    numbered(frames, 40);
+    QCOMPARE(timeline.sync(frames), 40);
+    QCOMPARE(timeline.count(), 96);
+    QCOMPARE(timeline.positionUs(0), qint64(0));
+    QCOMPARE(timeline.positionUs(20), at60 - at40); //frame 60 is frame 20 now
+    QCOMPARE(timeline.rebuilds(), 0);
+
+    //a list that changed some other way is indexed again
+    frames[50].setCaptureOrder(9999);
+    frames.removeLast();
+    frames << engine(0, 0, 0);
+    frames.last().setCaptureOrder(7);
+    QCOMPARE(timeline.sync(frames), 0);
+    QCOMPARE(timeline.rebuilds(), 1);
+    QCOMPARE(timeline.count(), 96);
+    timeline.clear();
+    QCOMPARE(timeline.count(), 0);
+    QCOMPARE(timeline.sync(QVector<CommFrame>()), 0);
+    QCOMPARE(timeline.endAt(0), 0);
+}
+
+void TestDashboard::testWindowScrubber()
+{
+    QSettings().remove("Dashboard/TimeScrubber");
+    for (int i = 0; i <= 100; i++) frames << engine(quint16(i * 4), 0, qint64(i) * 100000); //0..10 s
+    for (int i = 0; i < frames.count(); i++) frames[i].setCaptureOrder(quint64(i));
+    DashboardWindow window(&frames, dbc, 1);
+    window.resize(900, 600);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    auto *value = qobject_cast<ValueWidget *>(window.addValueForSignal(ref("ENGINE", "RPM")));
+    QVERIFY(value);
+    TimeScrubber *scrubber = window.timeScrubber();
+    QVERIFY(window.isScrubberVisible());
+    QVERIFY(scrubber->isVisible());
+    QVERIFY(scrubber->isLive());
+    QCOMPARE(scrubber->length(), qint64(10000000));
+    QCOMPARE(scrubber->slider()->value(), scrubber->slider()->maximum());
+    QCOMPARE(value->displayText(), QString("100.00 rpm"));
+
+    //dragging to 2.5 s: the values there, and they stay while frames come in
+    scrubber->slider()->setValue(2500);
+    QVERIFY(window.isReviewing());
+    QCOMPARE(window.reviewFrameEnd(), 26);
+    QCOMPARE(window.reviewTime(), 2.5);
+    QCOMPARE(value->displayText(), QString("25.00 rpm"));
+    QVERIFY(!scrubber->isLive());
+    QVERIFY(scrubber->timeText().contains("2.500"));
+    QVERIFY(window.reviewText().contains("2.500"));
+    for (int i = 101; i <= 110; i++)
+    {
+        frames << engine(quint16(i * 4), 0, qint64(i) * 100000);
+        frames.last().setCaptureOrder(quint64(i));
+    }
+    window.updatedFrames(10);
+    QVERIFY(window.isReviewing());
+    QCOMPARE(value->displayText(), QString("25.00 rpm"));
+    QCOMPARE(scrubber->length(), qint64(11000000)); //the range grows, the handle stays
+    QCOMPARE(scrubber->position(), qint64(2500000));
+
+    //the buttons step a second
+    scrubber->forwardButton()->click();
+    QCOMPARE(window.reviewTime(), 3.5);
+    QCOMPARE(value->displayText(), QString("35.00 rpm"));
+    scrubber->backButton()->click();
+    scrubber->backButton()->click();
+    QCOMPARE(window.reviewTime(), 1.5);
+
+    //while dragging, values follow at most every ScrubMs, and where it's let go
+    scrubber->slider()->setSliderDown(true);
+    scrubber->slider()->setValue(4000);
+    QCOMPARE(window.reviewTime(), 4.0); //the first move shows at once
+    scrubber->slider()->setValue(5000);
+    scrubber->slider()->setValue(6000);
+    QCOMPARE(window.reviewTime(), 4.0); //the rest wait their turn
+    QTRY_COMPARE(window.reviewTime(), 6.0);
+    scrubber->slider()->setValue(7000);
+    scrubber->slider()->setSliderDown(false);
+    QCOMPARE(window.reviewTime(), 7.0);
+    QCOMPARE(value->displayText(), QString("70.00 rpm"));
+
+    //the oldest frames roll off: the moment stays on its frame
+    frames.remove(0, 30);
+    window.updatedFrames(0);
+    QVERIFY(window.isReviewing());
+    QCOMPARE(window.reviewFrameEnd(), 71 - 30);
+    QCOMPARE(scrubber->position(), qint64(4000000)); //7 s, from the new oldest frame at 3 s
+    //and when the moment itself rolls off, the oldest frame left
+    frames.remove(0, 50);
+    window.updatedFrames(0);
+    QVERIFY(window.isReviewing());
+    QCOMPARE(window.reviewFrameEnd(), 1);
+    QCOMPARE(window.reviewTime(), 8.0);
+
+    //Live: the newest values, the handle at the end
+    scrubber->liveButton()->click();
+    QVERIFY(!window.isReviewing());
+    QVERIFY(scrubber->isLive());
+    QCOMPARE(value->displayText(), QString("110.00 rpm"));
+    QCOMPARE(scrubber->slider()->value(), scrubber->slider()->maximum());
+    scrubber->liveButton()->click(); //already live: stays pressed
+    QVERIFY(scrubber->liveButton()->isChecked());
+
+    //a graph click (or the frame list's cursor) moves the handle there too
+    window.gotCenterTimeID(256, 9.0);
+    QVERIFY(window.isReviewing());
+    QCOMPARE(scrubber->position(), qint64(1000000)); //9 s, from the oldest frame at 8 s
+    QVERIFY(!scrubber->isLive());
+
+    //cleared: back to live, nothing to scrub
+    frames.clear();
+    window.updatedFrames(-1);
+    QVERIFY(!window.isReviewing());
+    QVERIFY(scrubber->isLive());
+    QVERIFY(!scrubber->isEnabled());
+    QCOMPARE(window.frameTimeline().count(), 0);
+
+    //hidden from Options, remembered
+    window.setScrubberVisible(false);
+    QVERIFY(!scrubber->isVisible());
+    QVERIFY(!QSettings().value("Dashboard/TimeScrubber", true).toBool());
+    window.setScrubberVisible(true);
+    QVERIFY(scrubber->isVisible());
+    QSettings().remove("Dashboard/TimeScrubber");
 }
 
 void TestDashboard::testWindowFastUpdates()

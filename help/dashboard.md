@@ -624,15 +624,33 @@ renames it in the widgets too.
 Reviewing a Log
 ===============
 
-The dashboard can show the values at any moment of a loaded log:
+The dashboard can show the values at any moment in the frame list, from a loaded log or while capturing:
 
+- **Drag the time scrubber** along the bottom of the window. The dashboard shows the values at the moment under the
+  handle, following it as you drag. The arrow buttons each side step a second back or forward, and the label says
+  which moment is on show.
 - **Double-click a frame** in the main frame list, or click in a graph window: the dashboard shows each signal's
   value at that frame. This follows **Options > Follow the Time Cursor**, which is on unless you turn it off.
 - **Click on a dashboard graph**: the dashboard shows that moment, and the main frame list selects the frame there.
 
 A bar across the top says which moment is on show. Graphs show their time centred on it with a dashed line at it,
-and statistics cover their time around it. Click another point on a graph to move. New frames, Pause and unpause,
-or the **Live** button go back to the newest values.
+and statistics cover their time around it. Click another point on a graph, or drag the scrubber, to move.
+
+The moment stays on show while frames keep coming in, so you can look back during a capture: the scrubber's range
+grows and its handle stays put. Capture and logging carry on as normal. **Live** (on the scrubber or the bar) goes
+back to the newest values, and the scrubber's handle then follows the newest frame. Clearing the frame list or
+loading another log goes back to Live too.
+
+The scrubber reaches back as far as the frame list does. Once the list holds **Main/MaximumFrames** frames, the
+oldest roll off; the moment on show stays on its frame until that frame rolls off too, then moves to the oldest one
+left.
+
+The scrubber runs on the dashboard's own steady clock. A stray timestamp, a jump in the adapter's clock, a gap of
+more than 5 seconds, or a log that plays again from the start doesn't stretch it, so its seconds can differ from the
+frame list's timestamps; the label shows the frame list's time. On a list of millions of frames, each move takes a
+moment to work out, so while dragging the values follow up to 10 times a second.
+
+**Options > Time Scrubber** hides or shows it; the choice is kept on this computer.
 
 
 Fast Updates

@@ -150,6 +150,8 @@ SOURCES += main.cpp\
     dashboard/pollsetdialog.cpp \
     dashboard/dashpollset.cpp \
     dashboard/signalhub.cpp \
+    dashboard/frametimeline.cpp \
+    dashboard/timescrubber.cpp \
     dashboard/signalpickerdialog.cpp \
     dashboard/signalref.cpp \
     connections/canbus.cpp \
@@ -317,6 +319,8 @@ HEADERS  += mainwindow.h \
     dashboard/pollsetdialog.h \
     dashboard/dashpollset.h \
     dashboard/signalhub.h \
+    dashboard/frametimeline.h \
+    dashboard/timescrubber.h \
     dashboard/signalpickerdialog.h \
     dashboard/signalref.h \
     connections/canbus.h \

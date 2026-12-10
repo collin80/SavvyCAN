@@ -38,6 +38,7 @@
 #include <QTabBar>
 #include <QTabWidget>
 #include <QToolBar>
+#include "timescrubber.h"
 #include <QToolButton>
 #include <QVBoxLayout>
 #include <cmath>
@@ -121,6 +122,10 @@ DashboardWindow::DashboardWindow(const QVector<CommFrame> *frames, DBCHandler *h
     fastAction->setCheckable(true);
     fastAction->setToolTip(tr("Update as frames arrive (about 50 times a second) instead of 4 times a second"));
     connect(fastAction, &QAction::toggled, this, &DashboardWindow::setFastUpdates);
+    scrubberAction = optionsMenu->addAction(tr("Time Scrubber"));
+    scrubberAction->setCheckable(true);
+    scrubberAction->setToolTip(tr("A slider along the bottom for moving through the frame list by time"));
+    connect(scrubberAction, &QAction::toggled, this, &DashboardWindow::setScrubberVisible);
     optionsMenu->addSeparator();
     QAction *dtcAction = optionsMenu->addAction(tr("DTC Settings..."), this, &DashboardWindow::editDtcSettings);
     dtcAction->setToolTip(tr("Which reply IDs DTC lists read, and a file of code descriptions"));
@@ -291,6 +296,19 @@ DashboardWindow::DashboardWindow(const QVector<CommFrame> *frames, DBCHandler *h
     splitter->setStretchFactor(1, 1);
     splitter->setSizes({260, 700});
     vbox->addWidget(splitter, 1);
+
+    scrubber = new TimeScrubber(this);
+    vbox->addWidget(scrubber);
+    connect(scrubber, &TimeScrubber::scrubbed, this, &DashboardWindow::scrubTo);
+    connect(scrubber, &TimeScrubber::liveRequested, this, &DashboardWindow::endReview);
+    scrubTimer.setSingleShot(true);
+    scrubTimer.setInterval(ScrubMs);
+    connect(&scrubTimer, &QTimer::timeout, this, [this]() {
+        if (scrubPending < 0) return;
+        applyScrub();
+        scrubTimer.start(); //still dragging: the next one waits its turn too
+    });
+    setScrubberVisible(QSettings().value("Dashboard/TimeScrubber", true).toBool());
 
     statusLabel = new QLabel(this);
     statusLabel->setWordWrap(true);
@@ -1486,45 +1504,60 @@ void DashboardWindow::setPaused(bool pause)
     if (pause) disarm(tr("paused")); //the last frames seen stop moving on
     paused = pause;
     if (pauseAction->isChecked() != pause) pauseAction->setChecked(pause);
-    if (!paused)
-    {
-        //catch up with what came in meanwhile; a review ends, since values move on again
-        reviewing = false;
-        updateReviewBanner();
-        reloadValues();
-    }
+    if (!paused) reloadValues(); //catch up with what came in meanwhile; a review holds until Live
     updateStatus();
 }
 
 void DashboardWindow::reloadValues()
 {
     reloadPending = false;
+    syncTimeline(); //a moment under review moves with the list as old frames roll off
     if (!modelFrames) hub->clearValues();
-    else if (reviewing) hub->reviewFrames(*modelFrames, qint64(std::llround(reviewSeconds * 1e6)));
+    else if (reviewing)
+    {
+        hub->reviewFramesTo(*modelFrames, reviewEnd, reviewAtUs);
+        reviewSeconds = double(reviewAtUs == SignalHub::AtLastFrame ? hub->newestFrameTimeUs() : reviewAtUs) / 1e6;
+    }
     else hub->reloadFromFrames(*modelFrames);
     repaintWidgets();
+    updateScrubber();
 }
 
 void DashboardWindow::updatedFrames(int numFrames)
 {
     if (!modelFrames) return;
+    if (numFrames < 0)
+    {
+        //the list cleared or replaced: the timeline starts again, and a review has nothing left to show
+        timeline.clear();
+        if (reviewing)
+        {
+            reviewing = false;
+            scrubTimer.stop();
+            scrubPending = -1;
+            updateReviewBanner();
+            if (paused || !isVisible()) reloadPending = true;
+            else reloadValues();
+            return;
+        }
+    }
     //hidden or paused: nothing to show, so catch up from the frame list later instead of decoding every batch
     if (paused || !isVisible())
     {
         reloadPending = true;
         return;
     }
-    if (reviewing && numFrames != 0)
+    if (reviewing)
     {
-        //new frames, or the list cleared or replaced: back to live values
-        reviewing = false;
-        updateReviewBanner();
-        reloadValues();
+        //held until Live: the values stay at the moment while the scrubber's range grows
+        if (syncTimeline()) reloadValues();
+        else updateScrubber();
         return;
     }
     if (reloadPending) reloadValues();
-    else if (fastUpdates && numFrames > 0) return; //receivedFrames() decoded them as they came
-    else hub->framesUpdated(*modelFrames, numFrames);
+    else if (!(fastUpdates && numFrames > 0)) hub->framesUpdated(*modelFrames, numFrames); //else receivedFrames() decoded them
+    syncTimeline();
+    updateScrubber();
 }
 
 void DashboardWindow::receivedFrames(const QVector<CommFrame> &frames, qint64 offsetUs)
@@ -1560,27 +1593,108 @@ void DashboardWindow::setFollowCursor(bool on)
 void DashboardWindow::reviewAt(double seconds)
 {
     if (!modelFrames || !std::isfinite(seconds)) return;
+    const qint64 us = qint64(std::llround(seconds * 1e6));
+    syncTimeline();
+    startReview(SignalHub::reviewEnd(*modelFrames, us), us);
+}
+
+void DashboardWindow::reviewAtFrame(int end)
+{
+    if (!modelFrames) return;
+    syncTimeline();
+    startReview(std::clamp(end, 0, int(modelFrames->count())), SignalHub::AtLastFrame);
+}
+
+void DashboardWindow::startReview(int end, qint64 atUs)
+{
     disarm(tr("log review"));
     reviewing = true;
-    reviewSeconds = seconds;
-    reloadPending = false;
+    reviewEnd = end;
+    reviewAtUs = atUs;
+    reloadValues(); //sets reviewSeconds
     updateReviewBanner();
-    reloadValues();
 }
 
 void DashboardWindow::endReview()
 {
-    if (!reviewing) return;
+    scrubTimer.stop();
+    scrubPending = -1;
+    if (!reviewing) return updateScrubber();
     reviewing = false;
     updateReviewBanner();
     reloadValues();
 }
 
+bool DashboardWindow::syncTimeline()
+{
+    if (!modelFrames) return false;
+    const int removed = timeline.sync(*modelFrames);
+    if (!reviewing || removed <= 0) return false;
+    //the frames before the moment rolled off with the rest: it stays on the same frame, unless that went too
+    const int was = reviewEnd;
+    reviewEnd = std::max(0, was - removed);
+    if (was <= 0 || reviewEnd >= 1) return false;
+    reviewEnd = std::min(1, int(modelFrames->count()));
+    reviewAtUs = SignalHub::AtLastFrame; //the oldest frame left
+    return true;
+}
+
+void DashboardWindow::setScrubberVisible(bool on)
+{
+    if (scrubberAction->isChecked() != on) scrubberAction->setChecked(on);
+    QSettings().setValue("Dashboard/TimeScrubber", on);
+    scrubber->setVisible(on);
+    if (on) updateScrubber();
+}
+
+bool DashboardWindow::isScrubberVisible() const { return scrubberAction->isChecked(); }
+
+void DashboardWindow::updateScrubber()
+{
+    if (!isScrubberVisible()) return;
+    scrubber->setEnabled(timeline.count() > 0);
+    scrubber->setLength(timeline.lengthUs());
+    scrubber->setLive(!reviewing);
+    if (reviewing)
+    {
+        scrubber->setPosition(timeline.positionUs(reviewEnd - 1));
+        scrubber->setTimeText(tr("at %1 s").arg(reviewSeconds, 0, 'f', 3));
+    }
+    else scrubber->setTimeText(tr("%1 s").arg(double(timeline.lengthUs()) / 1e6, 0, 'f', 1));
+}
+
+void DashboardWindow::scrubTo(qint64 positionUs, bool done)
+{
+    if (!modelFrames) return;
+    syncTimeline();
+    if (timeline.count() == 0) return;
+    scrubPending = timeline.endAt(positionUs);
+    if (done)
+    {
+        scrubTimer.stop();
+        applyScrub();
+    }
+    else if (!scrubTimer.isActive())
+    {
+        applyScrub(); //the first move shows at once, then at most every ScrubMs while dragging
+        scrubTimer.start();
+    }
+}
+
+void DashboardWindow::applyScrub()
+{
+    if (scrubPending < 0) return;
+    const int end = scrubPending;
+    scrubPending = -1;
+    if (reviewing && end == reviewEnd && reviewAtUs == SignalHub::AtLastFrame) return updateScrubber();
+    reviewAtFrame(end);
+}
+
 QString DashboardWindow::reviewText() const
 {
     if (!reviewing) return QString();
-    return tr("Showing the log at %1 s. Click a graph for another moment; new frames or Live go back to the "
-              "newest values.").arg(reviewSeconds, 0, 'f', 3);
+    return tr("Showing the log at %1 s. Drag the time scrubber or click a graph for another moment; it stays here "
+              "while frames come in, until Live.").arg(reviewSeconds, 0, 'f', 3);
 }
 
 void DashboardWindow::updateReviewBanner()

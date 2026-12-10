@@ -1019,8 +1019,9 @@ In order:
 
 Follow-ups left out on purpose, each small enough for its own PR if wanted:
 
-- **A time scrubber** (asked for 2026-12-06): a slider or expandable strip along the bottom of the dashboard for
-  dragging through the log by time, with a **Live** lock that follows the newest frame.
+- **A time scrubber** (asked for 2026-12-06; built in `dashboard-time-scrubber`, see the help): a slider or
+  expandable strip along the bottom of the dashboard for dragging through the log by time, with a **Live** lock that
+  follows the newest frame.
   - It builds on log review (phase 4).
   - Capture and continuous logging aren't affected: scrubbing only reads the frame list.
   - What has to change: today new frames end a review at once (`DashboardWindow::updatedFrames`). Scrubbing while

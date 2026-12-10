@@ -1113,25 +1113,28 @@ void SignalHub::reloadFromFrames(const QVector<CommFrame> &frames)
     if (any) emit valuesChanged();
 }
 
+int SignalHub::reviewEnd(const QVector<CommFrame> &frames, qint64 atUs)
+{
+    for (int i = 0; i < frames.count(); i++)
+        if (frameTimeUs(frames.at(i)) > atUs) return i;
+    return int(frames.count());
+}
+
 void SignalHub::reviewFrames(const QVector<CommFrame> &frames, qint64 atUs)
+{
+    reviewFramesTo(frames, reviewEnd(frames, atUs), atUs);
+}
+
+void SignalHub::reviewFramesTo(const QVector<CommFrame> &frames, int end, qint64 atUs)
 {
     clearValues();
     resolve();
     live = false;
     reviewing = true;
-    newestFrameUs = atUs;
+    end = std::clamp(end, 0, int(frames.count()));
+    newestFrameUs = atUs == AtLastFrame ? 0 : atUs;
     if (frames.isEmpty()) return;
 
-    //the moment is where the list first goes past it, so in a list that plays the same log twice it's the first time
-    int end = frames.count();
-    for (int i = 0; i < frames.count(); i++)
-    {
-        if (frameTimeUs(frames.at(i)) > atUs)
-        {
-            end = i;
-            break;
-        }
-    }
     FrameClock listClock;
     int sinceJump = 0;
     for (int i = 0; i < end; i++)
@@ -1139,6 +1142,7 @@ void SignalHub::reviewFrames(const QVector<CommFrame> &frames, qint64 atUs)
         if (listClock.step(frameTimeUs(frames.at(i)), frames.at(i).isReceived()) == FrameClock::JumpedBack)
             sinceJump = std::max(0, i - FrameClock::AgreeFrames + 1);
     }
+    if (atUs == AtLastFrame) newestFrameUs = listClock.now();
     //graphs also show what came after the moment, up to half their time, unless the clock jumps back first
     const qint64 toUs = historyToUs(maxHistoryMs());
     int historyEnd = end;

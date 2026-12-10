@@ -208,6 +208,13 @@ public:
     //log review: the values at a moment in the list (each signal's last value at or before it), and graphs'
     //history around it. Ends with the next reloadFromFrames() or new frames.
     void reviewFrames(const QVector<CommFrame> &frames, qint64 atUs);
+    //the same, at the first end frames of the list (the time scrubber picks frames by position, not timestamp).
+    //atUs is the moment graphs centre on; AtLastFrame takes it from the clock at the last of those frames
+    static constexpr qint64 AtLastFrame = std::numeric_limits<qint64>::min();
+    void reviewFramesTo(const QVector<CommFrame> &frames, int end, qint64 atUs = AtLastFrame);
+    //where a review at atUs ends: the first frame past it, so in a list that plays the same log twice the first time
+    static int reviewEnd(const QVector<CommFrame> &frames, qint64 atUs);
+    static qint64 frameTimeUs(const CommFrame &frame); //a frame's timestamp, as the hub reads it
     bool isReviewing() const { return reviewing; }
     void clearValues();
 
@@ -306,7 +313,6 @@ private:
     int maxHistoryMs() const;
     static void updateHistoryMs(Entry &entry);
     qint64 now() const;
-    static qint64 frameTimeUs(const CommFrame &frame);
 
     //latest values from frames [0, end) walking back from end; history from [sinceJump, historyEnd), each signal
     //keeping the points within its own time of newestFrameUs (before it, or centred on it when reviewing).
