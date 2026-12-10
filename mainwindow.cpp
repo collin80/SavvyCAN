@@ -1988,8 +1988,10 @@ void MainWindow::addFrameToDisplay(CommFrame &frame, bool autoRefresh = false)
 //try to find the relevant frame in the list and focus on it.
 void MainWindow::gotCenterTimeID(uint32_t ID, double timestamp)
 {
+    //a click on a dashboard graph: graph and flow windows go to that moment too, as for a double-click in the list
+    if (dashboardWindow && sender() == dashboardWindow) emit dashboardCenterTimeID(ID, timestamp);
     //a graph or flow window's cursor: the dashboard shows that moment too
-    if (dashboardWindow && sender() != dashboardWindow) dashboardWindow->gotCenterTimeID(ID, timestamp);
+    else if (dashboardWindow) dashboardWindow->gotCenterTimeID(ID, timestamp);
     int idx = model->getIndexFromTimeID(ID, timestamp);
     if (idx > -1)
     {
@@ -2971,6 +2973,7 @@ void MainWindow::showGraphingWindow()
 
     connect(lastGraphingWindow, SIGNAL(sendCenterTimeID(uint32_t,double)), this, SLOT(gotCenterTimeID(uint32_t,double)));
     connect(this, SIGNAL(sendCenterTimeID(uint32_t,double)), lastGraphingWindow, SLOT(gotCenterTimeID(uint32_t,double)));
+    connect(this, SIGNAL(dashboardCenterTimeID(uint32_t,double)), lastGraphingWindow, SLOT(gotCenterTimeID(uint32_t,double)));
 
     if (flowViewWindow) //connect the two external windows together
     {
@@ -3433,14 +3436,16 @@ void MainWindow::showFlowViewWindow()
             flowViewWindow = new FlowViewWindow(model->getListReference());
         else
             flowViewWindow = new FlowViewWindow(model->getFilteredListReference());
-        connect(flowViewWindow, SIGNAL(sendCenterTimeID(uint32_t,double)), this, SLOT(gotCenterTimeID(int32_t,double)));
-        connect(this, SIGNAL(sendCenterTimeID(uint32_t,double)), flowViewWindow, SLOT(gotCenterTimeID(int32_t,double)));
-    }
+        //(these named the slots with int32_t, which Qt refused: the flow view never followed the others)
+        connect(flowViewWindow, SIGNAL(sendCenterTimeID(uint32_t,double)), this, SLOT(gotCenterTimeID(uint32_t,double)));
+        connect(this, SIGNAL(sendCenterTimeID(uint32_t,double)), flowViewWindow, SLOT(gotCenterTimeID(uint32_t,double)));
+        connect(this, SIGNAL(dashboardCenterTimeID(uint32_t,double)), flowViewWindow, SLOT(gotCenterTimeID(uint32_t,double)));
 
-    if (lastGraphingWindow)
-    {
-        connect(lastGraphingWindow, SIGNAL(sendCenterTimeID(uint32_t,double)), flowViewWindow, SLOT(gotCenterTimeID(int32_t,double)));
-        connect(flowViewWindow, SIGNAL(sendCenterTimeID(uint32_t,double)), lastGraphingWindow, SLOT(gotCenterTimeID(int32_t,double)));
+        if (lastGraphingWindow) //once: showFlowView() runs each time the window is asked for
+        {
+            connect(lastGraphingWindow, SIGNAL(sendCenterTimeID(uint32_t,double)), flowViewWindow, SLOT(gotCenterTimeID(uint32_t,double)));
+            connect(flowViewWindow, SIGNAL(sendCenterTimeID(uint32_t,double)), lastGraphingWindow, SLOT(gotCenterTimeID(uint32_t,double)));
+        }
     }
 
     raiseChildWindow(flowViewWindow);

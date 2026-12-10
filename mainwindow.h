@@ -193,6 +193,7 @@ signals:
     void frameUpdateRapid(int numFrames);
     void settingsUpdated();
     void sendCenterTimeID(uint32_t ID, double timestamp);
+    void dashboardCenterTimeID(uint32_t ID, double timestamp); //a click on a dashboard graph, for graph and flow windows
 
 private:
     Ui::MainWindow *ui;

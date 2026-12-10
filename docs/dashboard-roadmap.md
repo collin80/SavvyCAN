@@ -1035,6 +1035,7 @@ Follow-ups left out on purpose, each small enough for its own PR if wanted:
 - Clearing J1939 (DM3/DM11) and KWP2000 codes; choosing one UDS group in the clear dialog (5f).
 - A click on a dashboard graph moves the main frame list, but not graph or flow windows. Forwarding it would
   mean MainWindow passing its own `sendCenterTimeID` on, which changes how those windows sync with each other.
+  Built in `dashboard-click-forward` with a signal of its own instead (`MainWindow::dashboardCenterTimeID`).
 - Several Dashboard windows at once (question 4), if one window with pages turns out not to be enough.
 - UDS ECUs with extended addressing (an address byte before the ISO-TP data, as BMW uses) in the OBD-II Poller.
   `ISOTP_HANDLER` would have to write the address byte on requests and flow control. The UDS Scanner and scripting
