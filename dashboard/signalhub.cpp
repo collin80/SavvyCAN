@@ -85,6 +85,35 @@ void SignalHub::setDerivedSignals(const QList<DerivedSignal> &list)
         }
         derived.insert(def.name, d);
     }
+    //derived signals using others: each worked out after those it uses, and none going round in a loop
+    QList<DerivedSignal> working;
+    QStringList names = derived.keys();
+    std::sort(names.begin(), names.end());
+    for (const QString &name : std::as_const(names))
+    {
+        Derived &d = derived[name];
+        if (!d.error.isEmpty()) continue;
+        DerivedSignal uses = d.def;
+        uses.inputs.clear();
+        for (const SignalRef &in : std::as_const(d.inputs))
+        {
+            if (in.derived && !derived.contains(in.signal))
+            {
+                d.error = tr("there's no derived signal called \"%1\"").arg(in.signal);
+                break;
+            }
+            uses.inputs.append({QString(), in});
+        }
+        if (d.error.isEmpty()) working.append(uses);
+    }
+    QList<QStringList> loops;
+    derivedOrder = DerivedSignal::evaluationOrder(working, &loops);
+    for (const QStringList &loop : std::as_const(loops))
+        for (const QString &name : loop)
+            derived[name].error = loop.size() == 1 ? tr("its formula uses itself")
+                                                   : tr("it uses itself, going round %1").arg(loop.join(", "));
+    derivedRank.clear();
+    for (int i = 0; i < derivedOrder.size(); i++) derivedRank.insert(derivedOrder[i], i);
     syncInputs();
     resolve();
 }
@@ -101,26 +130,10 @@ QList<DerivedSignal> SignalHub::derivedSignals() const
 
 void SignalHub::syncInputs()
 {
-    //what every derived signal on show needs: its inputs decoded, with as much history as it keeps
     QHash<SignalRef, int> count;
     QHash<SignalRef, int> historyNeeded;
     dependents.clear();
-    for (auto it = entries.constBegin(); it != entries.constEnd(); ++it)
-    {
-        if (!it.key().derived || it->users <= 0) continue;
-        auto d = derived.constFind(it.key().signal);
-        if (d == derived.constEnd() || !d->error.isEmpty()) continue;
-        QSet<SignalRef> seen;
-        for (const SignalRef &in : d->inputs)
-        {
-            if (seen.contains(in)) continue;
-            seen.insert(in);
-            count[in]++;
-            historyNeeded[in] = std::max(historyNeeded.value(in), it->historyMs);
-            dependents.insert(in, it.key().signal);
-        }
-    }
-    //and every working formula trigger's inputs
+    //every working formula trigger's inputs (first, so a derived signal only a trigger uses is worked out too)
     triggerDeps.clear();
     for (int t = 0; t < triggers.size(); t++)
     {
@@ -135,16 +148,35 @@ void SignalHub::syncInputs()
             triggerDeps.insert(in, t);
         }
     }
+    //what every derived signal on show needs: its inputs decoded, with as much history as it keeps. A derived
+    //signal used by another is needed too, keeping as much as its users: so users first, in reverse derivedOrder
+    for (qsizetype k = derivedOrder.size() - 1; k >= 0; k--)
+    {
+        const QString &name = derivedOrder[k];
+        auto d = derived.constFind(name);
+        const SignalRef ref = d->def.ref();
+        auto e = entries.constFind(ref);
+        if ((e == entries.constEnd() || e->users <= 0) && count.value(ref) <= 0) continue;
+        int keeps = historyNeeded.value(ref);
+        if (e != entries.constEnd())
+            for (int request : e->historyRequests) keeps = std::max(keeps, request);
+        QSet<SignalRef> seen;
+        for (const SignalRef &in : d->inputs)
+        {
+            if (seen.contains(in)) continue;
+            seen.insert(in);
+            count[in]++;
+            historyNeeded[in] = std::max(historyNeeded.value(in), keeps);
+            dependents.insert(in, name);
+        }
+    }
     for (auto c = count.constBegin(); c != count.constEnd(); ++c)
         if (!entries.contains(c.key())) entries.insert(c.key(), Entry());
     for (auto it = entries.begin(); it != entries.end();)
     {
-        if (!it.key().derived)
-        {
-            it->inputUsers = count.value(it.key());
-            it->inputHistoryMs = historyNeeded.value(it.key());
-            updateHistoryMs(*it);
-        }
+        it->inputUsers = count.value(it.key());
+        it->inputHistoryMs = historyNeeded.value(it.key());
+        updateHistoryMs(*it);
         if (it->users <= 0 && it->inputUsers <= 0) it = entries.erase(it);
         else ++it;
     }
@@ -193,6 +225,8 @@ QString SignalHub::problem(const SignalRef &ref) const
     {
         auto in = entries.constFind(d->inputs[k]);
         const QString name = d->expr.variables().value(k);
+        if ((in == entries.constEnd() || !in->value.found) && d->inputs[k].derived)
+            return tr("%1, a derived signal, doesn't work: %2").arg(name, problem(d->inputs[k]));
         if (in == entries.constEnd() || !in->value.found)
             return tr("%1 isn't in the loaded DBC files (%2)").arg(name, d->inputs[k].fullName());
         if (in->value.info.isString) return tr("%1 is a text signal, not a number").arg(name);
@@ -265,10 +299,16 @@ void SignalHub::resolve()
         else otherRoutes.append(idx);
     }
 
-    //derived signals, now their inputs are looked up
-    for (auto it = entries.begin(); it != entries.end(); ++it)
+    //derived signals, now their inputs are looked up: each after the derived signals it uses
+    QVector<SignalRef> derivedKeys;
+    for (auto it = entries.constBegin(); it != entries.constEnd(); ++it)
+        if (it.key().derived) derivedKeys.append(it.key());
+    std::sort(derivedKeys.begin(), derivedKeys.end(), [this](const SignalRef &a, const SignalRef &b) {
+        return derivedRank.value(a.signal, -1) < derivedRank.value(b.signal, -1);
+    });
+    for (const SignalRef &key : std::as_const(derivedKeys))
     {
-        if (!it.key().derived) continue;
+        auto it = entries.find(key);
         SignalValue &v = it->value;
         auto d = derived.constFind(it.key().signal);
         bool ok = d != derived.constEnd() && d->error.isEmpty();
@@ -376,12 +416,33 @@ bool SignalHub::evaluateDerived(const QString &name, qint64 frameUs, bool withHi
     return true;
 }
 
+void SignalHub::evaluateChanged(const QVector<QString> &changed, qint64 us, QVector<int> &changedTriggers)
+{
+    QSet<QString> pending(changed.cbegin(), changed.cend());
+    for (const QString &name : std::as_const(derivedOrder))
+    {
+        if (!pending.remove(name)) continue;
+        if (evaluateDerived(name, us, true))
+        {
+            //a new value: the derived signals and triggers using it are worked out next
+            const SignalRef ref = SignalRef::derivedSignal(name);
+            for (auto dep = dependents.constFind(ref); dep != dependents.constEnd() && dep.key() == ref; ++dep)
+                pending.insert(dep.value());
+            for (auto dep = triggerDeps.constFind(ref); dep != triggerDeps.constEnd() && dep.key() == ref; ++dep)
+                if (!changedTriggers.contains(dep.value())) changedTriggers.append(dep.value());
+        }
+        if (pending.isEmpty()) break;
+    }
+}
+
 void SignalHub::rebuildDerived()
 {
-    for (auto d = derived.constBegin(); d != derived.constEnd(); ++d)
+    //in derivedOrder, so a derived signal another one uses has its value and history first
+    for (const QString &name : std::as_const(derivedOrder))
     {
+        auto d = derived.constFind(name);
         auto e = entries.find(d->def.ref());
-        if (e == entries.end() || e->users <= 0 || !d->error.isEmpty() || d->inputs.isEmpty()) continue;
+        if (e == entries.end() || (e->users <= 0 && e->inputUsers <= 0) || d->inputs.isEmpty()) continue;
 
         //the latest value, from the inputs' latest
         QVector<double> values;
@@ -1025,7 +1086,7 @@ void SignalHub::processFrame(const CommFrame &frame, qint64 us, bool &any)
                 if (!changedDerived.contains(dep.value())) changedDerived.append(dep.value());
         });
         //once per frame, after all of its signals: two inputs in the same frame give one new value, not two
-        for (const QString &name : changedDerived) evaluateDerived(name, us, true);
+        if (!changedDerived.isEmpty()) evaluateChanged(changedDerived, us, changedTriggers);
         for (int t : changedTriggers) evaluateTrigger(t, us);
     }
 }

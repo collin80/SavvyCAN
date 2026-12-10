@@ -422,12 +422,17 @@ A derived signal is worked out from others with a formula, and widgets show it l
 | `expression` | string, required | The formula. |
 | `unit` | string | Its unit. |
 | `min`, `max` | numbers | A range for gauges and bars (both or neither). |
-| `inputs` | array | Each name in the formula tied to a DBC signal: `{"name": "Pack_V", "file": ..., "message": ..., "signal": ..., "bus": -1}`. SavvyCAN writes it; Paste Layout fills it in when it is left out. |
+| `inputs` | array | Each name in the formula tied to a DBC signal: `{"name": "Pack_V", "file": ..., "message": ..., "signal": ..., "bus": -1}`, or to another derived signal: `{"name": "Power", "derived": "Power"}`. SavvyCAN writes it; Paste Layout fills it in when it is left out. |
 
 Formulas name signals as `Pack_V`, as `Message.Signal` when the name is in more than one message, or in brackets for
 names with spaces or symbols: `[Pack V]`. They can use `+ - * / %`, `^` for powers, comparisons `< <= > >= == !=`
 and logic `&& || !` (giving 1 or 0), `a ? b : c`, `& | << >>` on whole numbers, the functions `abs min max sqrt pow
 round floor ceil clamp log log10 exp sin cos tan atan2 sign if`, and the constants `pi` and `e`.
+
+A formula can use another derived signal by its name, for example `"expression": "Power * 2"` when `Power` is a
+derived signal in the same file. Each is worked out after the ones it uses. A loop (a formula that uses its own
+signal, directly or through others) is an error, and so is a name that is both a derived signal and a DBC signal
+(write `inputs` to say which).
 
 ## Triggers
 

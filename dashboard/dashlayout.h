@@ -197,6 +197,11 @@ struct DerivedSignal
         return name == o.name && expression == o.expression && unit == o.unit && inputs == o.inputs
             && hasRange == o.hasRange && min == o.min && max == o.max;
     }
+
+    //A derived signal can use others. The order to work them out in: each after the derived signals it uses. Those
+    //in a loop (a formula that uses its own signal, directly or through others) are left out, and each loop is
+    //listed in loops, its names in the order of the list. Inputs naming a derived signal not in the list are ignored.
+    static QStringList evaluationOrder(const QList<DerivedSignal> &list, QList<QStringList> *loops = nullptr);
 };
 
 //A trigger: when its condition becomes true, it acts. The condition is a formula over DBC signals (true when not 0),

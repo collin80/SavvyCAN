@@ -1134,6 +1134,13 @@ void DashLayoutImport::repairSettings(QJsonObject &obj, const QString &type, con
 
 void DashLayoutImport::readDerived(const QJsonArray &list)
 {
+    //a formula can use the other derived signals: those pasted, and those already on the dashboard
+    QStringList available;
+    for (const QJsonValue &v : list)
+        if (v.isObject()) available << v.toObject().value("name").toString();
+    for (const DerivedSignal &k : known) available << k.name;
+    available.removeAll(QString());
+    available.removeDuplicates();
     for (const QJsonValue &v : list)
     {
         if (!v.isObject()) continue;
@@ -1153,7 +1160,9 @@ void DashLayoutImport::readDerived(const QJsonArray &list)
         if (handler && !d.expression.trimmed().isEmpty())
         {
             QString bindError;
-            if (!DerivedSignalsDialog::bindInputs(d, handler, &bindError))
+            QStringList others = available;
+            others.removeAll(d.name);
+            if (!DerivedSignalsDialog::bindInputs(d, handler, &bindError, others))
                 note(DashImportNote::Problem, QObject::tr("Derived signal %1: %2.").arg(d.name, bindError));
         }
         for (const DerivedSignal &k : known)

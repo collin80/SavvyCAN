@@ -164,7 +164,7 @@ QList<SignalRef> DerivedSignalsDialog::findSignals(const QString &name, DBCHandl
     return found;
 }
 
-bool DerivedSignalsDialog::bindInputs(DerivedSignal &d, DBCHandler *handler, QString *error)
+bool DerivedSignalsDialog::bindInputs(DerivedSignal &d, DBCHandler *handler, QString *error, const QStringList &derivedNames)
 {
     DashExpression expr;
     QString parseError;
@@ -183,9 +183,24 @@ bool DerivedSignalsDialog::bindInputs(DerivedSignal &d, DBCHandler *handler, QSt
             continue;
         }
         QList<SignalRef> found = findSignals(name, handler);
+        if (name == d.name && !d.name.isEmpty())
+        {
+            if (error) *error = tr("\"%1\" can't use itself").arg(name);
+            return false;
+        }
+        if (derivedNames.contains(name))
+        {
+            if (!found.isEmpty())
+            {
+                if (error) *error = tr("\"%1\" is a derived signal and a DBC signal: use Insert Signal to pick one").arg(name);
+                return false;
+            }
+            bound.append({name, SignalRef::derivedSignal(name)});
+            continue;
+        }
         if (found.isEmpty())
         {
-            if (error) *error = tr("\"%1\" isn't a signal in the loaded DBC files").arg(name);
+            if (error) *error = tr("\"%1\" isn't a signal in the loaded DBC files or a derived signal").arg(name);
             return false;
         }
         if (found.count() > 1)
@@ -275,8 +290,15 @@ void DerivedSignalsDialog::load(int row)
 void DerivedSignalsDialog::editedName()
 {
     if (loading || current < 0) return;
-    rows[current].def.name = nameEdit->text().trimmed();
-    list->item(current)->setText(rows[current].def.name);
+    const QString was = rows[current].def.name;
+    const QString now = nameEdit->text().trimmed();
+    rows[current].def.name = now;
+    list->item(current)->setText(now);
+    //formulas using it follow it to its new name
+    if (!was.isEmpty() && was != now)
+        for (Row &row : rows)
+            for (DerivedInput &in : row.def.inputs)
+                if (in.ref.derived && in.ref.signal == was) in.ref = SignalRef::derivedSignal(now);
     errorLabel->hide();
 }
 
@@ -285,7 +307,7 @@ void DerivedSignalsDialog::editedFormula()
     if (loading || current < 0) return;
     rows[current].def.expression = formulaEdit->text();
     QString error;
-    bindInputs(rows[current].def, dbcHandler, &error);
+    bindInputs(rows[current].def, dbcHandler, &error, otherNames(current));
     updateStatus();
     errorLabel->hide();
 }
@@ -305,18 +327,37 @@ void DerivedSignalsDialog::editedOther()
 void DerivedSignalsDialog::pickSignal()
 {
     if (current < 0) return;
-    SignalPickerDialog picker(dbcHandler, this); //DBC signals only: a formula can't use another derived signal
+    SignalPickerDialog picker(dbcHandler, this);
     picker.setWindowTitle(tr("Insert a Signal"));
+    QList<DerivedSignal> others; //a formula can use the other derived signals
+    for (int i = 0; i < rows.size(); i++)
+        if (i != current && !rows[i].def.name.isEmpty()) others.append(rows[i].def);
+    picker.setDerivedSignals(others);
     if (picker.exec() != QDialog::Accepted || !picker.selected().isValid()) return;
     insertSignal(picker.selected());
 }
 
 void DerivedSignalsDialog::insertSignal(const SignalRef &picked)
 {
-    if (current < 0 || !picked.isValid() || picked.derived) return;
+    if (current < 0 || !picked.isValid()) return;
+    DerivedSignal &d = rows[current].def;
+    if (picked.derived)
+    {
+        if (picked.signal == d.name) return; //not itself
+        //its own name, unless that's taken by another input or is also a DBC signal's
+        QString name = picked.signal;
+        auto bound = std::find_if(d.inputs.cbegin(), d.inputs.cend(), [&](const DerivedInput &in) { return in.name == name; });
+        if ((bound != d.inputs.cend() && !(bound->ref == picked)) || !findSignals(name, dbcHandler).isEmpty())
+            name = "derived." + picked.signal;
+        d.inputs.erase(std::remove_if(d.inputs.begin(), d.inputs.end(), [&](const DerivedInput &in) { return in.name == name; }),
+                       d.inputs.end());
+        d.inputs.append({name, picked});
+        formulaEdit->insert(DashExpression::quoteName(name));
+        formulaEdit->setFocus();
+        return;
+    }
     SignalRef ref = picked;
     ref.bus = -1;
-    DerivedSignal &d = rows[current].def;
     //the shortest name that's free or already means this signal
     QString name;
     for (const QString &candidate : {ref.signal, ref.message + "." + ref.signal})
@@ -383,7 +424,7 @@ void DerivedSignalsDialog::updateStatus()
         return;
     }
     QString error;
-    if (!bindInputs(d, dbcHandler, &error))
+    if (!bindInputs(d, dbcHandler, &error, otherNames(current)))
     {
         statusLabel->setText(error);
         statusLabel->setStyleSheet("color: #c03c3c;");
@@ -398,6 +439,14 @@ void DerivedSignalsDialog::updateStatus()
 }
 
 // ---------- results ----------
+
+QStringList DerivedSignalsDialog::otherNames(int row) const
+{
+    QStringList names;
+    for (int i = 0; i < rows.size(); i++)
+        if (i != row && !rows[i].def.name.isEmpty()) names << rows[i].def.name;
+    return names;
+}
 
 QList<DerivedSignal> DerivedSignalsDialog::derivedSignals() const
 {
@@ -417,17 +466,32 @@ QHash<QString, QString> DerivedSignalsDialog::renames() const
 QString DerivedSignalsDialog::errorText() const
 {
     QSet<QString> names;
-    for (const Row &row : rows)
+    QList<DerivedSignal> checked;
+    for (int i = 0; i < rows.size(); i++)
     {
-        const DerivedSignal &d = row.def;
+        const DerivedSignal &d = rows[i].def;
         if (d.name.isEmpty()) return tr("Every derived signal needs a name.");
         if (names.contains(d.name)) return tr("Two derived signals are called \"%1\".").arg(d.name);
         names.insert(d.name);
         DerivedSignal check = d;
         QString error;
-        if (!bindInputs(check, dbcHandler, &error)) return tr("%1: %2").arg(d.name, error);
+        if (!bindInputs(check, dbcHandler, &error, otherNames(i))) return tr("%1: %2").arg(d.name, error);
         if (check.inputs.isEmpty()) return tr("%1: the formula uses no signals.").arg(d.name);
         if (d.hasRange && !(d.max > d.min)) return tr("%1: Max must be more than Min.").arg(d.name);
+        for (const DerivedInput &in : std::as_const(check.inputs))
+        {
+            if (in.ref.derived && !otherNames(i).contains(in.ref.signal))
+                return tr("%1: there's no derived signal called \"%2\".").arg(d.name, in.ref.signal);
+        }
+        checked.append(check);
+    }
+    QList<QStringList> loops;
+    DerivedSignal::evaluationOrder(checked, &loops);
+    if (!loops.isEmpty())
+    {
+        const QStringList &loop = loops.first();
+        return loop.size() == 1 ? tr("%1 uses itself.").arg(loop.first())
+                                : tr("%1 use each other, going round in a loop.").arg(loop.join(", "));
     }
     return QString();
 }
@@ -435,7 +499,7 @@ QString DerivedSignalsDialog::errorText() const
 void DerivedSignalsDialog::accept()
 {
     //tie the names once more, so what's returned matches what was checked
-    for (Row &row : rows) bindInputs(row.def, dbcHandler, nullptr);
+    for (int i = 0; i < rows.size(); i++) bindInputs(rows[i].def, dbcHandler, nullptr, otherNames(i));
     QString error = errorText();
     if (!error.isEmpty())
     {
