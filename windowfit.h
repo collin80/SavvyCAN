@@ -22,6 +22,11 @@ namespace WindowFit
     //Rows of buttons (and labels) at the bottom of a dialog stay below the scroll area, always visible.
     //The first time the window is shown it still opens as big as its contents need, if the screen allows it.
     void addScrollArea(QWidget *window);
+
+    //For a window given a scroll area by addScrollArea: after its contents have grown (more fields shown), makes the
+    //window big enough to show them without scrolling again, if the screen allows it. The window's top-left corner
+    //stays where it is unless that would put the window off screen. It never shrinks the window.
+    void growToContents(QWidget *window);
 }
 
 #endif // WINDOWFIT_H

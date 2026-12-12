@@ -227,6 +227,27 @@ target_link_libraries(TestLogNotesUi
     Qt6::Widgets
 )
 
+###### windows on small screens (WindowFit) ######
+set(TEST_SOURCES_WINDOW_FIT
+    test_window_fit.cpp
+    ../windowfit.cpp  # the code under test
+    ../ui/newconnectiondialog.ui
+)
+
+add_executable(TestWindowFit ${TEST_SOURCES_WINDOW_FIT})
+
+set_target_properties(TestWindowFit PROPERTIES
+    AUTOUIC_SEARCH_PATHS "${CMAKE_CURRENT_SOURCE_DIR}/../ui"
+)
+
+target_include_directories(TestWindowFit PRIVATE ${SAVVYCAN_INCLUDE_DIRS})
+
+target_link_libraries(TestWindowFit
+    Qt6::Core
+    Qt6::Test
+    Qt6::Widgets
+)
+
 ###### DBC message editor test ######
 set(TEST_SOURCES_DBC_MESSAGE_EDITOR
     test_dbc_message_editor.cpp
@@ -416,4 +437,5 @@ add_test(NAME TestDashboard COMMAND TestDashboard)
 add_test(NAME TestFlexRaySchedule COMMAND TestFlexRaySchedule)
 add_test(NAME TestGvretClock COMMAND TestGvretClock)
 add_test(NAME TestDbcEncode COMMAND TestDbcEncode)
+add_test(NAME TestWindowFit COMMAND TestWindowFit)
 

@@ -9,6 +9,8 @@
 #include <QMainWindow>
 #include <QScreen>
 #include <QScrollArea>
+#include <QScrollBar>
+#include <QStyle>
 
 namespace
 {
@@ -57,7 +59,10 @@ void WindowFit::eventDelivered(QObject *receiver, QEvent *event)
     if (widget->isWindow()) fitToScreen(widget);
 }
 
-void WindowFit::fitToScreen(QWidget *window)
+//Caps the window to its screen and moves it inside. A window being sized for the first time, which Qt has just
+//centered, stays centered; one already on screen keeps its top-left corner where it can, so it grows downwards as
+//it would without a scroll area.
+static void fitWindow(QWidget *window, bool keepTopLeft)
 {
     if (window->windowType() != Qt::Window && window->windowType() != Qt::Dialog) return; //not menus, tooltips, ...
     if (window->isMaximized() || window->isFullScreen()) return;
@@ -84,8 +89,25 @@ void WindowFit::fitToScreen(QWidget *window)
         if (area && area->widget())
         {
             refreshSizeHints(window);
+            QWidget *contents = area->widget();
             const QSize aroundArea = window->sizeHint() - area->sizeHint();
-            wanted = wanted.expandedTo(area->widget()->minimumSizeHint() + aroundArea);
+            const QSize minContents = contents->minimumSizeHint();
+            wanted = wanted.expandedTo(minContents + aroundArea);
+
+            //Contents whose height depends on their width (a word-wrapped label, say) are laid out by the scroll
+            //area at heightForWidth(), which adds up the preferred heights, not the minimum ones. Measure them the
+            //same way, or the window comes out short and scrolls for no reason.
+            int contentsHeight = minContents.height();
+            if (contents->hasHeightForWidth())
+                contentsHeight = qMax(contentsHeight, contents->heightForWidth(wanted.width() - aroundArea.width()));
+            wanted.setHeight(qMax(wanted.height(), contentsHeight + aroundArea.height()));
+
+            //if it will scroll anyway, leave room for the scroll bar so the contents don't scroll sideways too
+            if (wanted.height() > maxSize.height())
+            {
+                const int bar = area->style()->pixelMetric(QStyle::PM_ScrollBarExtent, nullptr, area->verticalScrollBar());
+                wanted.setWidth(qMax(wanted.width(), minContents.width() + aroundArea.width() + bar));
+            }
         }
     }
     wanted = wanted.boundedTo(maxSize);
@@ -94,7 +116,7 @@ void WindowFit::fitToScreen(QWidget *window)
     if (wanted != window->size())
     {
         //a dialog Qt has just centered stays centered
-        if (!window->testAttribute(Qt::WA_Moved)) geom.moveCenter(window->frameGeometry().center());
+        if (!keepTopLeft && !window->testAttribute(Qt::WA_Moved)) geom.moveCenter(window->frameGeometry().center());
         window->resize(wanted);
     }
 
@@ -103,6 +125,17 @@ void WindowFit::fitToScreen(QWidget *window)
     if (geom.left() < avail.left()) geom.moveLeft(avail.left());
     if (geom.top() < avail.top()) geom.moveTop(avail.top());
     if (geom.topLeft() != window->pos()) window->move(geom.topLeft());
+}
+
+void WindowFit::fitToScreen(QWidget *window)
+{
+    fitWindow(window, false);
+}
+
+void WindowFit::growToContents(QWidget *window)
+{
+    window->setProperty(growProperty, true);
+    if (window->isVisible()) fitWindow(window, true); //otherwise the next show sizes it
 }
 
 void WindowFit::addScrollArea(QWidget *window)
@@ -134,8 +167,11 @@ void WindowFit::addScrollArea(QWidget *window)
             int first = box->count();
             bool hasButton = false;
             while (first > 0 && isActionItem(box->itemAt(first - 1), &hasButton)) first--;
+            //Spacers stay with the contents, at their end: an expanding spacer below the scroll area would take half
+            //of any height the window gains away from it.
             if (hasButton)
-                while (box->count() > first) bottomRows.prepend(box->takeAt(box->count() - 1));
+                for (int i = box->count() - 1; i >= first; i--)
+                    if (!box->itemAt(i)->spacerItem()) bottomRows.prepend(box->takeAt(i));
         }
 
         const QMargins margins = layout->contentsMargins();
