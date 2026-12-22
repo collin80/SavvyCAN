@@ -312,6 +312,7 @@ void ConnectionWindow::handleResetConn()
     CANConnection* conn_p = connModel->getAtIdx(selIdx);
     if(!conn_p) return;
 
+    CANConnection* const original = conn_p;
     type = conn_p->getType();
     port = conn_p->getPort();
     driver = conn_p->getDriver();
@@ -321,15 +322,16 @@ void ConnectionWindow::handleResetConn()
     canFd = false;
 
 
-    /* Stop before opening a replacement on the same port. */
+    /* stop and delete connection */
     conn_p->stop();
 
-    CANConnection* replacement = create(type, port, driver, serSpeed, busSpeed,canFd,dataRate);
-    if (replacement)
-    {
-        connModel->replace(selIdx, replacement);
-        delete conn_p;
-    }
+    conn_p = nullptr;
+
+    conn_p = create(type, port, driver, serSpeed, busSpeed,canFd,dataRate);
+    if (conn_p) connModel->replace(selIdx, conn_p);
+    else return; // Keep the stopped connection registered if creation failed.
+
+    delete original;
 }
 
 /* status */
