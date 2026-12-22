@@ -207,7 +207,13 @@ private slots:
             factorySucceeds ? CANCon::LAWICEL : CANCon::NONE);
         model->add(original);
         view->selectRow(0);
+        bool registeredBeforeDeletion = false;
+        auto observer = connect(model, &QAbstractItemModel::modelReset, &window, [&] {
+            registeredBeforeDeletion = original && model->rowCount() == 1
+                && model->getAtIdx(0) && model->getAtIdx(0) != original.data();
+        });
         const bool invoked = QMetaObject::invokeMethod(&window, "handleResetConn", Qt::DirectConnection);
+        disconnect(observer);
         const bool oldAlive = original;
         const int stops = life.stops;
         const int destroyed = life.destroyed;
@@ -228,6 +234,7 @@ private slots:
         QCOMPARE(stops, 1);
         QCOMPARE(destroyed, factorySucceeds ? 1 : 0);
         QCOMPARE(replaced, factorySucceeds);
+        QCOMPARE(registeredBeforeDeletion, factorySucceeds);
         QCOMPARE(life.destroyed, 1);
     }
     void removeStopsAndDeletesOnce()
