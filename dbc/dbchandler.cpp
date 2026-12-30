@@ -1,6 +1,7 @@
 #include "dbchandler.h"
 
 #include <QFile>
+#include <QSaveFile>
 #include <QRegularExpression>
 #include <QDebug>
 #include <QMessageBox>
@@ -1440,7 +1441,9 @@ bool DBCFile::saveFile(QString fileName)
     int nodeNumber = 1;
     int msgNumber = 1;
     int sigNumber = 1;
-    QFile *outFile = new QFile(fileName);
+    //QSaveFile writes to a temporary file and only replaces the real one when commit() succeeds. Writing straight into the
+    //target emptied the user's DBC the moment saving started, so any failure part way through left an empty file behind.
+    QSaveFile *outFile = new QSaveFile(fileName);
     QString nodesOutput, msgOutput, commentsOutput, valuesOutput, valueTableOutput, extMultiplexOutput;
     QString defaultsOutput, attrValOutput, sigValTypeOutput;
     bool hasExtendedMultiplexing = false;
@@ -1776,9 +1779,14 @@ bool DBCFile::saveFile(QString fileName)
 
                 if (sig->isMultiplexed)
                 {
+                    //The editor can leave a multiplexed signal without a parent or without values. Use the message's multiplexor
+                    //as the parent (the same fallback the loader applies) and skip signals that are still incomplete.
+                    DBC_SIGNAL *parent = sig->multiplexParent ? sig->multiplexParent : msg->multiplexorSignal;
+                    QString ranges = sig->multiplexDbcString();
+                    if (!parent || parent == sig || ranges.isEmpty()) continue;
                     msgOutput.append("SG_MUL_VAL_ " + QString::number(ID) + " ");
-                    msgOutput.append(sig->name + " " + sig->multiplexParent->name + " ");
-                    msgOutput.append(sig->multiplexDbcString() + ";");
+                    msgOutput.append(sig->name + " " + parent->name + " ");
+                    msgOutput.append(ranges + ";");
                     msgOutput.append("\n");
                     extMultiplexOutput.append(msgOutput);
                     msgOutput.clear(); //got to reset it after writing
@@ -1801,8 +1809,9 @@ bool DBCFile::saveFile(QString fileName)
     extMultiplexOutput.clear();
     sigValTypeOutput.clear();
 
-    outFile->close();
+    bool committed = outFile->commit(); //only now does the new file replace the old one
     delete outFile;
+    if (!committed) return false; //the previous file is untouched
 
     isDirty = false;
 

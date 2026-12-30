@@ -9,6 +9,43 @@
 #include <qevent.h>
 #include "helpwindow.h"
 
+namespace
+{
+//True when 'sig' is 'candidate' itself or one of its ancestors. Making 'sig' a child of 'candidate' when this is true would create a
+//loop in the multiplexor chain, which makes decoding recurse forever.
+bool formsParentLoop(DBC_SIGNAL *sig, DBC_SIGNAL *candidate)
+{
+    int depth = 0;
+    for (DBC_SIGNAL *s = candidate; s; s = s->multiplexParent)
+    {
+        if (s == sig) return true;
+        if (++depth > 64) return true; //an existing loop or an absurdly deep chain, either way don't build on it
+    }
+    return false;
+}
+
+//Make 'parent' the multiplexor that 'sig' hangs from, keeping both sides of the relationship in step.
+void setMultiplexParent(DBC_SIGNAL *sig, DBC_SIGNAL *parent)
+{
+    if (sig->multiplexParent) sig->multiplexParent->multiplexedChildren.removeAll(sig);
+    sig->multiplexParent = parent;
+    if (parent && !parent->multiplexedChildren.contains(sig)) parent->multiplexedChildren.append(sig);
+}
+
+//The parent a signal should get the moment it becomes multiplexed: the message's own multiplexor if there is one, otherwise any other multiplexor.
+DBC_SIGNAL *defaultMultiplexParent(DBC_MESSAGE *msg, DBC_SIGNAL *sig)
+{
+    DBC_SIGNAL *root = msg->multiplexorSignal;
+    if (root && root != sig && !formsParentLoop(sig, root)) return root;
+    for (int i = 0; i < msg->sigHandler->getCount(); i++)
+    {
+        DBC_SIGNAL *candidate = msg->sigHandler->findSignalByIdx(i);
+        if (candidate && candidate != sig && candidate->isMultiplexor && !formsParentLoop(sig, candidate)) return candidate;
+    }
+    return nullptr;
+}
+}
+
 DBCSignalEditor::DBCSignalEditor(QWidget *parent) :
     QDialog(parent),
     ui(new Ui::DBCSignalEditor)
@@ -315,6 +352,8 @@ DBCSignalEditor::DBCSignalEditor(QWidget *parent) :
                     currentSignal->isMultiplexor = true;
                     //an extended multi signal cannot be the root multiplexor for a message so make sure to remove it if it was.
                     if (dbcMessage->multiplexorSignal == currentSignal) dbcMessage->multiplexorSignal = nullptr;
+                    //a multiplexed signal needs a parent or it can be neither decoded nor saved properly
+                    if (!currentSignal->multiplexParent) setMultiplexParent(currentSignal, defaultMultiplexParent(dbcMessage, currentSignal));
                     ui->txtMultiplexValues->setEnabled(currentSignal->isMultiplexed);
                     ui->cbMultiplexParent->setEnabled(currentSignal->isMultiplexed);
                     fillSignalForm(currentSignal);
@@ -336,6 +375,7 @@ DBCSignalEditor::DBCSignalEditor(QWidget *parent) :
                     currentSignal->isMultiplexor = false;
                     //if the set multiplexor for the message was this signal then clear it
                     if (dbcMessage->multiplexorSignal == currentSignal) dbcMessage->multiplexorSignal = nullptr;
+                    if (!currentSignal->multiplexParent) setMultiplexParent(currentSignal, defaultMultiplexParent(dbcMessage, currentSignal));
                     ui->txtMultiplexValues->setEnabled(currentSignal->isMultiplexed);
                     ui->cbMultiplexParent->setEnabled(currentSignal->isMultiplexed);
                     fillSignalForm(currentSignal);
@@ -392,13 +432,20 @@ DBCSignalEditor::DBCSignalEditor(QWidget *parent) :
                 //add it to this one, update this signal's parent multiplexor
                 DBC_SIGNAL *newSig = dbcMessage->sigHandler->findSignalByName(ui->cbMultiplexParent->currentText());
                 DBC_SIGNAL *oldParent = currentSignal->multiplexParent;
-                if (newSig && oldParent && (newSig != oldParent))
+                //oldParent is allowed to be empty: a signal that was just made multiplexed has no parent yet and this is how it gets one
+                if (newSig && currentSignal->isMultiplexed && (newSig != oldParent))
                 {
+                    if (formsParentLoop(currentSignal, newSig))
+                    {
+                        //that would make the signal its own ancestor. Put the dropdown back to the real parent instead of applying it.
+                        inhibitMsgProc = true;
+                        fillSignalForm(currentSignal);
+                        inhibitMsgProc = false;
+                        return;
+                    }
                     pushToUndoBuffer();
                     dbcFile->setDirtyFlag();
-                    oldParent->multiplexedChildren.removeOne(currentSignal);
-                    currentSignal->multiplexParent = newSig;
-                    newSig->multiplexedChildren.append(currentSignal);
+                    setMultiplexParent(currentSignal, newSig);
                     refreshBitGrid();
                     emit updatedTreeInfo(currentSignal);
                 }
@@ -615,7 +662,7 @@ void DBCSignalEditor::fillSignalForm(DBC_SIGNAL *sig)
     for (int i = 0; i < numSigs; i++)
     {
         DBC_SIGNAL *sig_iter = dbcMessage->sigHandler->findSignalByIdx(i);
-        if (sig_iter && sig_iter->isMultiplexor && (sig_iter != sig))
+        if (sig_iter && sig_iter->isMultiplexor && (sig_iter != sig) && !formsParentLoop(sig, sig_iter))
         {
             //only add this entry if there are no other entries with that name yet
             if (ui->cbMultiplexParent->findText(sig_iter->name) == -1)
