@@ -205,6 +205,7 @@ void CANFrameModel::normalizeTiming()
     {
         filteredFrames[i].setTimeStamp(QCanBusFrame::TimeStamp(0, filteredFrames[i].timeStamp().microSeconds() - timeOffset));
     }
+    if (interpretFrames && overwriteDups) rebuildMuxSections(); //the cached copies still have the old timestamps
     this->endResetModel();
 
     mutex.unlock();
@@ -1038,6 +1039,7 @@ void CANFrameModel::insertFrames(const QVector<CANFrame> &newFrames)
         }
     }
     lastUpdateNumFrames = newFrames.count();
+    if (interpretFrames && overwriteDups) rebuildMuxSections(); //these frames don't go through addFrame
     mutex.unlock();
     //endResetModel();
     //beginInsertRows(QModelIndex(), filteredFrames.count() + 1, filteredFrames.count() + insertedFiltered);

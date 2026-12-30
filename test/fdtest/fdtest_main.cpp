@@ -493,6 +493,27 @@ int main(int argc, char *argv[])
         tl = rowText(late, 0x321, 0);
         CHECK(lineWith(tl, "TempA:").startsWith("TempA: 11") && lineWith(tl, "SpeedB:").startsWith("SpeedB: 22"), "(d2) sections intact after DBC reload (TempA '%s', SpeedB '%s')", lineWith(tl, "TempA:").toUtf8().constData(), lineWith(tl, "SpeedB:").toUtf8().constData());
 
+        // (d3) loading a file with both modes already on: same call order as MainWindow
+        CANFrameModel loaded;
+        loaded.setOverwriteMode(true);
+        loaded.setInterpretMode(true);
+        loaded.clearFrames();
+        loaded.insertFrames({muxFrame(0, 0, 42, 1000), muxFrame(0, 1, 77, 2000)});
+        loaded.recalcOverwrite();
+        QString tn = rowText(loaded, 0x321, 0);
+        CHECK(lineWith(tn, "TempA:").startsWith("TempA: 42") && lineWith(tn, "TempA:").contains("1.0 ms old]"), "(d3) older section shown after file load (got '%s')", lineWith(tn, "TempA:").toUtf8().constData());
+
+        // (d4) Normalize Frame Timing must not change the age of an older section
+        CANFrameModel norm;
+        norm.setOverwriteMode(true);
+        norm.setInterpretMode(true);
+        norm.addFrame(muxFrame(0, 0, 42, 5001000), false);
+        norm.addFrame(muxFrame(0, 1, 77, 5002000), false);
+        norm.sendRefresh();
+        norm.normalizeTiming();
+        tn = rowText(norm, 0x321, 0);
+        CHECK(lineWith(tn, "TempA:").contains("1.0 ms old]"), "(d4) age unchanged after normalize (got '%s')", lineWith(tn, "TempA:").toUtf8().constData());
+
         // (g) 200k frames of history: enabling Interpret (rebuild) and toggling an unrelated filter must both stay quick
         CANFrameModel big;
         big.setOverwriteMode(true);
