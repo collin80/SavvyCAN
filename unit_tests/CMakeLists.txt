@@ -297,6 +297,43 @@ target_link_libraries(TestDbcEncode
     Qt6::Widgets
 )
 
+###### Sniffer window test ######
+# snifferwindow.cpp uses QCheckBox::checkStateChanged, new in Qt 6.7
+if(Qt6_VERSION VERSION_GREATER_EQUAL 6.7)
+set(TEST_SOURCES_SNIFFER_WINDOW
+    test_sniffer_window.cpp
+    ../re/sniffer/snifferwindow.cpp  # the class under test
+    ../re/sniffer/sniffermodel.cpp
+    ../re/sniffer/snifferitem.cpp
+    ../re/sniffer/SnifferDelegate.cpp
+    ../connections/canconmanager.cpp
+    ../connections/canconnection.cpp
+    ../connections/canbus.cpp
+    ../helpwindow.cpp
+    ../utility.cpp
+    ../ui/snifferwindow.ui
+    ../ui/helpwindow.ui
+)
+
+add_executable(TestSnifferWindow ${TEST_SOURCES_SNIFFER_WINDOW})
+
+set_target_properties(TestSnifferWindow PROPERTIES
+    AUTOUIC_SEARCH_PATHS "${CMAKE_CURRENT_SOURCE_DIR}/../ui"
+)
+
+target_include_directories(TestSnifferWindow PRIVATE
+    ${SAVVYCAN_INCLUDE_DIRS}
+    ${CMAKE_CURRENT_SOURCE_DIR}/../re/sniffer
+)
+
+target_link_libraries(TestSnifferWindow
+    Qt6::Core
+    Qt6::Test
+    Qt6::SerialBus
+    Qt6::Widgets
+)
+endif()
+
 ###### theme helpers test ######
 add_executable(TestTheme
     test_theme.cpp
@@ -416,4 +453,7 @@ add_test(NAME TestDashboard COMMAND TestDashboard)
 add_test(NAME TestFlexRaySchedule COMMAND TestFlexRaySchedule)
 add_test(NAME TestGvretClock COMMAND TestGvretClock)
 add_test(NAME TestDbcEncode COMMAND TestDbcEncode)
+if(TARGET TestSnifferWindow)
+    add_test(NAME TestSnifferWindow COMMAND TestSnifferWindow)
+endif()
 
