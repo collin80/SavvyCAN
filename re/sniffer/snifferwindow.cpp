@@ -132,7 +132,7 @@ void SnifferWindow::writeSettings()
 void SnifferWindow::showEvent(QShowEvent* event)
 {
     QDialog::showEvent(event);
-    connect(CANConManager::getInstance(), &CANConManager::framesReceived, &mModel, &SnifferModel::update);
+    connect(CANConManager::getInstance(), &CANConManager::framesReceived, &mModel, &SnifferModel::update, Qt::UniqueConnection);
     mGUITimer.start();
     mNotchTimer.start();
     readSettings();
@@ -147,7 +147,7 @@ void SnifferWindow::closeEvent(QCloseEvent *event)
     /* stop timer */
     mGUITimer.stop();
     /* disconnect reception of frames */
-    disconnect(CANConManager::getInstance(), 0, this, 0);
+    disconnect(CANConManager::getInstance(), &CANConManager::framesReceived, &mModel, &SnifferModel::update);
     writeSettings();
     /* clear model */
     mModel.clear();
